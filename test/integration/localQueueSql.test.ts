@@ -1260,7 +1260,7 @@ try {
   await pool.query("UPDATE job_queue SET status = 'SUCCEEDED' WHERE id = 'report-a'");
   await pool.query("UPDATE job_queue SET status = 'RUNNING',attempts = 1,locked_at = NOW(),locked_by = 'report-worker' WHERE id = 'report-running'");
   await pool.query("UPDATE job_queue SET status = 'FAILED' WHERE id = 'report-failed'");
-  const {decideAutonomousAction,updateAutonomousAction}=await import('../../server/db');
+  const {decideAutonomousAction,updateAutonomousAction,settleAutonomousExecution}=await import('../../server/db');
   const {attachOwnerAgency}=await import('../../server/agencyPolicy');
   const decisionCompany='local-decision-fixture';
   await pool.query("INSERT INTO users(id,email,password_hash,salt,full_name) VALUES ('decision-owner','decision@example.invalid','fixture','fixture','Fixture')");
@@ -1301,6 +1301,18 @@ try {
   assert.equal(currentDecision[0].execution_state,'executing');
   const [decisionAudit]:any=await pool.query("SELECT COUNT(*) total FROM autonomous_audit_logs WHERE action_id='decision-fixture'");
   assert.equal(Number(decisionAudit[0].total),1);
+  const outcome={execution_state:'executed' as const,verification_state:'unverified' as const,
+    provider_response:{publication:'API_ACCEPTED'},executed_at:new Date().toISOString()};
+  const executionAudit={actor:actor.id,event_type:'ACTION_API_ACCEPTED'};
+  await assert.rejects(settleAutonomousExecution(repeated[0],outcome,executionAudit,faultPool),/audit fixture failure/);
+  const readSettlement=async()=>{
+    const [rows]:any=await pool!.query("SELECT a.execution_state,r.status FROM autonomous_actions a JOIN autonomous_recommendations r ON r.id=a.recommendation_id WHERE a.id='decision-fixture'");
+    return rows[0];
+  };
+  assert.deepEqual(await readSettlement(),{execution_state:'executing',status:'approved'});
+  await settleAutonomousExecution(repeated[0],outcome,executionAudit,pool);
+  assert.deepEqual(await readSettlement(),{execution_state:'executed',status:'executed'});
+  await assert.rejects(settleAutonomousExecution(repeated[0],outcome,executionAudit,pool),/ACTION_SETTLEMENT_CHANGED/);
   const reportPost=await preparePublicationDraft(pool,'report-company','report-actor',{requestKey:'e'.repeat(64),content:'private-report-caption',platforms:['facebook']});
   let reportVersion=reportPost.sourceVersion;
   for(const status of ['pending_approval','scheduled','pending_approval','scheduled'] as const){const changed=await transitionPublication(pool,reportPost.post.id,'report-actor',{companyId:'report-company',expectedVersion:reportVersion,status});reportVersion=changed.sourceVersion;}

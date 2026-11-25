@@ -7,6 +7,8 @@ import {
 } from '../server/autonomousEngine';
 import {
   createCompany,
+  createContentPost,
+  createAutonomousAction,
   createReview,
   createLead,
   saveRankObservations,
@@ -219,6 +221,20 @@ async function runTests() {
   console.log('  ✅ Test 6 Passed: Local review reply saved without provider verification claim.');
 
   // --------------------------------------------------------------------------
+  // The target ID belongs to a different workspace, even though the action is approved.
+  const foreignPost = await createContentPost({
+    company_id:testTenantB, title:'Fixture', platforms:['google'], caption:'Fixture', status:'scheduled',
+  });
+  const foreignTargetAction = await createAutonomousAction({
+    company_id:testTenantA, action_type:'publish_post', payload:{postId:foreignPost.id},
+    approval_status:'approved', execution_state:'idle', verification_state:'unverified',
+  });
+  const refused = await executeAutonomousAction(foreignTargetAction.id,{
+    userId:'usr_tenant_a',companyId:testTenantA,
+  });
+  assert.equal(refused.code,'ACTION_POST_SCOPE_REFUSED');
+  assert.equal(refused.status,'BLOCKED');
+
   // TEST 7: Idempotency Enforcement (Never Re-execute Executed Actions)
   // --------------------------------------------------------------------------
   console.log('Test 7: Idempotency Enforcement');

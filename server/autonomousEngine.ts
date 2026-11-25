@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {platformDateKey} from '../shared/platformTime';
 import {clientActiveForExecution} from './clientActivity';
 import {googleBusinessBinding} from './googleBusinessAccess';
 import {changeMetaCampaignStatus} from './metaAdsControl';
@@ -16,7 +18,7 @@ import {
   getLatestCompetitorObservations,
   createAutonomousRecommendation,
   getAutonomousRecommendationsByCompany,
-  updateAutonomousRecommendationStatus,
+  settleAutonomousExecution,
   createAutonomousAction,
   getAutonomousActionsByCompany,
   getAutonomousActionById,
@@ -530,6 +532,19 @@ export async function executeAutonomousAction(
   }
 
   const nowIso = new Date().toISOString();
+  let settlementAttempted = false;
+  const settle = async (
+    outcome: Parameters<typeof settleAutonomousExecution>[1],
+    event: Omit<Parameters<typeof settleAutonomousExecution>[2],'actor'>,
+  ) => {
+    settlementAttempted = true;
+    await settleAutonomousExecution(claimed,outcome,{...event,actor:context.actor || context.userId});
+  };
+  const settlementUnconfirmed = (): ExecutionResult => ({
+    actionId, companyId: expectedState.company_id, lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+    status:'BLOCKED', verificationState:'unverified', code:'ACTION_SETTLEMENT_UNCONFIRMED',
+    message:'The outcome could not be saved or confirmed. Review provider evidence before retrying.',
+  });
 
   // Gate 7: Provider Availability & Real Outbound Execution
   try {
@@ -553,31 +568,18 @@ export async function executeAutonomousAction(
       const replyStatus=outcome.replyStatus;
 
       const updated = await updateReviewReply(reviewId, replyText, action.company_id, replyStatus);
-      if (!updated) {
-        throw new Error('Review record not found or reply update failed in database');
-      }
+      if (!updated) return settlementUnconfirmed();
 
       // Record success with genuine provider sync information
       const providerResp = {provider:outcome.publication==='LOCAL_ONLY'?'local_crm_database':'google_business_profile_oauth',reviewId,repliedAt:nowIso,localSaved:true,verified:outcome.verified,replyStatus,publication:outcome.publication};
 
-      await updateAutonomousAction(actionId, {
+      await settle({
         execution_state: 'executed',
         verification_state: outcome.verified?'verified':'unverified',
         provider_response: providerResp,
         executed_at: nowIso,
         error: null,
-      });
-
-      if (action.recommendation_id) {
-        await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-      }
-
-      // Gate 8: Immutable Audit Logging
-      await recordAutonomousAuditLog({
-        company_id: action.company_id,
-        action_id: actionId,
-        actor: context.actor || context.userId,
-        event_type: outcome.verified?'ACTION_EXECUTED_VERIFIED':'ACTION_REVIEW_REPLY_SAVED',
+      }, {event_type: outcome.verified?'ACTION_EXECUTED_VERIFIED':'ACTION_REVIEW_REPLY_SAVED',
         details: {
           actionType: action.action_type,
           providerResponse: providerResp,
@@ -602,11 +604,11 @@ export async function executeAutonomousAction(
 
       // Provider Availability Check
       if (!creds.configured) {
-        await updateAutonomousAction(actionId, {
+        await settle({
           execution_state: 'blocked',
           verification_state: 'unavailable',
           error: 'WhatsApp Cloud API credentials not configured.',
-        });
+        }, {event_type:'ACTION_PROVIDER_UNAVAILABLE'});
         return {
           actionId,
           companyId: action.company_id,
@@ -624,8 +626,7 @@ export async function executeAutonomousAction(
       if (!waRes.success || !waRes.messageId) {
         const state=waRes.status||'UNKNOWN';
         const response={provider:'meta_whatsapp_cloud_api',requestKey:waRes.requestKey,dispatchStatus:state,verified:false,delivery:'UNOBSERVED'};
-        await updateAutonomousAction(actionId,{execution_state:'blocked',verification_state:'unverified',provider_response:response,error:waRes.error||'Message dispatch unconfirmed'});
-        await recordAutonomousAuditLog({company_id:action.company_id,action_id:actionId,actor:context.actor||context.userId,event_type:'ACTION_MESSAGE_UNCONFIRMED',details:{dispatchStatus:state,requestKey:waRes.requestKey}});
+        await settle({execution_state:'blocked',verification_state:'unverified',provider_response:response,error:waRes.error||'Message dispatch unconfirmed'}, {event_type:'ACTION_MESSAGE_UNCONFIRMED',details:{dispatchStatus:state,requestKey:waRes.requestKey}});
         return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',status:'BLOCKED',verificationState:'unverified',code:`MESSAGE_${state}`,message:waRes.error||'Message dispatch unconfirmed; inspect stored request before retrying.',providerResponse:response};
       }
 
@@ -638,24 +639,13 @@ export async function executeAutonomousAction(
         delivery: 'UNOBSERVED',
       };
 
-      await updateAutonomousAction(actionId, {
+      await settle({
         execution_state: 'executed',
         verification_state: 'unverified',
         provider_response: providerResp,
         executed_at: nowIso,
         error: null,
-      });
-
-      if (action.recommendation_id) {
-        await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-      }
-
-      // Gate 8: Audit Log
-      await recordAutonomousAuditLog({
-        company_id: action.company_id,
-        action_id: actionId,
-        actor: context.actor || context.userId,
-        event_type: 'ACTION_API_ACCEPTED',
+      }, {event_type: 'ACTION_API_ACCEPTED',
         details: {
           actionType: action.action_type,
           providerResponse: providerResp,
@@ -676,16 +666,29 @@ export async function executeAutonomousAction(
       };
     } else if (action.action_type === 'publish_post') {
       const payload = action.payload || {};
-      let targetPost = payload.postId ? await getPostById(payload.postId) : null;
+      const stablePostId = 'auto_'+createHash('sha256').update(JSON.stringify([action.company_id,actionId])).digest('hex').slice(0,48);
+      const postId = payload.postId === undefined ? stablePostId : payload.postId;
+      let targetPost = typeof postId === 'string' && postId ? await getPostById(postId) : null;
+      if ((targetPost && targetPost.company_id !== action.company_id) || (payload.postId !== undefined && !targetPost)) {
+        await settle({execution_state:'blocked',verification_state:'unavailable',error:'Saved post unavailable in this workspace.'},
+          {event_type:'ACTION_POST_SCOPE_REFUSED'});
+        return {
+          actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status:'BLOCKED',verificationState:'unavailable',code:'ACTION_POST_SCOPE_REFUSED',
+          message:'The saved publishing target is unavailable in this workspace.',
+        };
+      }
       if (!targetPost) {
+        const date = platformDateKey();
         targetPost = await createContentPost({
+          id: stablePostId,
           company_id: action.company_id,
           title: payload.title || `Autonomous Post: ${payload.keyword || 'Local Update'}`,
           platforms: Array.isArray(payload.platforms) ? payload.platforms : ['google'],
-          caption: payload.caption || `Top-rated services in ${company.city || 'your area'} from ${company.name}.`,
+          caption: payload.caption || `Contact ${company.name} to learn more about our services.`,
           status: 'scheduled',
-          scheduled_date: new Date().toISOString().split('T')[0],
-          scheduled_time: `${new Date().toISOString().split('T')[0]} 10:00:00`,
+          scheduled_date: date,
+          scheduled_time: `${date} 10:00:00`,
           time_slot: '10:00 AM',
           hashtags: Array.isArray(payload.hashtags) ? payload.hashtags : [],
         });
@@ -701,63 +704,65 @@ export async function executeAutonomousAction(
           overallStatus: pubResult.overallStatus,
           platformResults: pubResult.platformResults,
           publishedAt: nowIso,
-          verified: true,
+          verified: false,
         };
 
-        await updateAutonomousAction(actionId, {
+        await settle({
           execution_state: 'executed',
-          verification_state: 'verified',
+          verification_state: 'unverified',
           provider_response: providerResp,
           executed_at: nowIso,
           error: null,
-        });
-
-        if (action.recommendation_id) {
-          await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-        }
-
-        await recordAutonomousAuditLog({
-          company_id: action.company_id,
-          action_id: actionId,
-          actor: context.actor || context.userId,
-          event_type: 'ACTION_EXECUTED_VERIFIED',
+        }, {event_type: 'ACTION_API_ACCEPTED',
           details: {
             actionType: action.action_type,
             providerResponse: providerResp,
           },
-        });
+      });
 
         return {
           actionId,
           companyId: action.company_id,
           lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
           status: 'EXECUTED',
-          verificationState: 'verified',
-          code: 'EXECUTION_SUCCESS',
-          message: `Post successfully published and confirmed by external provider (Post ID: ${targetPost.id}).`,
+          verificationState: 'unverified',
+          code: 'PUBLICATION_API_ACCEPTED',
+          message: `Publishing APIs accepted the post (Post ID: ${targetPost.id}).`,
           providerResponse: providerResp,
-          affectedMetric: 'Local SEO & Social Velocity',
-          measuredDelta: '+1 Published Post',
+          affectedMetric: 'Publishing API acceptance',
+          measuredDelta: '+1 post with all targets API-accepted',
+        };
+      } else if (pubResult.overallStatus === 'SKIPPED_ALREADY_PUBLISHED') {
+        await settle({execution_state:'blocked',verification_state:'unverified',
+          provider_response:{postId:targetPost.id,status:pubResult.overallStatus}},
+          {event_type:'ACTION_PUBLICATION_ALREADY_RECORDED'});
+        return {
+          actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status:'BLOCKED',verificationState:'unverified',code:'PUBLICATION_ALREADY_RECORDED',
+          message:'The post already has a recorded publication. This action made no new dispatch.',
+        };
+      } else if (pubResult.overallStatus === 'UNKNOWN' || pubResult.overallStatus === 'IN_PROGRESS') {
+        const providerResponse = {platformResults:pubResult.platformResults,status:pubResult.overallStatus};
+        await settle({execution_state:'blocked',verification_state:'unverified',provider_response:providerResponse,
+          error:'Publication requires reconciliation.'}, {event_type:'ACTION_PUBLICATION_UNCONFIRMED'});
+        return {
+          actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status:'BLOCKED',verificationState:'unverified',code:'PUBLICATION_UNCONFIRMED',
+          message:'Review the existing publication claim before retrying.',providerResponse,
         };
       } else {
         const errorDetails = pubResult.message || 'All target platforms failed or unconfigured.';
-        await updateAutonomousAction(actionId, {
+        await settle({
           execution_state: 'failed',
           verification_state: 'failed',
           error: errorDetails,
           provider_response: { platformResults: pubResult.platformResults, status: pubResult.overallStatus },
-        });
-
-        await recordAutonomousAuditLog({
-          company_id: action.company_id,
-          action_id: actionId,
-          actor: context.actor || context.userId,
-          event_type: 'ACTION_EXECUTION_FAILED',
+        }, {event_type: 'ACTION_EXECUTION_FAILED',
           details: {
             actionType: action.action_type,
             error: errorDetails,
           },
-        });
+      });
 
         return {
           actionId,
@@ -775,17 +780,15 @@ export async function executeAutonomousAction(
       const outcome=await changeMetaCampaignStatus(action.company_id,action.payload,integration);
       const accepted=['VERIFIED','API_ACCEPTED'].includes(outcome.status);
       const providerResp={provider:'meta_marketing_api',...outcome};
-      await updateAutonomousAction(actionId,{execution_state:accepted?'executed':'blocked',verification_state:outcome.verified?'verified':'unverified',provider_response:providerResp,...(accepted?{executed_at:nowIso}:{}),error:accepted?null:outcome.code});
-      if(accepted&&action.recommendation_id)await updateAutonomousRecommendationStatus(action.recommendation_id,'executed');
-      await recordAutonomousAuditLog({company_id:action.company_id,action_id:actionId,actor:context.actor||context.userId,event_type:outcome.verified?'CAMPAIGN_STATUS_VERIFIED':'CAMPAIGN_STATUS_OBSERVED',details:{providerResponse:providerResp}});
+      await settle({execution_state:accepted?'executed':'blocked',verification_state:outcome.verified?'verified':'unverified',provider_response:providerResp,...(accepted?{executed_at:nowIso}:{}),error:accepted?null:outcome.code}, {event_type:outcome.verified?'CAMPAIGN_STATUS_VERIFIED':'CAMPAIGN_STATUS_OBSERVED',details:{providerResponse:providerResp}});
       return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',status:accepted?'EXECUTED':'BLOCKED',verificationState:outcome.verified?'verified':'unverified',code:outcome.code,message:`Campaign status control: ${outcome.status}. No budget, targeting or ROAS improvement is implied.`,providerResponse:providerResp,affectedMetric:'Configured campaign status'};
     } else {
       // Unknown or unsupported action type -> Strictly BLOCKED with no fake execution
-      await updateAutonomousAction(actionId, {
+      await settle({
         execution_state: 'blocked',
         verification_state: 'unavailable',
         error: `Action type "${action.action_type}" has no registered outbound provider execution adapter.`,
-      });
+      }, {event_type:'ACTION_PROVIDER_UNAVAILABLE'});
 
       return {
         actionId,
@@ -798,23 +801,20 @@ export async function executeAutonomousAction(
       };
     }
   } catch (err: any) {
+    if (settlementAttempted) return settlementUnconfirmed();
     const errorMsg = err?.message || 'Execution failed';
-    await updateAutonomousAction(actionId, {
-      execution_state: 'failed',
-      verification_state: 'failed',
-      error: errorMsg,
-    });
-
-    await recordAutonomousAuditLog({
-      company_id: action.company_id,
-      action_id: actionId,
-      actor: context.actor || context.userId,
-      event_type: 'ACTION_EXECUTION_FAILED',
-      details: {
-        actionType: action.action_type,
+    try {
+      await settle({
+        execution_state: 'failed',
+        verification_state: 'failed',
         error: errorMsg,
-      },
-    });
+      }, {
+        event_type: 'ACTION_EXECUTION_FAILED',
+        details: { actionType: action.action_type, error: errorMsg },
+      });
+    } catch {
+      return settlementUnconfirmed();
+    }
 
     return {
       actionId,

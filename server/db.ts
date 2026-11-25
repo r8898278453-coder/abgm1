@@ -3550,6 +3550,62 @@ export async function updateAutonomousAction(
   return null;
 }
 
+export async function settleAutonomousExecution(
+  action: DbAutonomousAction,
+  outcome: Pick<DbAutonomousAction,'execution_state'|'verification_state'|'provider_response'|'executed_at'|'error'>,
+  event: { actor: string; event_type: string; details?: unknown },
+  sqlPool?: mysql.Pool,
+): Promise<void> {
+  const pool = sqlPool ?? await getDbPool();
+  const expected = {
+    company_id: action.company_id,
+    execution_state: 'executing' as const,
+    approval_status: action.approval_status,
+  };
+  const audit = {...event, company_id: action.company_id, action_id: action.id};
+  if (!pool) {
+    assertNotProductionFallback('settleAutonomousExecution');
+    if (!await updateAutonomousAction(action.id,outcome,expected)) throw new Error('ACTION_SETTLEMENT_CHANGED');
+    if (outcome.execution_state === 'executed' && action.recommendation_id) {
+      await updateAutonomousRecommendationStatus(action.recommendation_id,'executed');
+    }
+    await recordAutonomousAuditLog(audit);
+    return;
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [result]: any = await connection.query(
+      `UPDATE autonomous_actions SET execution_state=?,verification_state=?,provider_response=?,
+       executed_at=FROM_UNIXTIME(?),error=? WHERE id=? AND company_id=?
+       AND execution_state='executing' AND approval_status=?`,
+      [outcome.execution_state,outcome.verification_state,JSON.stringify(outcome.provider_response ?? null),
+       outcome.executed_at ? Date.parse(outcome.executed_at)/1000 : null,
+       outcome.error ?? null,action.id,action.company_id,action.approval_status],
+    );
+    if (result.affectedRows !== 1) throw new Error('ACTION_SETTLEMENT_CHANGED');
+    if (outcome.execution_state === 'executed' && action.recommendation_id) {
+      const [linked]: any = await connection.query(
+        "UPDATE autonomous_recommendations SET status='executed' WHERE id=? AND company_id=?",
+        [action.recommendation_id,action.company_id],
+      );
+      if (linked.affectedRows !== 1) throw new Error('ACTION_RECOMMENDATION_UNAVAILABLE');
+    }
+    await connection.query(
+      'INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',
+      ['aal_'+crypto.randomUUID().replace(/-/g,''),action.company_id,action.id,event.actor,event.event_type,
+       event.details === undefined ? null : JSON.stringify(event.details)],
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
 export async function recordAutonomousAuditLog(
   log: Omit<DbAutonomousAuditLog, 'id' | 'timestamp'> & { id?: string }
 ): Promise<DbAutonomousAuditLog> {
