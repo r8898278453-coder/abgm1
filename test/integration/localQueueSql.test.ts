@@ -1260,7 +1260,7 @@ try {
   await pool.query("UPDATE job_queue SET status = 'SUCCEEDED' WHERE id = 'report-a'");
   await pool.query("UPDATE job_queue SET status = 'RUNNING',attempts = 1,locked_at = NOW(),locked_by = 'report-worker' WHERE id = 'report-running'");
   await pool.query("UPDATE job_queue SET status = 'FAILED' WHERE id = 'report-failed'");
-  const {decideAutonomousAction}=await import('../../server/db');
+  const {decideAutonomousAction,updateAutonomousAction}=await import('../../server/db');
   const {attachOwnerAgency}=await import('../../server/agencyPolicy');
   const decisionCompany='local-decision-fixture';
   await pool.query("INSERT INTO users(id,email,password_hash,salt,full_name) VALUES ('decision-owner','decision@example.invalid','fixture','fixture','Fixture')");
@@ -1293,6 +1293,12 @@ try {
   const repeated=await Promise.all([1,2].map(()=>decideAutonomousAction(pool!,actor,'decision-fixture',decisionCompany,'approved')));
   assert.ok(repeated.every(action=>action.approval_status==='approved'));
   await assert.rejects(decideAutonomousAction(pool,actor,'decision-fixture',decisionCompany,'rejected'),{status:409});
+  const executionClaim = () => updateAutonomousAction('decision-fixture',{execution_state:'executing'},repeated[0],pool!);
+  const actionClaims = await Promise.all([executionClaim(),executionClaim()]);
+  assert.equal(actionClaims.filter(Boolean).length,1);
+  assert.equal(await updateAutonomousAction('decision-fixture',{execution_state:'blocked'},repeated[0],pool),null);
+  const [currentDecision]:any=await pool.query("SELECT execution_state FROM autonomous_actions WHERE id='decision-fixture'");
+  assert.equal(currentDecision[0].execution_state,'executing');
   const [decisionAudit]:any=await pool.query("SELECT COUNT(*) total FROM autonomous_audit_logs WHERE action_id='decision-fixture'");
   assert.equal(Number(decisionAudit[0].total),1);
   const reportPost=await preparePublicationDraft(pool,'report-company','report-actor',{requestKey:'e'.repeat(64),content:'private-report-caption',platforms:['facebook']});

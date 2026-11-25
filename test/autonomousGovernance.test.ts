@@ -197,10 +197,13 @@ async function runTests() {
     approval_status: 'approved',
   });
 
-  const reviewExecResult = await executeAutonomousAction(reviewAction.id, {
+  const concurrentReviews = await Promise.all([1,2].map(() => executeAutonomousAction(reviewAction.id, {
     userId: 'usr_tenant_a',
     companyId: testTenantA,
-  });
+  })));
+  const reviewExecResult = concurrentReviews.find(result => result.status === 'EXECUTED');
+  assert.ok(reviewExecResult);
+  assert.equal(concurrentReviews.filter(result => result.code === 'ACTION_STATE_CHANGED').length,1);
 
   assert.strictEqual(reviewExecResult.status, 'EXECUTED');
   assert.strictEqual(reviewExecResult.verificationState, 'unverified');

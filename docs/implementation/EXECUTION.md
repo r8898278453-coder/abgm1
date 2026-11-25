@@ -1167,3 +1167,7 @@ This development change advances the persistence, action ledger, route ownership
 Local verification passed TypeScript, the route inventory (323 declarations, 59 registrations, zero collisions), production build, frontend budget, both generated-document checks and the disposable MariaDB 10.11.19 matrix through migration 065. The SQL fixture exercised foreign actor refusal, audit failure rollback of both rows, concurrent same-decision replay and opposite-decision refusal. Publication is held for the consolidated milestone.
 
 The credential-isolated default suite passed all 159 programs. This test count is verification evidence for the local checkpoint.
+
+26 November 2026 IST. The local milestone now includes conditional action execution claims. Approval and execution state must match the saved row at the write. A concurrent runner or stale preflight cannot replace an executing claim. Completed actions return their saved outcome before any preflight can mark them blocked. An interrupted executing action requires reconciliation before another attempt. Broader outbox and provider acceptance criteria remain open.
+
+The targeted autonomous governance program and full disposable MariaDB matrix passed. They verify one winner between two execution attempts and refusal of a stale state update. TypeScript, route inventory, production build, frontend budget and both documentation checks passed. The checkpoint remains local.

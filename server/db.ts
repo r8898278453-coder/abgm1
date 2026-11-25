@@ -3488,10 +3488,12 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
 
 export async function updateAutonomousAction(
   id: string,
-  updates: Partial<DbAutonomousAction>
+  updates: Partial<DbAutonomousAction>,
+  expected?: Pick<DbAutonomousAction, "company_id" | "execution_state" | "approval_status">,
+  sqlPool?: mysql.Pool
 ): Promise<DbAutonomousAction | null> {
   try {
-    const db = await getDbPool();
+    const db = sqlPool ?? await getDbPool();
     if (db) {
       const setClauses: string[] = [];
       const values: any[] = [];
@@ -3523,17 +3525,25 @@ export async function updateAutonomousAction(
 
       if (setClauses.length > 0) {
         values.push(id);
-        await db.query(`UPDATE autonomous_actions SET ${setClauses.join(', ')} WHERE id = ?`, values);
+        const predicate = expected ? ' AND company_id = ? AND execution_state = ? AND approval_status = ?' : '';
+        if (expected) values.push(expected.company_id, expected.execution_state, expected.approval_status);
+        const [result]: any = await db.query(`UPDATE autonomous_actions SET ${setClauses.join(', ')} WHERE id = ?${predicate}`, values);
+        if (result.affectedRows !== 1) return null;
       }
-      return await getAutonomousActionById(id);
+      const [rows]: any = await db.query(
+        "SELECT *, UNIX_TIMESTAMP(created_at)*1000 AS created_at_ms FROM autonomous_actions WHERE id=?",[id],
+      );
+      return rows.length===1 ? decodeAutonomousAction(rows[0]) : null;
     }
   } catch (err: any) {
+    if (expected) throw err;
     handleDbError('updateAutonomousAction', err);
   }
 
   assertNotProductionFallback('updateAutonomousAction');
   const inMem = inMemoryAutonomousActions.find((a) => a.id === id);
-  if (inMem) {
+  if (inMem && (!expected || (inMem.company_id === expected.company_id &&
+    inMem.execution_state === expected.execution_state && inMem.approval_status === expected.approval_status))) {
     Object.assign(inMem, updates);
     return inMem;
   }

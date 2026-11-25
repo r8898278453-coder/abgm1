@@ -410,6 +410,11 @@ export async function executeAutonomousAction(
     };
   }
 
+  const expectedState = {
+    company_id: action.company_id,
+    approval_status: action.approval_status,
+    execution_state: action.execution_state,
+  };
   const effectiveCompanyId = context?.companyId || action.company_id;
   const isPlatformAdmin = context?.isPlatformAdmin ?? (!context?.companyId);
 
@@ -441,12 +446,28 @@ export async function executeAutonomousAction(
     };
   }
 
+  // Resolve terminal and in-flight actions before any mutable preflight.
+  if (action.execution_state === 'executed') {
+    return {
+      actionId,
+      companyId: action.company_id,
+      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+      status: 'EXECUTED',
+      verificationState: action.verification_state,
+      code: 'ALREADY_EXECUTED',
+      message: 'Action has already been executed idempotently.',
+      providerResponse: action.provider_response,
+    };
+  }
+
+  if (action.execution_state === 'executing') return executionUnconfirmed();
+
   // Gate 3: Kill Switch & Emergency Stop
   if (isGlobalEmergencyStopActive() || !company.autopilot_enabled) {
     await updateAutonomousAction(actionId, {
       execution_state: 'blocked',
       error: 'Blocked by active kill switch.',
-    });
+    }, expectedState);
     return {
       actionId,
       companyId: action.company_id,
@@ -465,7 +486,7 @@ export async function executeAutonomousAction(
     await updateAutonomousAction(actionId, {
       execution_state: 'blocked',
       error: 'Action requires explicit approval before execution.',
-    });
+    }, expectedState);
     return {
       actionId,
       companyId: action.company_id,
@@ -483,7 +504,7 @@ export async function executeAutonomousAction(
     await updateAutonomousAction(actionId, {
       execution_state: 'blocked',
       error: 'Rate limit exceeded for company workspace (max 10 actions/min).',
-    });
+    }, expectedState);
     return {
       actionId,
       companyId: action.company_id,
@@ -495,24 +516,18 @@ export async function executeAutonomousAction(
     };
   }
 
-  // Gate 6: Idempotency (Never re-execute already executed actions)
-  if (action.execution_state === 'executed') {
+  const claimed = await updateAutonomousAction(actionId, { execution_state: 'executing' }, expectedState);
+  if (!claimed || claimed.execution_state !== 'executing') return executionUnconfirmed();
+
+  function executionUnconfirmed(): ExecutionResult {
     return {
-      actionId,
-      companyId: action.company_id,
+      actionId, companyId: expectedState.company_id,
       lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-      status: 'EXECUTED',
-      verificationState: action.verification_state,
-      code: 'ALREADY_EXECUTED',
-      message: 'Action has already been executed idempotently.',
-      providerResponse: action.provider_response,
+      status: 'BLOCKED', verificationState: 'unverified',
+      code: 'ACTION_STATE_CHANGED',
+      message: 'Execution already started or the saved action changed. Refresh before retrying.',
     };
   }
-
-  // Mark action state as executing
-  await updateAutonomousAction(actionId, {
-    execution_state: 'executing',
-  });
 
   const nowIso = new Date().toISOString();
 
