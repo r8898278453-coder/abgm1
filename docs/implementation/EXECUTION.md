@@ -1155,3 +1155,5 @@ Chromium verifies the V18 baseline to V19 amendment workflow. The comparison use
 26 November 2026 IST. The live daily report reconciles the waiting queue total with four due and scheduled counts. The difference appears as unclassified waiting jobs. A legacy waiting job with a missing schedule is one way this occurs. A breakdown exceeding its total is treated as invalid and cannot be exported from the live report. Frozen snapshot coverage remains as recorded.
 
 26 November 2026 IST. The database report reader and browser use the same waiting queue reconciliation rule. An impossible breakdown fails before downstream consumers can capture it. Exact totals and unclassified schedules remain valid.
+
+26 November 2026 IST. Mass Completion Mode groups the 27 open original tasks into five workstreams and holds remote publication for consolidated verified milestones. This is a workflow change. The tracker remains at 66 validated, 12 in progress, 14 planned and one blocked. See [Mass Completion Mode](MASS_COMPLETION_MODE.md).
