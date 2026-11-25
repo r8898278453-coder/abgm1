@@ -2,7 +2,7 @@ import type {PlatformOutcome} from './platformDailyReporting';
 import type {OPERATION_STATES} from '../shared/operationStates';
 import {integrationDefinition} from '../shared/integrationRegistry';
 import {IntegrationAccessError} from './integrationAccess';
-import {attachOwnerAgency} from './agencyPolicy';
+import {AgencyError,agencyClientAccess,attachOwnerAgency} from './agencyPolicy';
 import {updateInternalCampaignSql} from './internalCampaignStore';
 import {isIntegrationSecret} from '../shared/integrationCredentials';
 import {consumePasswordResetSql} from './passwordResetStore';
@@ -3400,28 +3400,81 @@ export async function getAutonomousActionsByCompany(
     .slice(0, limit);
 }
 
+function decodeAutonomousAction(r: any): DbAutonomousAction {
+  return {
+    id: r.id,
+    company_id: r.company_id,
+    recommendation_id: r.recommendation_id,
+    action_type: r.action_type,
+    payload: typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload,
+    source_evidence: typeof r.source_evidence === 'string' ? JSON.parse(r.source_evidence) : r.source_evidence,
+    approval_status: r.approval_status,
+    execution_state: r.execution_state,
+    provider_response: typeof r.provider_response === 'string' ? JSON.parse(r.provider_response) : r.provider_response,
+    verification_state: r.verification_state,
+    error: r.error,
+    executed_at: r.executed_at,
+    created_at: r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+  };
+}
+
+export async function decideAutonomousAction(
+  pool: mysql.Pool, user: Pick<DbUser,"id" | "is_platform_admin">, id: string, company: unknown, decision: 'approved' | 'rejected',
+): Promise<DbAutonomousAction> {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows]: any = await connection.query(
+      'SELECT *, UNIX_TIMESTAMP(created_at)*1000 AS created_at_ms FROM autonomous_actions WHERE id=? FOR UPDATE',[id],
+    );
+    if (rows.length !== 1) throw new AgencyError(404,'Action not found');
+    const action = decodeAutonomousAction(rows[0]);
+    if (company !== undefined && company !== action.company_id) throw new AgencyError(403,'Action workspace mismatch');
+    const access = await agencyClientAccess(connection,user,action.company_id);
+    if (!access.authorized) throw new AgencyError(access.status,access.error || 'Action access denied');
+    if (action.approval_status === decision) {
+      await connection.commit();
+      return action;
+    }
+    if (action.approval_status !== 'pending_approval' || ['executing','executed','queued'].includes(action.execution_state)) {
+      throw new AgencyError(409,'Action decision changed or execution started');
+    }
+    if (action.recommendation_id) {
+      const [linked]: any = await connection.query(
+        "UPDATE autonomous_recommendations SET status=? WHERE id=? AND company_id=? AND status='pending'",
+        [decision,action.recommendation_id,action.company_id],
+      );
+      if (linked.affectedRows !== 1) throw new AgencyError(409,'Linked recommendation unavailable or already decided');
+    }
+    const rejected = decision === 'rejected';
+    const executionState = rejected ? 'blocked' : action.execution_state;
+    const error = rejected ? 'Rejected by user' : action.error ?? null;
+    await connection.query(
+      'UPDATE autonomous_actions SET approval_status=?,execution_state=?,error=? WHERE id=? AND company_id=?',
+      [decision,executionState,error,id,action.company_id],
+    );
+    await connection.query(
+      'INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',
+      [`aal_${crypto.randomUUID().replace(/-/g,'')}`,action.company_id,id,user.id,
+       rejected ? 'ACTION_REJECTED_BY_USER' : 'ACTION_APPROVED_BY_USER',JSON.stringify({actionType:action.action_type})],
+    );
+    await connection.commit();
+    return {...action,approval_status:decision,execution_state:executionState,error};
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
 export async function getAutonomousActionById(id: string): Promise<DbAutonomousAction | null> {
   try {
     const db = await getDbPool();
     if (db) {
       const [rows]: any = await db.query('SELECT autonomous_actions.*, UNIX_TIMESTAMP(created_at)*1000 AS created_at_ms FROM autonomous_actions WHERE id = ? LIMIT 1', [id]);
       if (rows && rows.length > 0) {
-        const r = rows[0];
-        return {
-          id: r.id,
-          company_id: r.company_id,
-          recommendation_id: r.recommendation_id,
-          action_type: r.action_type,
-          payload: typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload,
-          source_evidence: typeof r.source_evidence === 'string' ? JSON.parse(r.source_evidence) : r.source_evidence,
-          approval_status: r.approval_status,
-          execution_state: r.execution_state,
-          provider_response: typeof r.provider_response === 'string' ? JSON.parse(r.provider_response) : r.provider_response,
-          verification_state: r.verification_state,
-          error: r.error,
-          executed_at: r.executed_at,
-          created_at: r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-        };
+        return decodeAutonomousAction(rows[0]);
       }
       return null;
     }

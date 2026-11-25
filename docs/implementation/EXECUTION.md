@@ -1157,3 +1157,11 @@ Chromium verifies the V18 baseline to V19 amendment workflow. The comparison use
 26 November 2026 IST. The database report reader and browser use the same waiting queue reconciliation rule. An impossible breakdown fails before downstream consumers can capture it. Exact totals and unclassified schedules remain valid.
 
 26 November 2026 IST. Mass Completion Mode groups the 27 open original tasks into five workstreams and holds remote publication for consolidated verified milestones. This is a workflow change. The tracker remains at 66 validated, 12 in progress, 14 planned and one blocked. See [Mass Completion Mode](MASS_COMPLETION_MODE.md).
+
+## Mass Completion Mode local checkpoint
+
+26 November 2026 IST. Action approval and rejection now commit the action, linked same-workspace recommendation and audit record in one SQL transaction. A repeated identical decision returns the saved action. A competing decision returns a conflict. Persistence and audit failures roll back together and return an unconfirmed response. Both existing HTTP paths use the same handler.
+
+This development change advances the persistence, action ledger, route ownership and workspace authorization criteria. Those whole tasks remain open. The baseline review now references schema 065 and the locally validated P00-03 regression baseline. P00-02 still needs authoritative Hostinger runtime, deployed revision and backup evidence. Provider, staging and canary requirements remain in the milestone backlog.
+
+Local verification passed TypeScript, the route inventory (323 declarations, 59 registrations, zero collisions), production build, frontend budget, both generated-document checks and the disposable MariaDB 10.11.19 matrix through migration 065. The SQL fixture exercised foreign actor refusal, audit failure rollback of both rows, concurrent same-decision replay and opposite-decision refusal. Publication is held for the consolidated milestone.

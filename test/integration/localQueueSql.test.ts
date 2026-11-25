@@ -1260,6 +1260,41 @@ try {
   await pool.query("UPDATE job_queue SET status = 'SUCCEEDED' WHERE id = 'report-a'");
   await pool.query("UPDATE job_queue SET status = 'RUNNING',attempts = 1,locked_at = NOW(),locked_by = 'report-worker' WHERE id = 'report-running'");
   await pool.query("UPDATE job_queue SET status = 'FAILED' WHERE id = 'report-failed'");
+  const {decideAutonomousAction}=await import('../../server/db');
+  const {attachOwnerAgency}=await import('../../server/agencyPolicy');
+  const decisionCompany='local-decision-fixture';
+  await pool.query("INSERT INTO users(id,email,password_hash,salt,full_name) VALUES ('decision-owner','decision@example.invalid','fixture','fixture','Fixture')");
+  await pool.query("INSERT INTO companies(id,user_id,name,category,city) VALUES (?,'decision-owner','Decisions','fixture','fixture')",[decisionCompany]);
+  const ownerSetup=await pool.getConnection();
+  try {
+    await ownerSetup.beginTransaction();
+    await attachOwnerAgency(ownerSetup,decisionCompany,'decision-owner');
+    await ownerSetup.commit();
+  } finally { ownerSetup.release(); }
+  await pool.query("INSERT INTO autonomous_recommendations(id,company_id,observation,evidence_ids,source,timestamp,recommended_action,action_type,affected_metric) VALUES ('decision-recommendation',?,'fixture','[]','fixture','2026-11-26','review','review','fixture')",[decisionCompany]);
+  await pool.query("INSERT INTO autonomous_actions(id,company_id,action_type,recommendation_id) VALUES ('decision-fixture',?,'review','decision-recommendation')",[decisionCompany]);
+  const actor={id:'decision-owner',is_platform_admin:false};
+  await assert.rejects(decideAutonomousAction(pool,{...actor,id:'foreign'},'decision-fixture',decisionCompany,'approved'),{status:403});
+  const faultPool={async getConnection(){
+    return new Proxy(await pool!.getConnection(),{get(target,key){
+      if(key==='query')return (sql:string, values:any[])=>{
+        if(sql.startsWith('INSERT INTO autonomous_audit_logs'))throw new Error('audit fixture failure');
+        return target.query(sql,values);
+      };
+      const value=Reflect.get(target,key);
+      return typeof value==='function'?value.bind(target):value;
+    }});
+  }} as unknown as mysql.Pool;
+  await assert.rejects(decideAutonomousAction(faultPool,actor,'decision-fixture',decisionCompany,'approved'),/audit fixture failure/);
+  const [uncommittedDecision]:any=await pool.query("SELECT approval_status FROM autonomous_actions WHERE id='decision-fixture'");
+  assert.equal(uncommittedDecision[0].approval_status,'pending_approval');
+  const [linkedBefore]:any=await pool.query("SELECT status FROM autonomous_recommendations WHERE id='decision-recommendation'");
+  assert.equal(linkedBefore[0].status,'pending');
+  const repeated=await Promise.all([1,2].map(()=>decideAutonomousAction(pool!,actor,'decision-fixture',decisionCompany,'approved')));
+  assert.ok(repeated.every(action=>action.approval_status==='approved'));
+  await assert.rejects(decideAutonomousAction(pool,actor,'decision-fixture',decisionCompany,'rejected'),{status:409});
+  const [decisionAudit]:any=await pool.query("SELECT COUNT(*) total FROM autonomous_audit_logs WHERE action_id='decision-fixture'");
+  assert.equal(Number(decisionAudit[0].total),1);
   const reportPost=await preparePublicationDraft(pool,'report-company','report-actor',{requestKey:'e'.repeat(64),content:'private-report-caption',platforms:['facebook']});
   let reportVersion=reportPost.sourceVersion;
   for(const status of ['pending_approval','scheduled','pending_approval','scheduled'] as const){const changed=await transitionPublication(pool,reportPost.post.id,'report-actor',{companyId:'report-company',expectedVersion:reportVersion,status});reportVersion=changed.sourceVersion;}

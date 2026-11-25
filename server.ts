@@ -49,7 +49,7 @@ import {registerCompanyRoutes} from './server/companyRoutes';
 import {verifyAuthToken} from './server/auth';
 import {registerSessionRoutes,persistentLoginLimit} from './server/sessionRoutes';
 import {registerAgencyRoutes} from './server/agencyRoutes';
-import {agencyClientAccess,agencyRequestContext} from './server/agencyPolicy';
+import {AgencyError,agencyClientAccess,agencyRequestContext} from './server/agencyPolicy';
 import {createDraftModel} from './server/draftModel';
 import {generateKnowledgeDraft,KnowledgeDraftError,knowledgeDraftInput} from './server/knowledgeDrafts';
 import {registerInternalCampaignRoutes} from './server/internalCampaignRoutes';
@@ -193,12 +193,10 @@ import {
   getExternalAdCampaigns,
   upsertExternalAdCampaign,
   getAutonomousRecommendationsByCompany,
-  updateAutonomousRecommendationStatus,
   getAutonomousActionsByCompany,
   getAutonomousActionById,
-  updateAutonomousAction,
+  decideAutonomousAction,
   getAutonomousAuditLogsByCompany,
-  recordAutonomousAuditLog,
   getCompanyPostsByCampaignId,
   enqueueJob,
   getJobsByCompany,
@@ -3353,104 +3351,25 @@ app.get('/api/autonomous/actions', async (req, res) => {
 });
 
 // POST /api/autonomous/actions/:id/approve - Approve an action
-app.post('/api/autonomous/actions/:id/approve', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
+async function autonomousDecision(req:express.Request,res:express.Response,decision:'approved'|'rejected') {
+    try {
+      const user = await getAuthUserFromRequest(req);
+      if (!user) {
+        res.status(401).json({success:false,error:'Authentication required'});
+        return;
+      }
+      const pool = await getDbPool();
+      if (!pool) throw new AgencyError(503,'Action storage unavailable');
+      const action = await decideAutonomousAction(pool,user,req.params.id,req.body?.companyId,decision);
+      res.json({success:true,action,message:decision==='approved'?'Action approved.':'Action rejected.'});
+    } catch (error) {
+      res.status(error instanceof AgencyError?error.status:503).json({
+        success:false,error:error instanceof AgencyError?error.code:'Action decision could not be confirmed',
+      });
     }
-
-    const actionId = req.params.id;
-    const action = await getAutonomousActionById(actionId);
-    if (!action) {
-      res.status(404).json({ success: false, error: 'Action not found' });
-      return;
-    }
-
-    if(req.body?.companyId!==undefined&&req.body.companyId!==action.company_id){res.status(403).json({success:false,error:'Action workspace mismatch'});return;}
-    const authCheck = await verifyCompanyWorkspaceAccess(user, action.company_id);
-    if (!authCheck.authorized) {
-      res.status(authCheck.status).json({ success: false, error: authCheck.error });
-      return;
-    }
-
-    const updated = await updateAutonomousAction(actionId, {
-      approval_status: 'approved',
-    });
-
-    if (action.recommendation_id) {
-      await updateAutonomousRecommendationStatus(action.recommendation_id, 'approved');
-    }
-
-    await recordAutonomousAuditLog({
-      company_id: action.company_id,
-      action_id: actionId,
-      actor: user.email || user.id,
-      event_type: 'ACTION_APPROVED_BY_USER',
-      details: { actionType: action.action_type },
-    });
-
-    res.json({
-      success: true,
-      action: updated,
-      message: 'Action approved successfully. Ready for verified execution.',
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
-
-// POST /api/autonomous/actions/:id/reject - Reject an action
-app.post('/api/autonomous/actions/:id/reject', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const actionId = req.params.id;
-    const action = await getAutonomousActionById(actionId);
-    if (!action) {
-      res.status(404).json({ success: false, error: 'Action not found' });
-      return;
-    }
-
-    if(req.body?.companyId!==undefined&&req.body.companyId!==action.company_id){res.status(403).json({success:false,error:'Action workspace mismatch'});return;}
-    const authCheck = await verifyCompanyWorkspaceAccess(user, action.company_id);
-    if (!authCheck.authorized) {
-      res.status(authCheck.status).json({ success: false, error: authCheck.error });
-      return;
-    }
-
-    const updated = await updateAutonomousAction(actionId, {
-      approval_status: 'rejected',
-      execution_state: 'blocked',
-      error: 'Rejected by user',
-    });
-
-    if (action.recommendation_id) {
-      await updateAutonomousRecommendationStatus(action.recommendation_id, 'rejected');
-    }
-
-    await recordAutonomousAuditLog({
-      company_id: action.company_id,
-      action_id: actionId,
-      actor: user.email || user.id,
-      event_type: 'ACTION_REJECTED_BY_USER',
-      details: { actionType: action.action_type },
-    });
-
-    res.json({
-      success: true,
-      action: updated,
-      message: 'Action rejected by user.',
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
+}
+app.post('/api/autonomous/actions/:id/approve', (req,res)=>autonomousDecision(req,res,'approved'));
+app.post('/api/autonomous/actions/:id/reject', (req,res)=>autonomousDecision(req,res,'rejected'));
 
 // POST /api/autonomous/actions/:id/execute - Execute action through 8-Stage Gate
 app.post('/api/autonomous/actions/:id/execute', async (req, res) => {

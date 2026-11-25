@@ -38,3 +38,7 @@ Latest source history/report checkpoint:93 isolated programs, actual transaction
 Durable ingestion source target032/51. Local worker/queue/source/outbox failure/recovery and runtime packaging evidence are in KNOWLEDGE_INGESTION_QUEUE.md. External hosting/DB/cron acceptance remains unestablished; no phase promotion.
 
 Durable website-run continuation (11 November2026 IST): background202 admission, existing worker, atomic page/source-job/result groups, no-page/partial history, scoped cancellation and client/lease/site fencing. Schema032/51 unchanged. See WEBSITE_IMPORT.md and evidence/durable-website-imports.json. Shared budgets/site/fact/agency/hosting gates remain open; task/phase acceptance unchanged.
+
+## Consolidated milestone checkpoint
+
+26 November 2026 IST. The source baseline is migration 065 and 108 canonical tables. P00-03 is now locally validated in the original tracker. P00-02 remains the missing hosting evidence for full baseline acceptance. The deployed revision, runtime, cron and worker limits, and backup and restore evidence remain unverified. Preserve the historical migration ledger and use forward-only extensions for the local milestone.
