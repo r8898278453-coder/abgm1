@@ -1165,3 +1165,5 @@ Chromium verifies the V18 baseline to V19 amendment workflow. The comparison use
 This development change advances the persistence, action ledger, route ownership and workspace authorization criteria. Those whole tasks remain open. The baseline review now references schema 065 and the locally validated P00-03 regression baseline. P00-02 still needs authoritative Hostinger runtime, deployed revision and backup evidence. Provider, staging and canary requirements remain in the milestone backlog.
 
 Local verification passed TypeScript, the route inventory (323 declarations, 59 registrations, zero collisions), production build, frontend budget, both generated-document checks and the disposable MariaDB 10.11.19 matrix through migration 065. The SQL fixture exercised foreign actor refusal, audit failure rollback of both rows, concurrent same-decision replay and opposite-decision refusal. Publication is held for the consolidated milestone.
+
+The credential-isolated default suite passed all 159 programs. This test count is verification evidence for the local checkpoint.
