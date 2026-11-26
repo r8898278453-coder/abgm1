@@ -667,15 +667,28 @@ export async function executeAutonomousAction(
     } else if (action.action_type === 'publish_post') {
       const payload = action.payload || {};
       const stablePostId = 'auto_'+createHash('sha256').update(JSON.stringify([action.company_id,actionId])).digest('hex').slice(0,48);
-      const postId = payload.postId === undefined ? stablePostId : payload.postId;
+      const recordedPostId = action.provider_response?.postId;
+      const boundPostId = payload.postId === undefined ? recordedPostId : payload.postId;
+      const postId = boundPostId === undefined ? stablePostId : boundPostId;
       let targetPost = typeof postId === 'string' && postId ? await getPostById(postId) : null;
-      if ((targetPost && targetPost.company_id !== action.company_id) || (payload.postId !== undefined && !targetPost)) {
-        await settle({execution_state:'blocked',verification_state:'unavailable',error:'Saved post unavailable in this workspace.'},
+      if ((targetPost && targetPost.company_id !== action.company_id) || (boundPostId !== undefined && !targetPost)) {
+        await settle({execution_state:'blocked',verification_state:'unavailable',provider_response:action.provider_response,error:'Saved post unavailable in this workspace.'},
           {event_type:'ACTION_POST_SCOPE_REFUSED'});
         return {
           actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
           status:'BLOCKED',verificationState:'unavailable',code:'ACTION_POST_SCOPE_REFUSED',
           message:'The saved publishing target is unavailable in this workspace.',
+        };
+      }
+      if (!targetPost && (action.provider_response != null || expectedState.execution_state === 'failed')) {
+        await settle({execution_state:'blocked',verification_state:'unverified',
+          provider_response:action.provider_response ?? {status:'POST_LINK_UNCONFIRMED'},
+          error:'Previous publishing attempt has no confirmed post link.'},
+          {event_type:'ACTION_POST_RECONCILIATION_REQUIRED'});
+        return {
+          actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status:'BLOCKED',verificationState:'unverified',code:'ACTION_POST_RECONCILIATION_REQUIRED',
+          message:'Identify the post from the previous attempt before retrying this action.',
         };
       }
       if (!targetPost) {
@@ -742,7 +755,7 @@ export async function executeAutonomousAction(
           message:'The post already has a recorded publication. This action made no new dispatch.',
         };
       } else if (pubResult.overallStatus === 'UNKNOWN' || pubResult.overallStatus === 'IN_PROGRESS') {
-        const providerResponse = {platformResults:pubResult.platformResults,status:pubResult.overallStatus};
+        const providerResponse = {postId:targetPost.id,platformResults:pubResult.platformResults,status:pubResult.overallStatus};
         await settle({execution_state:'blocked',verification_state:'unverified',provider_response:providerResponse,
           error:'Publication requires reconciliation.'}, {event_type:'ACTION_PUBLICATION_UNCONFIRMED'});
         return {
@@ -756,7 +769,7 @@ export async function executeAutonomousAction(
           execution_state: 'failed',
           verification_state: 'failed',
           error: errorDetails,
-          provider_response: { platformResults: pubResult.platformResults, status: pubResult.overallStatus },
+          provider_response: { postId:targetPost.id, platformResults: pubResult.platformResults, status: pubResult.overallStatus },
         }, {event_type: 'ACTION_EXECUTION_FAILED',
           details: {
             actionType: action.action_type,

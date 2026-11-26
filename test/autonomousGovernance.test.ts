@@ -235,6 +235,16 @@ async function runTests() {
   assert.equal(refused.code,'ACTION_POST_SCOPE_REFUSED');
   assert.equal(refused.status,'BLOCKED');
 
+  const olderAction = await createAutonomousAction({
+    company_id:testTenantA, action_type:'publish_post', payload:{caption:'Previous attempt'},
+    approval_status:'approved', execution_state:'failed', verification_state:'unverified',
+    provider_response:{status:'UNKNOWN',platformResults:[]},
+  });
+  for (let attempt=0;attempt<2;attempt++) {
+    const outcome = await executeAutonomousAction(olderAction.id,{userId:'usr_tenant_a',companyId:testTenantA});
+    assert.equal(outcome.code,'ACTION_POST_RECONCILIATION_REQUIRED');
+  }
+
   // TEST 7: Idempotency Enforcement (Never Re-execute Executed Actions)
   // --------------------------------------------------------------------------
   console.log('Test 7: Idempotency Enforcement');
