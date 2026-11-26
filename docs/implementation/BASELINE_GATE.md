@@ -42,3 +42,5 @@ Durable website-run continuation (11 November2026 IST): background202 admission,
 ## Consolidated milestone checkpoint
 
 26 November 2026 IST. The source baseline is migration 065 and 108 canonical tables. P00-03 is now locally validated in the original tracker. P00-02 remains the missing hosting evidence for full baseline acceptance. The deployed revision, runtime, cron and worker limits, and backup and restore evidence remain unverified. Preserve the historical migration ledger and use forward-only extensions for the local milestone.
+
+26 November 2026 IST. A fresh read-only check against the configured database returned `DATABASE_INSPECTION_UNAVAILABLE` with `ECONNREFUSED`. The Hostinger connector is configured and issued a sign-in challenge. This cloud session has no shared desktop or callable Hostinger account operations, so account consent and runtime evidence remain pending. P00-02 requires the deployed revision, runtime/start command, scheduled worker and process limits, backup policy, and schema or migration-ledger evidence. Sanitized configuration metadata can also satisfy the corresponding checks.
