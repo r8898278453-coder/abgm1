@@ -3,8 +3,8 @@
   "timeZone": "Asia/Kolkata",
   "counts": {
     "validated": 68,
-    "in_progress": 10,
-    "planned": 14,
+    "in_progress": 11,
+    "planned": 13,
     "blocked": 1
   },
   "total": 93,
@@ -927,7 +927,7 @@
       "id": "P10-01",
       "phase": "P10",
       "title": "Complete security privacy retention and key-recovery review",
-      "state": "planned",
+      "state": "in_progress",
       "acceptance": "Tenant/session/URL/file/secret tests; retention/export/deletion policy; restore retains suppression; key recovery proven"
     },
     {

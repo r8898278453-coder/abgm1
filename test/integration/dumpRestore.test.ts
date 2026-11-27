@@ -1,3 +1,5 @@
+import {decryptCredential,encryptCredential} from '../../server/db';
+import {hasSalesEmailSuppression} from '../../server/salesEmailReceipts';
 import assert from 'node:assert/strict';
 import {readFile,mkdtemp,mkdir,rm} from 'node:fs/promises';
 import path from 'node:path';
@@ -48,6 +50,54 @@ try{
  const [actual]:any=await pool.query('SELECT TABLE_NAME,COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE()');
  report.missingCanonicalColumns=expected.filter((r:any)=>!actual.some((a:any)=>a.TABLE_NAME===r.TABLE_NAME&&a.COLUMN_NAME===r.COLUMN_NAME)).map((r:any)=>r.TABLE_NAME+'.'+r.COLUMN_NAME).sort();
  assert.deepEqual(report.missingCanonicalColumns,[]);
+ stage='suppression-and-key-restore';
+ const sampleCompany='restore-security-fixture';
+ const addressHash=crypto.createHash('sha256').update('fixture@example.invalid').digest('hex');
+ const insertReceipt=`INSERT INTO sales_email_receipts(company_id,event_hash,input_hash,dispatch_key,contact_hash,event_type,occurred_at_ms,suppresses)
+   VALUES (?,?,?,?,?,?,?,?)`;
+ const oldKey=crypto.randomBytes(24).toString('hex'),iv=crypto.randomBytes(12);
+ const cipher=crypto.createCipheriv('aes-256-gcm',crypto.createHash('sha256').update(oldKey).digest(),iv);
+ const payload='disposable-credential-fixture';
+ const sealed=cipher.update(payload,'utf8','hex')+cipher.final('hex');
+ const ciphertext='enc:v1:'+iv.toString('hex')+':'+cipher.getAuthTag().toString('hex')+':'+sealed;
+ const insertCredential='INSERT INTO company_integrations(id,company_id,provider,credentials) VALUES (?,?,?,?)';
+ const sourceConnection=await pool.getConnection();
+ try {
+   await sourceConnection.beginTransaction();
+   await sourceConnection.query(insertReceipt,[sampleCompany,'a'.repeat(64),'b'.repeat(64),'c'.repeat(64),
+     addressHash,'BOUNCED',Date.now(),1]);
+   await sourceConnection.query(insertCredential,[sampleCompany,sampleCompany,'transactional_email',JSON.stringify({apiKey:ciphertext})]);
+   const [receipts]:any=await sourceConnection.query(
+     'SELECT company_id,event_hash,input_hash,dispatch_key,contact_hash,event_type,occurred_at_ms,suppresses FROM sales_email_receipts WHERE company_id=?',[sampleCompany],
+   );
+   const [credentials]:any=await sourceConnection.query(
+     'SELECT id,company_id,provider,credentials FROM company_integrations WHERE id=?',[sampleCompany],
+   );
+   await fresh.query(insertReceipt,Object.values(receipts[0]));
+   await fresh.query(insertCredential,Object.values(credentials[0]));
+ } finally {
+   await sourceConnection.rollback();
+   sourceConnection.release();
+ }
+ assert.equal(await hasSalesEmailSuppression(fresh,sampleCompany,addressHash),true);
+ assert.equal(await hasSalesEmailSuppression(fresh,'foreign-security-fixture',addressHash),false);
+ const [restoredCredentials]:any=await fresh.query('SELECT credentials FROM company_integrations WHERE id=?',[sampleCompany]);
+ const restoredCipher=JSON.parse(restoredCredentials[0].credentials).apiKey;
+ const originalKeys=process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;
+ try {
+   delete process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;
+   assert.equal(decryptCredential(restoredCipher),'');
+   process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS=JSON.stringify([oldKey]);
+   assert.equal(decryptCredential(restoredCipher)===payload,true);
+   const resealed=encryptCredential(decryptCredential(restoredCipher));
+   delete process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;
+   assert.equal(decryptCredential(resealed)===payload,true);
+   assert.equal(decryptCredential(restoredCipher),'');
+ } finally {
+   if(originalKeys===undefined)delete process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;
+   else process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS=originalKeys;
+ }
+ report.suppressionAndCredentialRecovery='passed with synthetic records';
  }finally{await fresh.end();await admin.query(`DROP DATABASE ${freshDatabase}`);}
  report.appliedNames=upgrade.appliedNames;report.schemaStatus=verification.status;report.missingColumns=verification.missingColumns;report.missingIndexes=verification.missingIndexes;report.missingConstraints=verification.missingConstraints;assert.equal(verification.status,'READY');
  const [agencyOwners]:any=await pool.query("SELECT COUNT(*) count FROM companies c LEFT JOIN agency_clients ac ON ac.company_id=c.id LEFT JOIN agencies a ON a.id=ac.agency_id AND a.owner_user_id=c.user_id LEFT JOIN agency_memberships m ON m.agency_id=a.id AND m.user_id=c.user_id AND m.role='OWNER' WHERE a.id IS NULL OR m.user_id IS NULL");assert.equal(Number(agencyOwners[0].count),0);report.originalOwnerMappingsPreserved=true;

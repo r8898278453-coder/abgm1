@@ -552,7 +552,7 @@ export function encryptCredential(plainText: string): string {
 
 function previousCredentialKeys():Buffer[]{const raw=process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;if(!raw)return[];let values:unknown;try{values=JSON.parse(raw);}catch{throw new Error('Credential rotation configuration invalid');}if(!Array.isArray(values)||values.length>3||values.some(v=>typeof v!=='string'||v.length<16))throw new Error('Credential rotation configuration invalid');return values.map(value=>crypto.createHash('sha256').update(value).digest());}
 export function decryptCredential(cipherText:string):string{
- if(!cipherText||typeof cipherText!=='string')return'';if(!cipherText.startsWith('enc:v1:'))return cipherText;const parts=cipherText.split(':');if(parts.length!==5)return'';const [,,ivHex,tagHex,encryptedHex]=parts;if(!/^[a-f0-9]{24}$/.test(ivHex)||!/^[a-f0-9]{32}$/.test(tagHex)||!/^([a-f0-9]{2})*$/.test(encryptedHex))return'';
+ if(!cipherText||typeof cipherText!=='string')return'';if(!cipherText.startsWith('enc:v1:'))return cipherText.startsWith('enc:')?'':cipherText;const parts=cipherText.split(':');if(parts.length!==5)return'';const [,,ivHex,tagHex,encryptedHex]=parts;if(!/^[a-f0-9]{24}$/.test(ivHex)||!/^[a-f0-9]{32}$/.test(tagHex)||!/^([a-f0-9]{2})*$/.test(encryptedHex))return'';
  for(const key of [CRED_ENC_KEY,...previousCredentialKeys()]){try{const decipher=crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(ivHex,'hex'));decipher.setAuthTag(Buffer.from(tagHex,'hex'));return decipher.update(encryptedHex,'hex','utf8')+decipher.final('utf8');}catch{}}
  return'';
 }
@@ -574,7 +574,7 @@ export function encryptCredentialsObject(creds: Record<string, any>): Record<str
 export function decryptCredentialsObject(creds: Record<string, any>): Record<string, any> {
   const result: Record<string, any> = {};
   for (const [k, v] of Object.entries(creds)) {
-    if (typeof v === 'string' && v.startsWith('enc:v1:')) {
+    if (typeof v === 'string' && (v.startsWith('enc:v1:') || v.startsWith('enc:') && isIntegrationSecret(k))) {
       result[k] = decryptCredential(v);
     } else {
       result[k] = v;

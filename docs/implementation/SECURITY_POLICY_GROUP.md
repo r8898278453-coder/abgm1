@@ -52,3 +52,16 @@ CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS optionally supplies a JSON array of at most3
 Final verification is recorded in evidence/security-policy-group.json:101 isolated regressions, TypeScript/build/source identities, restricted MariaDB fresh/upgrade/replay, actual copied-export preservation/replay, session/agency/real-PWA/knowledge/fact/onboarding/workspace browsers and route/doc guards. Browser transport fixtures use local synthetic HttpOnly cookies; server Secure/__Host issuance attributes and real JWT/CSRF/epoch behavior are separately tested. These are not claims of a live HTTPS/provider canary. Existing bundle-size warning remains.
 
 Current93-task totals:21 locally validated/15 in progress/1 blocked/56 planned. No phase accepted. The final code digest/per-step results are recorded in the machine evidence; no original task scope was weakened.
+
+## Restore and key recovery checkpoint
+
+27 November 2026 IST. A disposable MariaDB restore of the supplied export reached schema 065 and 108 canonical tables. Original rows and ledger identities were preserved. Source and bundled migration replay each applied zero additional changes. The rehearsal transferred synthetic suppression and encrypted credential rows into a fresh schema. A suppressed contact remained blocked within its workspace. The same hash in another workspace did not inherit that suppression.
+
+Credential recovery verified the sequence of a missing old key, a configured previous key, and re-encryption under the active key. The recovered ciphertext remained readable after removing the synthetic previous key. Unrecognized encrypted credential envelopes fail closed. Legacy plaintext credential reads and non-secret metadata remain compatible.
+
+Operational rules for this scope:
+
+- Keep encryption keys separate from the SQL export. A backup encrypted under a prior key requires that key in authorized recovery storage for the duration of the backup's retention.
+- Verify restored suppressions before enabling any outbound worker. Export evidence through existing scoped projections and keep routing credentials and raw provider payloads private.
+- Use the existing versioned delete command for knowledge sources and its source-dependent fact invalidation. Expired inbound email recovery clears the encrypted body. Do not extend those behaviors into a cross-store destructive purge without an agreed data lifecycle policy.
+- Full P10-01 acceptance still needs tenant-wide retention periods and deletion/export coverage. A live staging restore and provider verification belong to P10-04.
