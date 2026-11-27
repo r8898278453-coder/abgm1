@@ -28,6 +28,19 @@
 
 19 November 2026 IST. This document prepares a reviewable package. It does not approve or execute deployment, database migration, provider sends, DNS/SSL changes or rollback.
 
+## Current consolidated candidate
+
+27 November 2026 IST. Prepare matching artifacts for schema `065_render_license_expiry`. Use the manifest commit and checksums as the release identity. The latest published implementation checkpoint is used for source review only. The public service has returned a legacy health response and no readiness route, so the deployed commit and ledger still need confirmation.
+
+| Before activation | Evidence required |
+| --- | --- |
+| Host and process | Confirm the deployed artifact, Node runtime, app start command, scheduled dispatch cadence, storage and process limits on the authorized staging or Hostinger account. |
+| Database | Inspect the live ledger and preserve a matching backup and encryption keys. Rehearse the exact upgrade in staging. The disposable restore of the supplied export reached 065 with original rows and ledger preserved. |
+| Rollback | Obtain the actual previous artifact set. Verify a compatible rollback path against the post-migration schema before applying DDL. |
+| Channels | Keep optional live paths off until their authorized provider and pilot checks pass. No test calls should use production recipients. |
+
+The runtime bundle contains `package.json`, the lockfile and compiled client, server and worker artifacts. Install runtime dependencies with `npm ci --omit=dev` in a private staging release directory. Use `npm start` from that directory with the staging environment configured. Database inspection and upgrades use the matching source checkout. Recheck `/api/health/live` and `/api/health/ready` on that staged build. Existing production authorization and backup requirements apply before any rollout.
+
 ## Build and prepare
 
 1. Review current CAPABILITIES.md, STATUS.md, TASKS.csv and EXECUTION.md. Original tasks, local acceptance and production activation are separate. Billing remains excluded; reel rendering and exact sales sends retain their default-off controls.
@@ -42,7 +55,7 @@ Record the actual hosted revision, Node/npm/database versions, application start
 
 Read the deployed schema ledger with `npm run db:status` and `npm run db:verify` against the correct authorized environment; these are not migration commands. Back up the current database and private assets and rehearse restore in isolated staging. Never import a user export or run `db:migrate` against production merely to prepare this package.
 
-Compare every pending forward migration and API/client/worker contract. Current source targets 053_calendar_plans/93 canonical tables. Existing historical checksums are immutable. Obtain a tested previous artifact/runtime package and demonstrate compatibility with the resulting schema; do not assume an old binary works with a newer database. Keep credentials in the host's private environment, outside the package, and verify configured key recovery without printing secrets.
+Compare every pending forward migration and API/client/worker contract. The current candidate targets `065_render_license_expiry` and 108 canonical tables. Existing historical checksums are immutable. Obtain a tested previous artifact/runtime package and demonstrate compatibility with the resulting schema; do not assume an old binary works with a newer database. Keep credentials in the host's private environment, outside the package, and verify configured key recovery without printing secrets.
 
 Verify supported Google/Meta/WhatsApp/email/calendar capabilities individually with authorized test identities. Places configuration, DNS resolution, stored credentials, model tests and provider API acceptance do not establish OAuth access, SSL provisioning, delivery or completed sales. Unsupported optional channels stay disabled. Do not turn on all flags to make the platform appear complete.
 
