@@ -2,7 +2,7 @@
 
 Source/local acceptance and production activation are separate. Activation labels describe source defaults/review policy, not an inspection of runtime configuration. Credentials, Place IDs, passing mocks and local validation never prove hosted/provider acceptance.
 
-Original tasks: 93; validated 67, in progress 11, planned 14, blocked 1. Billing excluded. No production acceptance.
+Original tasks: 93; validated 68, in progress 10, planned 14, blocked 1. Billing excluded. No production acceptance.
 
 | Area | Local acceptance | Activation scope | Remaining prerequisite |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ Original tasks: 93; validated 67, in progress 11, planned 14, blocked 1. Billing
 | P01-02 | validated | Repair workspace-switch stale state and pending writes |
 | P01-03 | validated | Validate queue payloads and bind every resource to job tenant |
 | P01-04 | validated | Implement real SQL claim leases fencing and bounded retries |
-| P01-05 | in_progress | Make provider and persistence outcomes truthful |
+| P01-05 | validated | Make provider and persistence outcomes truthful |
 | P01-06 | in_progress | Introduce transactional action ledger outbox and replayable event intake |
 | P01-07 | validated | Unify cron dispatcher and overdue-work catch-up |
 | P01-08 | in_progress | Persist scoped stops usage reservations and execution policy |

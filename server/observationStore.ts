@@ -33,6 +33,16 @@ export function normalizeRanks(source:unknown,company?:string,keyword?:string):D
  });
  if(new Set(records.map(row=>row.id)).size!==records.length||new Set(records.map(row=>JSON.stringify([row.keyword,row.grid_index,row.timestamp]))).size!==records.length||Buffer.byteLength(JSON.stringify(records))>2*1024*1024)return fail();return records;
 }
+/** Both interactive and queued scans require a complete set of persisted grid observations. */
+export function normalizeRankGrid(source:unknown,company:string,keyword:string,provider:string){
+ const records=normalizeRanks(source,company,keyword);
+ if(records.length!==9||new Set(records.map(r=>r.grid_index)).size!==9||
+    records.some(r=>r.provider!==provider)||new Set(records.map(r=>r.timestamp)).size!==1) {
+  throw new ObservationError('RANK_GRID_INVALID');
+ }
+ return records;
+}
+
 export function normalizeCompetitor(row:DbCompetitorObservation):DbCompetitorObservation{
  if(!row||!['LIVE','VERIFIED','USER_ENTERED','UNAVAILABLE','ESTIMATED'].includes(row.status))return fail();
  return {id:scope(row.id),company_id:scope(row.company_id),competitor_id:scope(row.competitor_id),name:text(row.name,255,true),place_id:optional(row.place_id,128),address:optional(row.address,512),rating:row.rating==null?null:Number(number(row.rating,0,5).toFixed(2)),reviews_count:nullable(row.reviews_count,0,2147483647,true),photos_count:nullable(row.photos_count,0,2147483647,true),posts_per_week:row.posts_per_week==null?null:Number(number(row.posts_per_week,0,99.99).toFixed(2)),rank_position:nullable(row.rank_position,1,2147483647,true),provider:text(row.provider,64,true),timestamp:observationTime(row.timestamp),status:row.status,raw_payload:optional(row.raw_payload,262144)};

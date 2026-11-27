@@ -1142,6 +1142,7 @@ async function performRankScan(
   };
 
   const scanResult = await provider.scanRankGrid(context, rankCreds);
+  if (!scanResult) throw new ObservationError('RANK_PROVIDER_RESULT_UNAVAILABLE',503);
 
   // Map 9 node observations to gridRankings dictionary for frontend visualizer
   const gridRankings: Record<string, number> = {};

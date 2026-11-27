@@ -2,8 +2,8 @@
   "model": 1,
   "timeZone": "Asia/Kolkata",
   "counts": {
-    "validated": 67,
-    "in_progress": 11,
+    "validated": 68,
+    "in_progress": 10,
     "planned": 14,
     "blocked": 1
   },
@@ -402,7 +402,7 @@
       "id": "P01-05",
       "phase": "P01",
       "title": "Make provider and persistence outcomes truthful",
-      "state": "in_progress",
+      "state": "validated",
       "acceptance": "UNAVAILABLE/FAILED/null provider results cannot succeed; persistence failure stays failed/retryable; coordinates validated including zero"
     },
     {

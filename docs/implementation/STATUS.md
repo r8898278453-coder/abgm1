@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-11-27 IST. Do not edit counts manually; run np
 
 Schema target: 065_render_license_expiry; 108 canonical tables. Registered default regression programs: 159 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 67 / 11 / 1 / 14.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 68 / 10 / 1 / 14.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -13,7 +13,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | Phase | Validated locally | In progress | Blocked | Planned |
 | --- | ---: | ---: | ---: | ---: |
 | P00 | 5 | 0 | 1 | 0 |
-| P01 | 6 | 3 | 0 | 1 |
+| P01 | 7 | 2 | 0 | 1 |
 | P02 | 4 | 3 | 0 | 1 |
 | P03 | 6 | 1 | 0 | 0 |
 | P04 | 8 | 1 | 0 | 0 |
@@ -62,8 +62,8 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P01-02 | validated | Repair workspace-switch stale state and pending writes | — |
 | P01-03 | validated | Validate queue payloads and bind every resource to job tenant | — |
 | P01-04 | validated | Implement real SQL claim leases fencing and bounded retries | — |
-| P01-05 | in_progress | Make provider and persistence outcomes truthful | — |
-| P01-06 | in_progress | Introduce transactional action ledger outbox and replayable event intake | P01-05 |
+| P01-05 | validated | Make provider and persistence outcomes truthful | — |
+| P01-06 | in_progress | Introduce transactional action ledger outbox and replayable event intake | — |
 | P01-07 | validated | Unify cron dispatcher and overdue-work catch-up | P01-06 |
 | P01-08 | in_progress | Persist scoped stops usage reservations and execution policy | — |
 | P01-09 | validated | Remove confirmed simulated success and unsupported capability badges | P01-08 |

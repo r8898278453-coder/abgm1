@@ -1,3 +1,4 @@
+import {normalizeRankGrid} from './observationStore';
 import {recoverSalesEmailReplies} from './salesEmailReplyIntakes';
 import {executeReportCapture,recoverReportCaptures,admitReportCaptures} from './reportCaptureSchedule';
 import {executeWhatsAppIntakeReplay,recoverWhatsAppIntakes} from './whatsAppIntakes';
@@ -191,12 +192,14 @@ export async function executeJob(
           creds
         );
 
-        if (!['LIVE', 'VERIFIED'].includes(scanResult.status) || !scanResult.observations?.length) {
-          const error = `SCAN_NOT_COMPLETE: ${scanResult.status}`;
-          await fail(jobId, error, scanResult.status !== 'UNAVAILABLE');
+        if (!scanResult || !['LIVE', 'VERIFIED'].includes(scanResult.status) || !scanResult.observations?.length) {
+          const error = `SCAN_NOT_COMPLETE: ${scanResult?.status || 'EMPTY'}`;
+          await fail(jobId, error, Boolean(scanResult && scanResult.status !== 'UNAVAILABLE'));
           return { jobId, jobType, status: 'FAILED', error, result: scanResult };
         }
-        await persistence.saveRankObservations(companyId, keyword, scanResult.observations);
+        const observations = normalizeRankGrid(scanResult.observations,companyId,keyword,scanResult.provider);
+        if (observations.some(row=>!['LIVE','VERIFIED'].includes(row.status))) throw new Error('RANK_GRID_INCOMPLETE');
+        await persistence.saveRankObservations(companyId, keyword, observations);
 
         await complete(jobId, scanResult);
         return { jobId, jobType, status: 'SUCCEEDED', result: scanResult };
@@ -213,7 +216,7 @@ export async function executeJob(
         }
 
         const integrations = await getCompanyIntegrations(companyId);
-        const googleCreds = integrations.find((i) => i.provider === 'google')?.credentials;
+        const googleCreds = (integrations.find(i=>i.provider==='google_business') || integrations.find(i=>i.provider==='google'))?.credentials;
         const serpCreds = integrations.find((i) => i.provider === 'serpapi')?.credentials;
         const provider = resolveCompetitorProvider(googleCreds, serpCreds);
 
@@ -224,13 +227,17 @@ export async function executeJob(
             name: competitorName,
             placeId,
           },
-          googleCreds || serpCreds
+          provider.providerName==='google_places' ? googleCreds : serpCreds
         );
 
         if (!obsResult || !['LIVE', 'VERIFIED'].includes(obsResult.dataClassification)) {
           const error = `OBSERVATION_UNAVAILABLE: ${obsResult?.dataClassification || 'EMPTY'}`;
           await fail(jobId, error, false);
           return { jobId, jobType, status: 'FAILED', error, result: obsResult };
+        }
+        if (obsResult.companyId !== companyId || obsResult.competitorId !== competitorId || obsResult.candidate !== false) {
+          await fail(jobId,'OBSERVATION_IDENTITY_UNCONFIRMED',false);
+          return {jobId,jobType,status:'FAILED',error:'OBSERVATION_IDENTITY_UNCONFIRMED'};
         }
         await persistence.saveCompetitorObservation({
               id: obsResult.id || `cobs_${crypto.randomUUID().replace(/-/g, '')}`,

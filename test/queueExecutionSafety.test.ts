@@ -61,6 +61,19 @@ try {
 
   unconfiguredProvider.scanRankGrid = async context => ({ ...await mockTestProvider.scanRankGrid(context), status: 'PARTIAL' });
   await runFailure('seo_scan', { keyword: 'partial scan', city: 'Pune' }, /PARTIAL/);
+  unconfiguredProvider.scanRankGrid = async () => null as any;
+  await runFailure('seo_scan', { keyword: 'missing response', city: 'Pune' }, /SCAN_NOT_COMPLETE: EMPTY/);
+  unconfiguredProvider.scanRankGrid = async context => {
+    const fixture=await mockTestProvider.scanRankGrid(context);
+    return {...fixture,observations:fixture.observations.slice(0,8)};
+  };
+  await runFailure('seo_scan', { keyword: 'missing point', city: 'Pune' }, /RANK_GRID_INVALID/);
+  unconfiguredProvider.scanRankGrid = async context => {
+    const fixture=await mockTestProvider.scanRankGrid(context);
+    fixture.observations[0].status='FAILED';
+    return fixture;
+  };
+  await runFailure('seo_scan', { keyword: 'failed point', city: 'Pune' }, /RANK_GRID_INCOMPLETE/);
 } finally {
   unconfiguredProvider.scanRankGrid = originalScan;
 }
@@ -87,10 +100,17 @@ try {
   assert.equal(result.status, 'FAILED');
   assert.match(result.error || '', /COMPETITOR_STORAGE_FAILURE/);
   assert.notEqual((await getJobById(failedJob.id))?.status, 'SUCCEEDED');
+  const verifiedFixture = UnconfiguredCompetitorProvider.prototype.fetchCompetitorObservation;
+  UnconfiguredCompetitorProvider.prototype.fetchCompetitorObservation = async function(context) {
+    return {...await verifiedFixture.call(this,context),companyId:'foreign',candidate:true};
+  };
+  await runFailure('competitor_scan',payload,/OBSERVATION_IDENTITY_UNCONFIRMED/);
+  UnconfiguredCompetitorProvider.prototype.fetchCompetitorObservation = async () => null as any;
+  await runFailure('competitor_scan',payload,/OBSERVATION_UNAVAILABLE: EMPTY/);
 } finally {
   UnconfiguredCompetitorProvider.prototype.fetchCompetitorObservation = originalCompetitorFetch;
 }
-console.log('Queue execution safety: 12 scenarios passed, including SEO and competitor persistence failures.');
+console.log('Queue execution safety: provider failures, grid completeness, competitor scope and persistence failures passed.');
 
 const { scheduledPostKey } = await import('../server/scheduledPublishing');
 const scheduledFixture = await createContentPost({ company_id: 'queue_safety_tenant', caption: 'Schedule guard fixture', status: 'scheduled', scheduled_date: '2020-01-01T10:00:00Z', platforms: ['facebook'] } as any);

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import {agencyClientAccess} from './agencyPolicy';
 import {agencyAudit} from './agencyRoutes';
-import {normalizeRanks,saveRanksInTransaction,ObservationError} from './observationStore';
+import {normalizeRankGrid,saveRanksInTransaction,ObservationError} from './observationStore';
 import {validWorkspaceRevision} from '../shared/workspaceRevision';
 import {canonicalJson} from '../shared/canonicalJson';
 export const rankSource=(company:any)=>crypto.createHash('sha256').update(canonicalJson({name:company.name,place:company.rankPlaceId||company.google_place_id||null,city:company.city??null,latitude:company.latitude==null?null:Number(company.latitude),longitude:company.longitude==null?null:Number(company.longitude)})).digest('hex');
@@ -12,8 +12,7 @@ export async function readRankCompany(sql:Pick<Pool,'query'>,company:string,lock
 /** Capture before network activity; commit observations and the exact profile CAS together. */
 export async function commitRankRadar(pool:Pool,user:any,company:string,expectedVersion:string,source:string,scan:any){
  if(!validWorkspaceRevision(expectedVersion)||BigInt(expectedVersion)>=18446744073709551615n)throw new ObservationError('RANK_VERSION_INVALID',409);
- const records=normalizeRanks(scan.observations,company,scan.keyword);
- if(records.length!==9||new Set(records.map(r=>r.grid_index)).size!==9||records.some(r=>r.provider!==scan.provider)||new Set(records.map(r=>r.timestamp)).size!==1)throw new ObservationError('RANK_GRID_INVALID');
+ const records=normalizeRankGrid(scan.observations,company,scan.keyword,scan.provider);
  const c=await pool.getConnection();try{await c.beginTransaction();const[owners]:any=await c.query('SELECT * FROM companies WHERE id=? FOR UPDATE',[company]);if(owners.length!==1||rankSource(await readRankCompany(c,company,owners[0]))!==source)throw new ObservationError('RANK_SOURCE_CHANGED',409);
  const access=await agencyClientAccess(c,user,company,'write');if(!access.authorized)throw new ObservationError('RANK_ACCESS_CHANGED',access.status);
  const[profiles]:any=await c.query('SELECT data_payload,CAST(revision AS CHAR) version FROM company_profiles_data WHERE company_id=? FOR UPDATE',[company]);if((profiles[0]?.version||'0')!==expectedVersion)throw new ObservationError('RANK_WORKSPACE_CHANGED',409);
