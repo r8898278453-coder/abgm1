@@ -1,13 +1,13 @@
 import type {AssetSourceKind} from '../../shared/assetRights';
 import {validateRevenueAttributionView} from '../../shared/revenueAttributionView';
 import {notifyFeatureSessionChanged,USER_SESSION_KEY,ACTIVE_COMPANY_STORAGE_KEY} from './featureSession';
-import {sessionTransport,storedSessionToken,CSRF_KEY} from './sessionTransport';
+import {storedSessionToken,CSRF_KEY} from './sessionTransport';
 import {validWorkspaceRevision} from '../../shared/workspaceRevision';
 import {isConfirmedMessageAcceptance} from '../../shared/whatsAppOutcomes';
 import {messageRequestKey} from './messageRequestKeys';
 import {validateScopedCollection,boundedRecordedNumber} from '../../shared/scopedCollection';
 import { AuthUser, CompanyRecord, LeadItem, ReviewItem, ContentPost, CompanyAsset, SocialTemplate, InternalCampaign, ExternalAdCampaign } from '../types';
-import { API_BASE_URL } from '../config/apiConfig';
+import {sessionRequest} from './sessionRequest';
 
 const TOKEN_KEY = 'abga_auth_token';
 const USER_KEY = USER_SESSION_KEY;
@@ -73,23 +73,10 @@ export class ApiRequestError extends Error {
 // Fetch helper with Authorization Bearer header
 export async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  };
+  const headers = new Headers(options.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type','application/json');
+  const response = await sessionRequest(url,{...options,headers});
 
-  Object.assign(headers,sessionTransport().headers);
-
-  if(!url.startsWith('/')||url.startsWith('//')||url.includes('\\'))throw new Error('Only local API paths are allowed');
-  const resolvedUrl = `${API_BASE_URL}${url}`;
-
-  const response = await fetch(resolvedUrl, {
-    ...options,
-    credentials:options.credentials||sessionTransport().credentials,
-    headers,
-  });
-
-  if(token!==getStoredToken())throw new Error('Session changed during request');
   const data = await response.json().catch(() => null);
   if(token!==getStoredToken())throw new Error('Session changed during request');
   if (!response.ok) {
@@ -1003,13 +990,8 @@ export async function uploadCompanyAssetApi(
     formData.append('label', label);
   }
 
-  const headers: Record<string, string> = {};
-  Object.assign(headers,sessionTransport().headers);
-
-  const resolvedUrl = `${API_BASE_URL}/api/companies/${encodeURIComponent(companyId)}/assets`;
-  const response = await fetch(resolvedUrl, {
+  const response = await sessionRequest(`/api/companies/${encodeURIComponent(companyId)}/assets`, {
     method: 'POST',
-    credentials:sessionTransport().credentials,headers,
     body: formData,
   });
 
@@ -1303,7 +1285,7 @@ export async function saveWebsiteConfigApi(companyId:string,config:Partial<Websi
 }
 export async function downloadStaticWebsiteZip(companyId:string,domain='bga.aaditechs.in',options:{signal?:AbortSignal;isCurrent?:()=>boolean}={}):Promise<void>{
  const token=getStoredToken();const current=()=>!options.signal?.aborted&&(!options.isCurrent||options.isCurrent())&&token===getStoredToken();
- const response=await fetch(`${API_BASE_URL}/api/companies/${encodeURIComponent(companyId)}/website/export`,{headers:sessionTransport().headers,credentials:sessionTransport().credentials,signal:options.signal});
+ const response=await sessionRequest(`/api/companies/${encodeURIComponent(companyId)}/website/export`,{signal:options.signal});
  if(!response.ok||!response.headers.get('content-type')?.includes('application/zip'))throw new Error('Website download was not confirmed');
  const blob=await response.blob();if(!current())throw new Error('Website download cancelled after workspace change');
  const url=window.URL.createObjectURL(blob);const link=document.createElement('a');try{link.href=url;link.download=`storefront-${domain.replace(/[^a-z0-9]/gi,'_')}.zip`;document.body.appendChild(link);if(current())link.click();else throw new Error('Website download cancelled');}finally{link.remove();window.URL.revokeObjectURL(url);}
