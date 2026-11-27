@@ -4,7 +4,7 @@ import {clientActiveForExecution} from './clientActivity';
 import {googleBusinessBinding} from './googleBusinessAccess';
 import {changeMetaCampaignStatus} from './metaAdsControl';
 import {dispatchAutonomousReviewReply,reviewNeedsHumanReview} from './autonomousReviewReply';
-import {dispatchAutonomousMessage} from './autonomousMessageDispatch';
+import {dispatchAutonomousMessage,readAutonomousMessageAcceptance} from './autonomousMessageDispatch';
 import {
   getDbPool,
   getCompanyById,
@@ -462,7 +462,29 @@ export async function executeAutonomousAction(
     };
   }
 
-  if (action.execution_state === 'executing') return executionUnconfirmed();
+  if (action.execution_state === 'executing') {
+    if (action.action_type === 'send_whatsapp') {
+      try {
+        const pool = await getDbPool();
+        const acceptance = pool && await readAutonomousMessageAcceptance(pool,action);
+        if (acceptance) {
+          await settleAutonomousExecution(action,{
+            execution_state:'executed',verification_state:'unverified',provider_response:acceptance,
+            executed_at:acceptance.acceptedAt,error:null,
+          },{actor:context.actor || context.userId,event_type:'ACTION_API_ACCEPTANCE_RECOVERED'},pool);
+          return {
+            actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+            status:'EXECUTED',verificationState:'unverified',code:'MESSAGE_API_ACCEPTANCE_RECOVERED',
+            message:'Recovered saved WhatsApp API acceptance. Recipient delivery remains unobserved.',
+            providerResponse:acceptance,
+          };
+        }
+      } catch {
+        return executionUnconfirmed();
+      }
+    }
+    return executionUnconfirmed();
+  }
 
   // Gate 3: Kill Switch & Emergency Stop
   if (isGlobalEmergencyStopActive() || !company.autopilot_enabled) {

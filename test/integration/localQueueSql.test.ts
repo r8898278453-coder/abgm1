@@ -1,3 +1,4 @@
+import {canonicalJson} from '../../shared/canonicalJson';
 import {CRITICAL_ALERT_DAILY_ACTIVITY,CRITICAL_ALERT_DAILY_BACKLOG} from '../../shared/criticalAlertDailyReporting';
 import {CRITICAL_ALERT_KEYS} from '../../shared/criticalAlerts';
 import {NOTIFICATION_ELIGIBILITY_HISTORY} from '../../shared/notificationEligibilityHistory';
@@ -17,7 +18,7 @@ import {WorkspaceConflict} from '../../shared/workspaceRevision';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {isolatedTestEnvironment} from '../../server/scripts/testEnvironment';
-import {dispatchAutonomousMessage,autonomousMessageKey} from '../../server/autonomousMessageDispatch';
+import {dispatchAutonomousMessage,autonomousMessageKey,readAutonomousMessageAcceptance} from '../../server/autonomousMessageDispatch';
 import {recordWhatsAppInboundLead} from '../../server/whatsAppInbound';
 import {recordMessageReceipt} from '../../server/messageDeliveryReceipts';
 import {dispatchMessageIntent} from '../../server/messageDispatchIntents';
@@ -1313,6 +1314,29 @@ try {
   await settleAutonomousExecution(repeated[0],outcome,executionAudit,pool);
   assert.deepEqual(await readSettlement(),{execution_state:'executed',status:'executed'});
   await assert.rejects(settleAutonomousExecution(repeated[0],outcome,executionAudit,pool),/ACTION_SETTLEMENT_CHANGED/);
+  const recoveryId='decision-recovery-fixture';
+  const recoveryPayload={recipientPhone:'9999999999',message:'Fixture message'};
+  await pool.query("INSERT INTO autonomous_actions(id,company_id,action_type,payload,approval_status,execution_state) VALUES (?,?,'send_whatsapp',?,'approved','executing')",
+    [recoveryId,decisionCompany,JSON.stringify(recoveryPayload)]);
+  const recoveryAction={id:recoveryId,company_id:decisionCompany,action_type:'send_whatsapp',
+    approval_status:'approved' as const,execution_state:'executing' as const,verification_state:'unverified' as const,payload:recoveryPayload};
+  const recoveryKey=autonomousMessageKey(recoveryId);
+  const inputHash=crypto.createHash('sha256').update(canonicalJson({sender:'123',to:'919999999999',message:recoveryPayload.message,mode:'automatic'})).digest('hex');
+  await pool.query("INSERT INTO message_dispatch_intents(company_id,request_key,input_hash,status,claim_token,actor_id,sender_id,provider_id) VALUES (?,?,?,'UNKNOWN','fixture',?,'123',NULL)",
+    [decisionCompany,recoveryKey,inputHash,actor.id]);
+  assert.equal(await readAutonomousMessageAcceptance(pool,recoveryAction),null);
+  await pool.query("UPDATE message_dispatch_intents SET status='API_ACCEPTED',provider_id='message-recovery-fixture' WHERE company_id=? AND request_key=?",
+    [decisionCompany,recoveryKey]);
+  assert.equal(await readAutonomousMessageAcceptance(pool,{...recoveryAction,company_id:'foreign'}),null);
+  assert.equal(await readAutonomousMessageAcceptance(pool,{...recoveryAction,payload:{...recoveryPayload,message:'changed'}}),null);
+  const storedAcceptance=await readAutonomousMessageAcceptance(pool,recoveryAction);
+  assert.ok(storedAcceptance);
+  assert.equal(storedAcceptance.delivery,'UNOBSERVED');
+  await settleAutonomousExecution(recoveryAction,{execution_state:'executed',verification_state:'unverified',
+    executed_at:storedAcceptance.acceptedAt,provider_response:storedAcceptance},
+    {actor:actor.id,event_type:'ACTION_API_ACCEPTANCE_RECOVERED'},pool);
+  const [recoveredAction]:any=await pool.query('SELECT execution_state,verification_state FROM autonomous_actions WHERE id=?',[recoveryId]);
+  assert.deepEqual(recoveredAction[0],{execution_state:'executed',verification_state:'unverified'});
   const reportPost=await preparePublicationDraft(pool,'report-company','report-actor',{requestKey:'e'.repeat(64),content:'private-report-caption',platforms:['facebook']});
   let reportVersion=reportPost.sourceVersion;
   for(const status of ['pending_approval','scheduled','pending_approval','scheduled'] as const){const changed=await transitionPublication(pool,reportPost.post.id,'report-actor',{companyId:'report-company',expectedVersion:reportVersion,status});reportVersion=changed.sourceVersion;}
