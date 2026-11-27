@@ -2,7 +2,7 @@
 
 Source/local acceptance and production activation are separate. Activation labels describe source defaults/review policy, not an inspection of runtime configuration. Credentials, Place IDs, passing mocks and local validation never prove hosted/provider acceptance.
 
-Original tasks: 93; validated 68, in progress 11, planned 13, blocked 1. Billing excluded. No production acceptance.
+Original tasks: 93; validated 69, in progress 10, planned 13, blocked 1. Billing excluded. No production acceptance.
 
 | Area | Local acceptance | Activation scope | Remaining prerequisite |
 | --- | --- | --- | --- |
@@ -113,7 +113,7 @@ Original tasks: 93; validated 68, in progress 11, planned 13, blocked 1. Billing
 | P09-06 | validated | Persist agency settings and decide white-label domain scope |
 | P09-07 | validated | Finish responsive mobile accessibility and operational UX |
 | P09-08 | validated | Agency accountability acceptance gate |
-| P10-01 | in_progress | Complete security privacy retention and key-recovery review |
+| P10-01 | validated | Complete security privacy retention and key-recovery review |
 | P10-02 | planned | Benchmark hosting fairness rendering storage and client capacity |
 | P10-03 | validated | Optimize measured frontend and request bottlenecks |
 | P10-04 | planned | Run full acceptance restore rollback and provider verification matrix |

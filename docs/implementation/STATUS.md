@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-11-27 IST. Do not edit counts manually; run np
 
 Schema target: 065_render_license_expiry; 108 canonical tables. Registered default regression programs: 159 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 68 / 11 / 1 / 13.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 69 / 10 / 1 / 13.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -22,7 +22,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | P07 | 7 | 0 | 0 | 1 |
 | P08 | 6 | 0 | 0 | 4 |
 | P09 | 7 | 1 | 0 | 0 |
-| P10 | 3 | 1 | 0 | 4 |
+| P10 | 4 | 0 | 0 | 4 |
 
 ## Explicit blockers
 
@@ -137,8 +137,8 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P09-06 | validated | Persist agency settings and decide white-label domain scope | P08-10 |
 | P09-07 | validated | Finish responsive mobile accessibility and operational UX | P08-10 |
 | P09-08 | validated | Agency accountability acceptance gate | P08-10 |
-| P10-01 | in_progress | Complete security privacy retention and key-recovery review | — |
-| P10-02 | planned | Benchmark hosting fairness rendering storage and client capacity | P10-01 |
+| P10-01 | validated | Complete security privacy retention and key-recovery review | — |
+| P10-02 | planned | Benchmark hosting fairness rendering storage and client capacity | — |
 | P10-03 | validated | Optimize measured frontend and request bottlenecks | P10-02 |
 | P10-04 | planned | Run full acceptance restore rollback and provider verification matrix | — |
 | P10-05 | validated | Reconcile feature documentation runbooks and competitor evidence | P10-04 |
