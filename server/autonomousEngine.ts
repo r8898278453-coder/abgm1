@@ -158,8 +158,8 @@ export async function runAutonomousCycle(
 
     const ratingLabel = review.rating === null ? 'rating unavailable' : review.rating + '★';
     const suggestedReply = isCritical
-      ? `Thank you for sharing your feedback, ${review.author}. We take customer satisfaction seriously and would like to resolve this directly. Please contact our support team.`
-      : `Thank you for the wonderful ${review.rating}-star review, ${review.author}! We appreciate your trust in ${company.name}.`;
+      ? 'Thank you for sharing your feedback. Please contact us if you would like to discuss your experience.'
+      : 'Thank you for taking the time to leave a review. We appreciate your feedback.';
 
     const rec = await createAutonomousRecommendation({
       company_id: companyId,
@@ -212,7 +212,7 @@ export async function runAutonomousCycle(
     const risk: 'low' | 'medium' | 'high' = 'medium'; // Outbound messaging is medium risk
     const approvalReq: 'auto' | 'required' = 'required';
 
-    const followUpMsg = `Namaste ${lead.name}! Thank you for your inquiry regarding ${lead.service || 'our services'} at ${company.name}. How can we assist you today?`;
+    const followUpMsg = `Namaste! Thank you for contacting ${company.name}. How can we assist you today?`;
 
     const rec = await createAutonomousRecommendation({
       company_id: companyId,
@@ -262,7 +262,7 @@ export async function runAutonomousCycle(
     const policy = approvalPolicy.googlePosts || 'approval';
     const approvalReq: 'auto' | 'required' = policy === 'auto' ? 'auto' : 'required';
 
-    const postCaption = `Looking for top-tier ${kw.keyword} in ${company.city || 'your area'}? ${company.name} delivers proven solutions with expert support. Contact us today!`;
+    const postCaption = `Contact ${company.name} to learn more about our services.`;
 
     const rec = await createAutonomousRecommendation({
       company_id: companyId,
@@ -276,7 +276,7 @@ export async function runAutonomousCycle(
         keyword: kw.keyword,
         platforms: ['google'],
         caption: postCaption,
-        title: `Local Update: ${kw.keyword}`,
+        title: 'Local business update',
       },
       affected_metric: 'Google Maps Local 3-Pack Rank Position',
       confidence: 88,

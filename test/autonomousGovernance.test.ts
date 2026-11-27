@@ -192,6 +192,10 @@ async function runTests() {
   // TEST 6: Successful Verified Execution for Database Actions (Review Reply)
   // --------------------------------------------------------------------------
   console.log('Test 6: Successful Verified Execution for Database Actions');
+  const marketingDraft = actions.find(action=>action.action_type==='publish_post');
+  assert.ok(marketingDraft);
+  assert.equal(marketingDraft.payload.title,'Local business update');
+  assert.doesNotMatch(marketingDraft.payload.caption,/top-tier|proven solutions|expert support/i);
   const reviewAction = actions.find((a) => a.action_type === 'review_reply');
   assert.ok(reviewAction, 'Review reply action must exist');
 
