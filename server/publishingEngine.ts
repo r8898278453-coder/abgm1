@@ -1,3 +1,4 @@
+import {sendTenantTelegramAttempt} from './tenantNotifications';
 import { GOOGLE_POST_UNAVAILABLE } from '../shared/publicationAvailability';
 import {prepareCalendarPhotoDelivery} from './calendarPhotoDelivery';
 import {calendarAttachmentPublishingAllowed} from './calendarAttachmentProof';
@@ -133,30 +134,6 @@ export function classifyProviderError(
 
   // 5. Default fallback to permanent to prevent infinite retry loops
   return { errorType: 'PERMANENT', isRetryable: false, message };
-}
-
-/**
- * Sends a Telegram notification push if configured.
- */
-async function sendTelegramAlert(companyId: string, message: string, canDispatch: () => Promise<boolean>): Promise<{ success: boolean; messageId?: string; error?: string; httpStatus?: number }> {
-  const integration = await getCompanyIntegration(companyId, 'telegram_bot');
-  const botToken = integration?.credentials?.botToken;
-  const chatId = integration?.credentials?.chatId;
-  if (!integration || integration.company_id !== companyId || integration.status !== 'connected' ||
-      typeof botToken !== 'string' || !/^\d+:[A-Za-z0-9_-]+$/.test(botToken) ||
-      typeof chatId !== 'string' || !/^-?\d+$/.test(chatId)) return { success: false, error: 'NOT_CONFIGURED: Workspace Telegram integration and recipient required' };
-  if (!await canDispatch()) return {success:false,error:'Unconfirmed publishing ownership; reconciliation required'};
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text: message }), signal: AbortSignal.timeout(8000),
-    });
-    const data = await res.json();
-    if (res.ok && data.ok === true && Number.isInteger(data.result?.message_id) && String(data.result?.chat?.id) === chatId) {
-      return { success: true, messageId: String(data.result.message_id) };
-    }
-    return { success: false, error: res.ok ? 'Unconfirmed Telegram provider acknowledgment' : (data.description || 'Telegram provider rejection'), httpStatus: res.status };
-  } catch { return { success: false, error: 'Network or unconfirmed Telegram provider response' }; }
 }
 
 /**
@@ -312,7 +289,7 @@ async function dispatchPlatformWithRetry(
           message: `📢 *${post.title}*\n\n${post.headline ? '*' + post.headline + '*\n\n' : ''}${post.caption}\n\n${post.cta ? '👉 ' + post.cta : ''}`,
           mediaUrl: post.image_url,
           mediaType: post.image_url ? 'image' : undefined,
-        });
+        }, {canSend:async()=>await canDispatch() && await canStart()});
 
         if (waRes.success && waRes.messageId) {
           providerSuccess = true;
@@ -326,17 +303,17 @@ async function dispatchPlatformWithRetry(
         }
       } else if (platform === 'telegram') {
         const text = `Publishing update\nTitle: ${post.title || ''}\n${post.headline || ''}\n${post.caption}`;
-        const tgRes = await sendTelegramAlert(companyId, text,async()=>await canDispatch() && await canStart());
-        if (tgRes.success && tgRes.messageId) {
+        const attempt = await sendTenantTelegramAttempt(companyId,text,{
+          getCompanyIntegration,fetch,canSend:async()=>await canDispatch() && await canStart(),
+        });
+        if (attempt.state === 'API_ACCEPTED') {
           providerSuccess = true;
-          providerPostId = tgRes.messageId;
-          break;
+          providerPostId = attempt.providerId;
         } else {
-          const classified = classifyProviderError(tgRes.error || 'Telegram alert failed', tgRes.httpStatus);
-          lastErrorType = classified.errorType;
-          lastErrorMessage = classified.message;
-          if (!classified.isRetryable) break;
+          lastErrorType = attempt.state === 'UNKNOWN' ? 'TIMEOUT_UNKNOWN' : 'PERMANENT';
+          lastErrorMessage = attempt.reason;
         }
+        break;
       } else {
         lastErrorType = 'PERMANENT';
         lastErrorMessage = `Unsupported social platform: ${platform}`;

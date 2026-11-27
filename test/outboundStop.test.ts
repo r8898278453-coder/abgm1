@@ -35,6 +35,18 @@ try{
  assert.equal((await sendPasswordResetEmail({email:'fixture@example.invalid'},'https://example.invalid/reset')).success,true);assert.equal(calls,1);
  stop.setGlobalEmergencyStop(false);
  assert.equal((await fixtureWhatsApp(creds,{to:'919999999999',message:'fixture'})).status,'API_ACCEPTED');
+ const beforeLateStop=calls;
+ const stoppedDuringEligibility=await meta.sendWhatsAppCloudMessage(creds,{
+  companyId:'fixture',to:'919999999999',message:'fixture',
+ },{eligibility:async()=>{stop.setGlobalEmergencyStop(true);return null;}});
+ assert.equal(stoppedDuringEligibility.status,'PAUSED');
+ assert.equal(calls,beforeLateStop);
+ stop.setGlobalEmergencyStop(false);
+ const refusedByOwner=await meta.sendWhatsAppCloudMessage(creds,{
+  companyId:'fixture',to:'919999999999',message:'fixture',
+ },{eligibility:async()=>null,canSend:async()=>false});
+ assert.equal(refusedByOwner.status,'PAUSED');
+ assert.equal(calls,beforeLateStop);
  for(const status of [200,400,500]){globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({}),{status});};assert.equal((await fixtureWhatsApp(creds,{to:'919999999999',message:'fixture'})).status,status===400?'REJECTED':'UNKNOWN');}
  globalThis.fetch=async()=>{throw new Error('private-token');};assert.equal((await fixtureWhatsApp(creds,{to:'919999999999',message:'fixture'})).status,'UNKNOWN');
  let igCalls=0;globalThis.fetch=async()=>{igCalls++;stop.setGlobalEmergencyStop(true);return new Response(JSON.stringify({id:'container-fixture'}));};

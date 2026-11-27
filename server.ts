@@ -2217,6 +2217,19 @@ app.get('/api/whatsapp/status', async (req, res) => {
 });
 
 // Send WhatsApp Message via Meta Cloud API with fallback (Text, Template, Media)
+async function currentWhatsAppDispatchAccess(
+  req: express.Request,
+  pool: NonNullable<Awaited<ReturnType<typeof getDbPool>>>,
+  actorId: string,
+  companyId: string,
+  sender: Awaited<ReturnType<typeof resolveWhatsAppCredentials>>,
+) {
+  const actor = await getAuthUserFromRequest(req);
+  if (actor?.id !== actorId || !(await agencyClientAccess(pool,actor,companyId,'execute')).authorized) return false;
+  const current = await resolveWhatsAppCredentials(companyId);
+  return current.configured && current.phoneNumberId === sender.phoneNumberId && current.accessToken === sender.accessToken;
+}
+
 app.post('/api/whatsapp/send', validateBody(whatsappSendSchema), async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
@@ -2273,7 +2286,7 @@ app.post('/api/whatsapp/send', validateBody(whatsappSendSchema), async (req, res
       mediaUrl,
       caption,
       companyId: effectiveCompanyId,
-    }),user.id);
+    },{canSend:()=>currentWhatsAppDispatchAccess(req,dispatchPool,user.id,effectiveCompanyId,creds)}),user.id);
 
     if (waRes.success && waRes.messageId) {
       res.json({
@@ -2341,7 +2354,7 @@ app.post('/api/whatsapp/broadcast', validateBody(whatsappBroadcastSchema), async
     const outcome=await runWhatsAppBroadcast(recipients,(phone,recipientName)=>{
       const input={sender:creds.phoneNumberId,to:phone,message,templateName,languageCode,templateParams:templateParams||(recipientName?[recipientName]:undefined),mediaType,mediaUrl};
       const key=createHash('sha256').update(`wa-broadcast:${req.body.requestKey}:${phone}`).digest('hex');
-      return dispatchMessageIntent(dispatchPool,effectiveCompanyId,key,input,(correlation)=>sendWhatsAppCloudMessage(creds,{...input,opaqueCallbackData:correlation?.opaqueCallbackData,companyId:effectiveCompanyId}),user.id);
+      return dispatchMessageIntent(dispatchPool,effectiveCompanyId,key,input,(correlation)=>sendWhatsAppCloudMessage(creds,{...input,opaqueCallbackData:correlation?.opaqueCallbackData,companyId:effectiveCompanyId},{canSend:()=>currentWhatsAppDispatchAccess(req,dispatchPool,user.id,effectiveCompanyId,creds)}),user.id);
     });
     res.json({...outcome,requestKey:req.body.requestKey,campaignName:campaignName||'WhatsApp campaign',configured:true});
 

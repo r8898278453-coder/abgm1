@@ -423,7 +423,7 @@ export async function publishToInstagram(options: InstagramPublishOptions): Prom
 export async function sendWhatsAppCloudMessage(
   creds: WhatsAppCredentials,
   options: WhatsAppSendOptions,
-  policyDependencies?:{eligibility:(company:string,to:string,template:boolean,automatic:boolean)=>Promise<string|null>}
+  policyDependencies?:{eligibility?:(company:string,to:string,template:boolean,automatic:boolean)=>Promise<string|null>;canSend?:()=>Promise<boolean>}
 ): Promise<{
   success: boolean;
   status?: string;
@@ -496,6 +496,14 @@ export async function sendWhatsAppCloudMessage(
     if(isGlobalEmergencyStopActive())return {success:false,status:'PAUSED',error:'Global execution stop is active'};
     if(!options.companyId)return{success:false,status:'PAUSED',error:'Explicit client and contact eligibility required'};
     try{const reason=await (policyDependencies?.eligibility|| (async(company,to,template,automatic)=>{const pool=await getDbPool();if(!pool)return'SALES_STORAGE_UNAVAILABLE';return salesSendEligibility(pool,company,to,template,automatic);}))(options.companyId,cleanTo,Boolean(templateName),options.automatic===true);if(reason)return{success:false,status:'PAUSED',error:reason};}catch{return{success:false,status:'PAUSED',error:'Contact eligibility unavailable'};}
+    if (policyDependencies?.canSend) {
+      try {
+        if (!await policyDependencies.canSend()) return {success:false,status:'PAUSED',error:'Dispatch authorization changed'};
+      } catch {
+        return {success:false,status:'PAUSED',error:'Dispatch authorization unavailable'};
+      }
+    }
+    if(isGlobalEmergencyStopActive())return {success:false,status:'PAUSED',error:'Global execution stop is active'};
     const waRes = await fetch(`https://graph.facebook.com/v21.0/${creds.phoneNumberId}/messages`, {
       method: 'POST',
       headers: {
