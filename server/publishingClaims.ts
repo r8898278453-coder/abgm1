@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import type {DbAutonomousAction} from './db';
 import {recordPlatformSettlement,type PlatformOutcome} from './platformDailyReporting';
 import {reservePublicationQuota} from './publicationQuota';
 import {readScopedPublicationControlsFromSql,scopedPublicationBlock} from './publicationScopedControls';
@@ -6,7 +8,8 @@ import {publishingSourceVersion} from './publishingSource';
 import type { Pool } from 'mysql2/promise';
 export interface PublishingClaim { postId: string; companyId: string; token: string }
 export interface PublishingClaimResult { acquired: boolean; status: string }
-export async function claimSqlPublishing(pool: Pool, claim: PublishingClaim, expectedVersion?:string): Promise<PublishingClaimResult> {
+export type PublicationActionOwner = Pick<DbAutonomousAction,'id'|'approval_status'>;
+export async function claimSqlPublishing(pool: Pool, claim: PublishingClaim, expectedVersion?:string, action?:PublicationActionOwner): Promise<PublishingClaimResult> {
   if (![claim.postId,claim.companyId,claim.token].every(value => typeof value === 'string' && value.length > 0 && value.length <= 64)) throw new Error('INVALID_PUBLISHING_CLAIM');
   const connection = await pool.getConnection();
   try {
@@ -40,6 +43,15 @@ export async function claimSqlPublishing(pool: Pool, claim: PublishingClaim, exp
       await connection.commit();return {acquired:false,status:'QUOTA_EXHAUSTED'};
     }
     await connection.query("UPDATE publishing_dispatch_claims SET status = 'IN_PROGRESS',claim_token = ?,started_at = NOW() WHERE post_id = ?",[claim.token,claim.postId]);
+    if (action) {
+      const binding = {kind:'AUTONOMOUS_PUBLICATION_CLAIM',postId:claim.postId,
+        claimHash:createHash('sha256').update(claim.token).digest('hex')};
+      const [bound]:any=await connection.query(
+        "UPDATE autonomous_actions SET provider_response=? WHERE id=? AND company_id=? AND BINARY action_type='publish_post' AND BINARY execution_state='executing' AND BINARY approval_status=?",
+        [JSON.stringify(binding),action.id,claim.companyId,action.approval_status],
+      );
+      if (bound.affectedRows!==1) throw new Error('PUBLICATION_ACTION_BINDING_CHANGED');
+    }
     await connection.commit();return {acquired:true,status:'IN_PROGRESS'};
   } catch(error){await connection.rollback();throw error;} finally{connection.release();}
 }
@@ -60,4 +72,27 @@ export async function settleSqlPublishing(pool: Pool, claim: PublishingClaim, st
     await recordPlatformSettlement(connection,claim,outcomes);
     await connection.commit();return true;
   } catch(error){await connection.rollback();throw error;} finally{connection.release();}
+}
+
+
+/** Reads the exact completed publication claimed by this action. */
+export async function readAutonomousPublicationAcceptance(pool:Pool,action:DbAutonomousAction){
+  const binding=action.provider_response;
+  if(action.action_type!=='publish_post'||action.execution_state!=='executing'||
+     !['approved','auto_approved'].includes(action.approval_status)||
+     binding?.kind!=='AUTONOMOUS_PUBLICATION_CLAIM'||typeof binding.postId!=='string'||
+     typeof binding.claimHash!=='string'||!(/^[a-f0-9]{64}$/).test(binding.claimHash))return null;
+  const [rows]:any=await pool.query(
+    `SELECT UNIX_TIMESTAMP(c.updated_at)*1000 AS acceptedAtMs FROM publishing_dispatch_claims c
+     JOIN content_posts p ON p.id=c.post_id AND p.company_id=c.company_id
+     WHERE c.company_id=? AND c.post_id=? AND BINARY c.status='PUBLISHED'
+       AND BINARY p.status='published' AND SHA2(c.claim_token,256)=?`,
+    [action.company_id,binding.postId,binding.claimHash],
+  );
+  const acceptedAtMs=Number(rows[0]?.acceptedAtMs);
+  if(rows.length!==1||!Number.isSafeInteger(acceptedAtMs)||acceptedAtMs<=0||acceptedAtMs>8640000000000000)return null;
+  return {
+    provider:'canonical_publishing_engine',postId:binding.postId,overallStatus:'PUBLISHED',
+    acceptedAt:new Date(acceptedAtMs).toISOString(),verified:false,
+  } as const;
 }

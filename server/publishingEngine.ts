@@ -6,7 +6,7 @@ import type {OPERATION_STATES} from '../shared/operationStates';
 import {publishingExecutionBlock,type PublicationExecutionMode} from './publishingExecutionControls';
 import {publishingSourceVersion} from './publishingSource';
 import { metaPublishingText } from './metaPublishingText';
-import type { PublishingClaim } from './publishingClaims';
+import type { PublishingClaim, PublicationActionOwner } from './publishingClaims';
 import crypto from 'crypto';
 import {
   getDbPool,
@@ -403,7 +403,7 @@ async function dispatchPlatformWithRetry(
  */
 export async function executePublishingJob(
   postOrOptions: DbContentPost | { postId: string; companyId?: string; platform?: string; payload?: any; platforms?: string[] },
-  options?: { force?: boolean; triggeredBy?: string; expectedVersion?:string; executionMode?:PublicationExecutionMode }
+  options?: { force?: boolean; triggeredBy?: string; expectedVersion?:string; executionMode?:PublicationExecutionMode; actionOwner?:PublicationActionOwner }
 ): Promise<PublishingJobResult> {
   let post: DbContentPost;
   if ('postId' in postOrOptions && !('title' in postOrOptions)) {
@@ -488,7 +488,7 @@ export async function executePublishingJob(
   let dispatchClaim: PublishingClaim | null = null;
   let settled = false;
   try {
-    const admission = await claimPublishingDispatch(post.id, companyId,publishingSourceVersion(post));
+    const admission = await claimPublishingDispatch(post.id, companyId,publishingSourceVersion(post),options?.actionOwner);
     if (!admission.acquired) {
       const deferredReason=admission.status==='QUOTA_EXHAUSTED'?'PUBLICATION_QUOTA_EXHAUSTED' as const:['PUBLICATION_PAUSED','PUBLICATION_CHANNEL_PAUSED'].includes(admission.status)?admission.status as 'PUBLICATION_PAUSED'|'PUBLICATION_CHANNEL_PAUSED':undefined;
       const state = (deferredReason || ['SOURCE_CHANGED','APPROVAL_REQUIRED'].includes(admission.status)) ? 'FAILED' : admission.status === 'PUBLISHED' ? 'SKIPPED_ALREADY_PUBLISHED' : admission.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'UNKNOWN';

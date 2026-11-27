@@ -1,3 +1,4 @@
+import {readAutonomousPublicationAcceptance} from './publishingClaims';
 import {createHash} from 'node:crypto';
 import {platformDateKey} from '../shared/platformTime';
 import {clientActiveForExecution} from './clientActivity';
@@ -463,10 +464,13 @@ export async function executeAutonomousAction(
   }
 
   if (action.execution_state === 'executing') {
-    if (action.action_type === 'send_whatsapp') {
+    if (action.action_type === 'send_whatsapp' || action.action_type === 'publish_post') {
       try {
         const pool = await getDbPool();
-        const acceptance = pool && await readAutonomousMessageAcceptance(pool,action);
+        const isMessage = action.action_type === 'send_whatsapp';
+        const acceptance = pool && (isMessage
+          ? await readAutonomousMessageAcceptance(pool,action)
+          : await readAutonomousPublicationAcceptance(pool,action));
         if (acceptance) {
           await settleAutonomousExecution(action,{
             execution_state:'executed',verification_state:'unverified',provider_response:acceptance,
@@ -474,8 +478,9 @@ export async function executeAutonomousAction(
           },{actor:context.actor || context.userId,event_type:'ACTION_API_ACCEPTANCE_RECOVERED'},pool);
           return {
             actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
-            status:'EXECUTED',verificationState:'unverified',code:'MESSAGE_API_ACCEPTANCE_RECOVERED',
-            message:'Recovered saved WhatsApp API acceptance. Recipient delivery remains unobserved.',
+            status:'EXECUTED',verificationState:'unverified',code:isMessage?'MESSAGE_API_ACCEPTANCE_RECOVERED':'PUBLICATION_API_ACCEPTANCE_RECOVERED',
+            message:isMessage?'Recovered saved WhatsApp API acceptance. Recipient delivery remains unobserved.'
+              :'Recovered saved publication API acceptance from the bound claim.',
             providerResponse:acceptance,
           };
         }
@@ -555,6 +560,7 @@ export async function executeAutonomousAction(
 
   const nowIso = new Date().toISOString();
   let settlementAttempted = false;
+  let publicationStarted = false;
   const settle = async (
     outcome: Parameters<typeof settleAutonomousExecution>[1],
     event: Omit<Parameters<typeof settleAutonomousExecution>[2],'actor'>,
@@ -730,7 +736,8 @@ export async function executeAutonomousAction(
       }
 
       // Execute canonical publishing job
-      const pubResult = await executePublishingJob(targetPost,{executionMode:'automatic'});
+      publicationStarted = true;
+      const pubResult = await executePublishingJob(targetPost,{executionMode:'automatic',actionOwner:claimed});
 
       if (pubResult.overallStatus === 'PUBLISHED') {
         const providerResp = {
@@ -836,7 +843,7 @@ export async function executeAutonomousAction(
       };
     }
   } catch (err: any) {
-    if (settlementAttempted) return settlementUnconfirmed();
+    if (settlementAttempted || publicationStarted) return settlementUnconfirmed();
     const errorMsg = err?.message || 'Execution failed';
     try {
       await settle({

@@ -38,7 +38,7 @@ import {preparePublicationDraft} from '../../server/publicationDraftIntents';
 import {publishingSourceVersion} from '../../server/publishingSource';
 import {prepareMetaVerification,recordMetaVerification} from '../../server/metaVerificationStore';
 import { readPublishingReview,appendPublishingReview } from '../../server/publishingReview';
-import { claimSqlPublishing, ownsSqlPublishing, settleSqlPublishing } from '../../server/publishingClaims';
+import { claimSqlPublishing, ownsSqlPublishing, settleSqlPublishing, readAutonomousPublicationAcceptance } from '../../server/publishingClaims';
 import { findUnconfirmedPublishingEvidence } from '../../server/publishingEvidence';
 import { withReadOnlySqlDeadline } from '../../server/readOnlySqlDeadline';
 import { readDigestSummary, readReviewReminderSummary } from '../../server/notificationSummaries';
@@ -1099,6 +1099,30 @@ try {
   assert.deepEqual(await claimSqlPublishing(pool,{...policyClaim,token:'auto-cannot-replay'}),{acquired:false,status:'UNKNOWN'});
   const [boundApprovals]:any=await pool.query('SELECT policy_version FROM publication_workflow_audit WHERE post_id = ?',[policyDraft.post.id]);
   assert.ok(boundApprovals.every((row:any)=>/^[a-f0-9]{64}$/.test(row.policy_version)));
+  const recoveryPost=await preparePublicationDraft(pool,'policy-client','policy-reviewer',
+    {requestKey:'7'.repeat(64),content:'Bound action recovery fixture',platforms:['facebook']});
+  await pool.query("UPDATE content_posts SET status='scheduled' WHERE id=?",[recoveryPost.post.id]);
+  const actionOwner={id:'publication-recovery-fixture',approval_status:'approved' as const};
+  const recoveryClaim={postId:recoveryPost.post.id,companyId:'policy-client',token:'publication-recovery-token'};
+  await assert.rejects(claimSqlPublishing(pool,recoveryClaim,undefined,actionOwner),/PUBLICATION_ACTION_BINDING_CHANGED/);
+  const [unboundClaims]:any=await pool.query('SELECT post_id FROM publishing_dispatch_claims WHERE post_id=?',[recoveryClaim.postId]);
+  assert.equal(unboundClaims.length,0);
+  await pool.query("INSERT INTO autonomous_actions(id,company_id,action_type,approval_status,execution_state) VALUES (?,?,'publish_post','approved','executing')",
+    [actionOwner.id,recoveryClaim.companyId]);
+  assert.equal((await claimSqlPublishing(pool,recoveryClaim,undefined,actionOwner)).acquired,true);
+  const [boundAction]:any=await pool.query('SELECT provider_response FROM autonomous_actions WHERE id=?',[actionOwner.id]);
+  const binding=JSON.parse(boundAction[0].provider_response);
+  assert.equal(binding.postId,recoveryClaim.postId);
+  assert.ok(!JSON.stringify(binding).includes(recoveryClaim.token));
+  const executingPublication={...actionOwner,company_id:recoveryClaim.companyId,action_type:'publish_post',
+    execution_state:'executing' as const,verification_state:'unverified' as const,provider_response:binding};
+  assert.equal(await readAutonomousPublicationAcceptance(pool,executingPublication),null);
+  assert.equal(await settleSqlPublishing(pool,recoveryClaim,'PUBLISHED',[{platform:'facebook',status:'PUBLISHED'}]),true);
+  assert.equal(await readAutonomousPublicationAcceptance(pool,{...executingPublication,company_id:'foreign'}),null);
+  assert.equal(await readAutonomousPublicationAcceptance(pool,{...executingPublication,provider_response:{...binding,claimHash:'0'.repeat(64)}}),null);
+  const recoveredPublication=await readAutonomousPublicationAcceptance(pool,executingPublication);
+  assert.equal(recoveredPublication?.postId,recoveryClaim.postId);
+  assert.equal(recoveredPublication?.verified,false);
   console.log('Publication policy SQL: missing/direct-scheduled deny, policy change invalidates approval, matching approval succeeds, failed reapproval, explicit auto retry and UNKNOWN replay fence passed.');
 
   await pool.query("INSERT INTO companies (id,user_id,name,category,city,autopilot_enabled) VALUES ('controls-active','fixture','Active','fixture','fixture',1),('controls-paused','fixture','Paused','fixture','fixture',0)");

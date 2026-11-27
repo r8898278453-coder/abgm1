@@ -22,7 +22,7 @@ import {deferSqlJob,PAUSE_REASONS,type PauseReason} from './queueSql';
 import {publicationPolicy,publicationNeedsApproval} from './publicationPolicy';
 import {normalizeContentPost,insertContentPost} from './contentPostWriter';
 import {publishingSourceVersion} from './publishingSource';
-import { claimSqlPublishing, ownsSqlPublishing, settleSqlPublishing, type PublishingClaim } from './publishingClaims';
+import { claimSqlPublishing, ownsSqlPublishing, settleSqlPublishing, type PublishingClaim, type PublicationActionOwner } from './publishingClaims';
 import { findUnconfirmedPublishingEvidence, type UnconfirmedPublishingEvidence } from './publishingEvidence';
 import { enqueueSqlJob } from './queueEnqueue';
 import { claimSqlJob, cancelSqlJob, completeSqlJob, failSqlJob, renewSqlJobLease, ownsJobLease, type QueueLease } from './queueSql';
@@ -2058,10 +2058,10 @@ export async function deleteContentPost(postId: string, companyId?: string): Pro
 // ---------------- CONTENT PUBLISHING RECORDS & IDEMPOTENCY ---------------- //
 
 const inMemoryPublishingClaims = new Map<string, {companyId:string;token:string;status:string;started:number}>();
-export async function claimPublishingDispatch(postId:string,companyId:string,expectedVersion?:string) {
+export async function claimPublishingDispatch(postId:string,companyId:string,expectedVersion?:string,action?:PublicationActionOwner) {
   const claim:PublishingClaim={postId,companyId,token:crypto.randomUUID()};
   const db=await getDbPool();
-  if(db) return {...await claimSqlPublishing(db,claim,expectedVersion),claim};
+  if(db) return {...await claimSqlPublishing(db,claim,expectedVersion,action),claim};
   assertNotProductionFallback('claimPublishingDispatch');
   if(!inMemoryContentPosts.some(post=>post.id===postId && post.company_id===companyId)) throw new Error('PUBLISHING_POST_SCOPE_MISMATCH');
   if(expectedVersion && publishingSourceVersion(inMemoryContentPosts.find(post=>post.id===postId)!)!==expectedVersion)return {acquired:false,status:'SOURCE_CHANGED',claim};
