@@ -1,10 +1,10 @@
 # Current implementation and acceptance status
 
-Generated from TASKS.csv — 2026-11-26 IST. Do not edit counts manually; run npm run docs:status.
+Generated from TASKS.csv — 2026-11-27 IST. Do not edit counts manually; run npm run docs:status.
 
 Schema target: 065_render_license_expiry; 108 canonical tables. Registered default regression programs: 159 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 66 / 12 / 1 / 14.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 67 / 11 / 1 / 14.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -12,7 +12,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 
 | Phase | Validated locally | In progress | Blocked | Planned |
 | --- | ---: | ---: | ---: | ---: |
-| P00 | 4 | 1 | 1 | 0 |
+| P00 | 5 | 0 | 1 | 0 |
 | P01 | 6 | 3 | 0 | 1 |
 | P02 | 4 | 3 | 0 | 1 |
 | P03 | 6 | 1 | 0 | 0 |
@@ -32,7 +32,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 
 A gate is accepted only when its own tracker status is validated and its required evidence is satisfied; later foundations do not close earlier gates. No unvalidated gate below is presented as complete.
 
-- P00-06: in_progress — Baseline and contract-decision gate.
+- P00-06: validated — Baseline and contract-decision gate.
 - P01-10: planned — Reliability and isolation gate.
 - P02-08: planned — Canonical architecture compatibility gate.
 - P03-07: validated — Agency and client isolation gate.
@@ -57,17 +57,17 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P00-03 | validated | Rebaseline tests and isolate reproducible defect fixtures | P00-02 |
 | P00-04 | validated | Pin compatible tools and establish reproducible dependency installation | — |
 | P00-05 | validated | Freeze historical migrations and choose source-independent extension strategy | — |
-| P00-06 | in_progress | Baseline and contract-decision gate | — |
-| P01-01 | validated | Repair health routing and redact sensitive logs | P00-06 |
-| P01-02 | validated | Repair workspace-switch stale state and pending writes | P00-06 |
-| P01-03 | validated | Validate queue payloads and bind every resource to job tenant | P00-06 |
-| P01-04 | validated | Implement real SQL claim leases fencing and bounded retries | P00-06 |
-| P01-05 | in_progress | Make provider and persistence outcomes truthful | P00-06 |
-| P01-06 | in_progress | Introduce transactional action ledger outbox and replayable event intake | P00-06, P01-05 |
-| P01-07 | validated | Unify cron dispatcher and overdue-work catch-up | P00-06, P01-06 |
-| P01-08 | in_progress | Persist scoped stops usage reservations and execution policy | P00-06 |
-| P01-09 | validated | Remove confirmed simulated success and unsupported capability badges | P00-06, P01-08 |
-| P01-10 | planned | Reliability and isolation gate | P00-06 |
+| P00-06 | validated | Baseline and contract-decision gate | — |
+| P01-01 | validated | Repair health routing and redact sensitive logs | — |
+| P01-02 | validated | Repair workspace-switch stale state and pending writes | — |
+| P01-03 | validated | Validate queue payloads and bind every resource to job tenant | — |
+| P01-04 | validated | Implement real SQL claim leases fencing and bounded retries | — |
+| P01-05 | in_progress | Make provider and persistence outcomes truthful | — |
+| P01-06 | in_progress | Introduce transactional action ledger outbox and replayable event intake | P01-05 |
+| P01-07 | validated | Unify cron dispatcher and overdue-work catch-up | P01-06 |
+| P01-08 | in_progress | Persist scoped stops usage reservations and execution policy | — |
+| P01-09 | validated | Remove confirmed simulated success and unsupported capability badges | P01-08 |
+| P01-10 | planned | Reliability and isolation gate | — |
 | P02-01 | validated | Freeze shared contracts and route compatibility map | P01-10 |
 | P02-02 | in_progress | Extract route modules and database seams mechanically | P01-10 |
 | P02-03 | in_progress | Extract workspace state request transport and typed feature clients | P01-10, P02-02 |

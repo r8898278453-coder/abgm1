@@ -2,8 +2,8 @@
   "model": 1,
   "timeZone": "Asia/Kolkata",
   "counts": {
-    "validated": 66,
-    "in_progress": 12,
+    "validated": 67,
+    "in_progress": 11,
     "planned": 14,
     "blocked": 1
   },
@@ -367,7 +367,7 @@
       "id": "P00-06",
       "phase": "P00",
       "title": "Baseline and contract-decision gate",
-      "state": "in_progress",
+      "state": "validated",
       "acceptance": "Source findings confirmed or corrected; task scopes adjusted explicitly; no unknown destructive migration assumptions"
     },
     {

@@ -2,7 +2,7 @@
 
 Source/local acceptance and production activation are separate. Activation labels describe source defaults/review policy, not an inspection of runtime configuration. Credentials, Place IDs, passing mocks and local validation never prove hosted/provider acceptance.
 
-Original tasks: 93; validated 66, in progress 12, planned 14, blocked 1. Billing excluded. No production acceptance.
+Original tasks: 93; validated 67, in progress 11, planned 14, blocked 1. Billing excluded. No production acceptance.
 
 | Area | Local acceptance | Activation scope | Remaining prerequisite |
 | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ Original tasks: 93; validated 66, in progress 12, planned 14, blocked 1. Billing
 | P00-03 | validated | Rebaseline tests and isolate reproducible defect fixtures |
 | P00-04 | validated | Pin compatible tools and establish reproducible dependency installation |
 | P00-05 | validated | Freeze historical migrations and choose source-independent extension strategy |
-| P00-06 | in_progress | Baseline and contract-decision gate |
+| P00-06 | validated | Baseline and contract-decision gate |
 | P01-01 | validated | Repair health routing and redact sensitive logs |
 | P01-02 | validated | Repair workspace-switch stale state and pending writes |
 | P01-03 | validated | Validate queue payloads and bind every resource to job tenant |

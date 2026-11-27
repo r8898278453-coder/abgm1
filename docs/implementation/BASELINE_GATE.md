@@ -44,3 +44,11 @@ Durable website-run continuation (11 November2026 IST): background202 admission,
 26 November 2026 IST. The source baseline is migration 065 and 108 canonical tables. P00-03 is now locally validated in the original tracker. P00-02 remains the missing hosting evidence for full baseline acceptance. The deployed revision, runtime, cron and worker limits, and backup and restore evidence remain unverified. Preserve the historical migration ledger and use forward-only extensions for the local milestone.
 
 26 November 2026 IST. A fresh read-only check against the configured database returned `DATABASE_INSPECTION_UNAVAILABLE` with `ECONNREFUSED`. The Hostinger connector is configured and issued a sign-in challenge. This cloud session has no shared desktop or callable Hostinger account operations, so account consent and runtime evidence remain pending. P00-02 requires the deployed revision, runtime/start command, scheduled worker and process limits, backup policy, and schema or migration-ledger evidence. Sanitized configuration metadata can also satisfy the corresponding checks.
+
+## Local baseline contract decision
+
+27 November 2026 IST. P00-06 meets its original local source-contract criterion with P00-05 validated. The source expects distinct liveness and readiness routes. The public service returned HTTP 404 for `/api/health/ready` and HTTP 200 with the legacy response shape for `/api/health`. This establishes observable route drift. The deployed commit, schema and runtime remain unknown.
+
+The repository route inventory passed with 323 declarations, 59 registrations and zero collisions. The current source schema has 65 migrations and 108 canonical tables. The manifest regression passed fixed historical identities, invalid-ledger refusal, source and minified identity parity, and preflight-before-write checks. Existing database rehearsal evidence remains recorded separately. The agreed migration contract is forward-only with verified starting ledger and staging rehearsal before production execution. An unknown deployed ledger stays an explicit blocker to rollout.
+
+This local task decision preserves P00-02 and the full P00 hosting exit gate. Deployed runtime, scheduler, process limits and backup evidence still require authorized account metadata. Provider and production gates remain open.

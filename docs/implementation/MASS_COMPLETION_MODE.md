@@ -1,6 +1,6 @@
 # Mass Completion Mode
 
-Active from 26 November 2026 IST. The requested batch size is 50–100 independent development tasks where the backlog supports it. The original tracker has 27 open tasks, including dependent gates and work requiring outside evidence. Place all 27 in the milestone backlog. Count each original task once and count its tests as evidence. Keep historical execution and regression records intact.
+Active from 26 November 2026 IST. The requested batch size is 50–100 independent development tasks where the backlog supports it. The original tracker has 27 open tasks, including dependent gates and work requiring outside evidence. The milestone started with all 27. The table shows work still open after the local baseline decision. Count each original task once and count its tests as evidence. Keep historical execution and regression records intact.
 
 ## Workspace and publication
 
@@ -12,7 +12,7 @@ Freeze feature expansion. Implementation should satisfy an original acceptance c
 
 | Workstream | Open tracker IDs | Completion dependency |
 | --- | --- | --- |
-| Local foundations | P00-06, P01-05, P01-06, P01-08, P01-10, P02-02, P02-03, P02-07, P02-08, P03-02, P04-06 | Work from baseline decisions through reliability and architecture acceptance. Reuse canonical routes, workers and credentials. Activated OAuth adapters require their provider configuration. |
+| Local foundations | P01-05, P01-06, P01-08, P01-10, P02-02, P02-03, P02-07, P02-08, P03-02, P04-06 | Work from baseline decisions through reliability and architecture acceptance. Reuse canonical routes, workers and credentials. Activated OAuth adapters require their provider configuration. |
 | Daily accountability and data lifecycle | P09-01, P10-01 | Finish planned-work and outcome reconciliation before closing the report task. Follow existing outbound dependencies for whole-task acceptance. Verify retention, export and key recovery within the original review scope. |
 | Hosting and channel acceptance | P00-02, P05-01, P05-04, P05-05, P05-06, P10-02 | Obtain authorized hosting or representative staging evidence, Google account and business permissions, and approved Meta test identities for the applicable gates. |
 | Pilot and outbound | P07-08, P08-02, P08-03, P08-04, P08-10 | Verify the isolated inquiry-to-booking pilot with authorized provider identities. Select a permitted discovery source and approve enrichment spend before live use. LinkedIn activation requires supported access. |
