@@ -191,10 +191,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
     try {
       const data = await apiRequest<{ success: boolean; result?: any; error?: string }>('/api/autonomous/run-cycle', {
         method: 'POST',signal:controller.signal,
-        body: JSON.stringify({
-          companyId,
-          approvalPolicy: approvalSettings,
-        }),
+        body: JSON.stringify({ companyId }),
       });
       if (data.success && data.result) {
         setStatusNotice({

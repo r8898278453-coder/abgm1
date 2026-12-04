@@ -6,5 +6,5 @@ export const PUBLICATION_ADMISSION_OUTCOMES={
  admissionStale:'Admissions with a stale or undated claim',
  admissionMissingClaim:'Admissions without a current claim',
  admissionDifferentClaim:'Admissions with a different current claim',
- admissionOther:'Admissions with another claim state',
+ admissionOther:'Admissions with another or conflicting state',
 } as const;

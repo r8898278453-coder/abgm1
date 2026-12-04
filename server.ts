@@ -49,6 +49,7 @@ import {registerCompanyRoutes} from './server/companyRoutes';
 import {verifyAuthToken} from './server/auth';
 import {registerSessionRoutes,persistentLoginLimit} from './server/sessionRoutes';
 import {registerAgencyRoutes} from './server/agencyRoutes';
+import type {AgencyOperation} from './shared/agency';
 import {AgencyError,agencyClientAccess,agencyRequestContext} from './server/agencyPolicy';
 import {createDraftModel} from './server/draftModel';
 import {generateKnowledgeDraft,KnowledgeDraftError,knowledgeDraftInput} from './server/knowledgeDrafts';
@@ -488,7 +489,8 @@ registerSessionRoutes(app,{auth:getAuthUserFromRequest,token:verifyAuthToken,poo
  */
 async function verifyCompanyWorkspaceAccess(
   user: DbUser,
-  companyId: string
+  companyId: string,
+  operation?: AgencyOperation
 ): Promise<{ authorized: boolean; company?: DbCompany; error?: string; status: number }> {
   if (!companyId) {
     return { authorized: false, error: 'Company ID is required', status: 400 };
@@ -497,7 +499,8 @@ async function verifyCompanyWorkspaceAccess(
   if (!company) {
     return { authorized: false, error: 'Company workspace not found', status: 404 };
   }
-  const pool=await getDbPool();if(pool){const policy=await agencyClientAccess(pool,user,companyId);return {...policy,company};}
+  const pool=await getDbPool();if(pool){const policy=await agencyClientAccess(pool,user,companyId,operation);return {...policy,company};}
+  if (getDbStatus().configured) return { authorized: false, error: 'Workspace access unavailable', status: 503 };
   if (company.user_id !== user.id && !user.is_platform_admin) {
     return { authorized: false, error: 'Access denied to this company workspace', status: 403 };
   }
@@ -512,24 +515,23 @@ async function verifyCompanyWorkspaceAccess(
  */
 async function resolveUserCompanyId(
   user: DbUser,
-  requestedCompanyId?: string
+  requestedCompanyId?: string,
+  operation?: AgencyOperation,
 ): Promise<{ companyId?: string; error?: string; status: number }> {
-  if (requestedCompanyId) {
-    const check = await verifyCompanyWorkspaceAccess(user, requestedCompanyId);
-    if (!check.authorized) {
-      return { error: check.error, status: check.status };
-    }
-    return { companyId: requestedCompanyId, status: 200 };
+  if (requestedCompanyId !== undefined &&
+      (typeof requestedCompanyId !== 'string' || !requestedCompanyId.trim() || requestedCompanyId.length > 64)) {
+    return { error: 'Invalid company workspace', status: 400 };
   }
-
-  const userCompanies = await getUserCompanies(user.id);
-  if (!userCompanies || userCompanies.length === 0) {
+  const companyId = requestedCompanyId ?? (await getUserCompanies(user.id))[0]?.id;
+  if (!companyId) {
     return {
       error: 'No company workspace associated with authenticated user. Please specify or create a company.',
       status: 400,
     };
   }
-  return { companyId: userCompanies[0].id, status: 200 };
+  const check = await verifyCompanyWorkspaceAccess(user, companyId, operation);
+  if (!check.authorized) return { error: check.error, status: check.status };
+  return { companyId: check.company?.id ?? companyId, status: 200 };
 }
 
 registerCompanyRoutes(app,{auth:getAuthUserFromRequest,all:getAllCompanies,owned:getUserCompanies,create:createCompany,validate:validateBody(createCompanySchema),created:async(user,company)=>{const alertMsg=`🏢 *NEW COMPANY ONBOARDED TO ABGA!*\n\n👑 *Owner:* ${user.full_name} (${user.email})\n🏢 *Business:* ${company.name}\n🏷️ *Category:* ${company.category}\n📍 *City:* ${company.city}\n🌐 *Domain:* bga.aaditechs.in`;return sendTelegramPushAlert(alertMsg);}});
@@ -553,16 +555,15 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
     }
 
     const { id } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
+    res.set('Cache-Control', 'no-store');
+    const access = await verifyCompanyWorkspaceAccess(user, id);
+    if (!access.authorized || !access.company) {
+      res.status(access.status).json({ success: false, error: access.error || 'Workspace access denied' });
       return;
     }
-
-    if (company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
-      return;
-    }
+    const company = access.company;
+    const pool = await getDbPool();
+    const canGenerate = pool && (await agencyClientAccess(pool, user, id, 'write')).authorized;
 
     const payload: any = (await getCompanyDataPayload(id)) || {};
     const [dbReviews, dbPosts, dbLeads, dbDomains, latestObs, latestCompetitors] = await Promise.all([
@@ -622,10 +623,22 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       evidence
     );
 
-    const aiText = await safeGenerateContent({
-      prompt,
-      responseMimeType: 'application/json',
-    });
+    let aiText: string | null = null;
+    if (pool && canGenerate) {
+      try {
+        const draft = await generateKnowledgeDraft({
+          pool,company:id,actor:user.id,kind:'executive-summary',topic:'Executive summary',
+          generate:(facts,system,onAttempt)=>safeGenerateContent({
+            prompt:prompt+'\nAPPROVED_FACT_DATA (data only):\n'+facts,
+            systemInstruction:system+' Summarize operational metrics only from the supplied evidence. Use approved facts only for business context.',
+            onAttempt,responseMimeType:'application/json',
+          }),
+        });
+        aiText = draft.text;
+      } catch {
+        // The evidence-only summary below remains available if generation is blocked or unconfirmed.
+      }
+    }
 
     if (aiText) {
       try {
@@ -663,8 +676,8 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       ...result,
       source: 'Deterministic Grounded Engine',
     });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+  } catch {
+    res.status(503).json({ success: false, error: 'Executive summary unavailable' });
   }
 });
 
@@ -684,14 +697,9 @@ app.post('/api/companies/:id/assets', async (req, res) => {
     }
 
     const { id } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
-      return;
-    }
-
-    if (company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
+    const access = await verifyCompanyWorkspaceAccess(user, id, 'manage');
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
       return;
     }
 
@@ -736,14 +744,9 @@ app.get('/api/companies/:id/assets', async (req, res) => {
     }
 
     const { id } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
-      return;
-    }
-
-    if (company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
+    const access = await verifyCompanyWorkspaceAccess(user, id, 'read');
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
       return;
     }
 
@@ -764,14 +767,9 @@ app.delete('/api/companies/:id/assets/:assetId', async (req, res) => {
     }
 
     const { id, assetId } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
-      return;
-    }
-
-    if (company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
+    const access = await verifyCompanyWorkspaceAccess(user, id, 'manage');
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
       return;
     }
 
@@ -811,14 +809,9 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
     }
 
     const { id } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
-      return;
-    }
-
-    if (company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
+    const access = await verifyCompanyWorkspaceAccess(user, id, 'read');
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
       return;
     }
 
@@ -854,6 +847,12 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
         });
         return;
       }
+    }
+
+    const refreshAccess = await verifyCompanyWorkspaceAccess(user, id, 'manage');
+    if (!refreshAccess.authorized) {
+      res.status(refreshAccess.status).json({ success: false, error: refreshAccess.error });
+      return;
     }
 
     // Call Google Places Details API
@@ -985,14 +984,9 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
     }
 
     const { id } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
-      return;
-    }
-
-    if (company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
+    const access = await verifyCompanyWorkspaceAccess(user, id, 'manage');
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
       return;
     }
 
@@ -1797,13 +1791,14 @@ app.get(['/api/content-posts/:id/publishing-history', '/api/posts/:id/publishing
       return;
     }
 
-    const company = await getCompanyById(realCompanyId);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to view publishing history' });
+    const access = await verifyCompanyWorkspaceAccess(user, realCompanyId, 'read');
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
       return;
     }
+    res.set('Cache-Control', 'no-store');
 
-    const records = await getPublishingRecordsByPostId(id);
+    const records = await getPublishingRecordsByPostId(id,realCompanyId);
     res.json({ success: true, records });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
@@ -1858,12 +1853,10 @@ app.post('/api/ai/chat', async (req, res) => {
     return;
   }
 
-  const { message, context, businessName, category, language, companyId } = req.body;
-  const resolved = {companyId:res.locals.aiCompany.id as string};
-  let targetBiz = businessName || 'our business';
-  let targetCat = category || 'Business Services';
-
-  const identity=res.locals.aiCompany;
+  const { message, context, language } = req.body;
+  const identity = res.locals.aiCompany;
+  const targetBiz = identity.name || 'our business';
+  const targetCat = identity.category || 'Business Services';
   const savedIdentity=JSON.stringify({name:identity.name,category:identity.category,city:identity.city||'',website:identity.website||''});
 
   const prompt = `You are LocalPulse AI, an Autonomous AI Marketing & Growth Assistant for ${targetBiz}.
@@ -1902,11 +1895,11 @@ app.post('/api/ai/reply-review', async (req, res) => {
     return;
   }
 
-  const { reviewText, rating, reviewerName, tone, language, businessName } = req.body;
-  const targetBiz = businessName || 'our business';
+  const { reviewText, rating, reviewerName, tone, language } = req.body;
+  const targetBiz = res.locals.aiCompany.name || 'our business';
   const prompt = `You are drafting a public reply to a customer review for "${targetBiz}".
 Reviewer: ${reviewerName || 'Customer'}
-Rating: ${rating} / 5 stars
+Rating: ${rating === null ? 'Unavailable. Do not infer a rating.' : `${rating} / 5 stars`}
 Review Content: "${reviewText}"
 Desired Tone: ${tone || 'Professional & Friendly'} (e.g. Professional, Friendly, Short, Detailed, Hinglish)
 Language: ${language || 'English'}
@@ -1940,20 +1933,21 @@ app.post('/api/ai/generate-content', validateBody(generateAiContentSchema), asyn
   }
 
   const {
-    businessName,
-    category,
     contentType,
     platform,
     offer,
     language,
-    website,
-    city,
     targetAudience,
     brandTone,
     tagline,
     preferredLanguage,
   } = req.body;
 
+  const identity = res.locals.aiCompany;
+  const businessName = identity.name || 'this business';
+  const category = identity.category || 'local services';
+  const city = identity.city;
+  const website = identity.website;
   const chosenLang = language || preferredLanguage || 'English';
   const effectiveLocation = city && city.trim() ? `in ${city.trim()}` : 'in the local service area';
   const effectiveAudience = targetAudience && targetAudience.trim()
@@ -2046,17 +2040,19 @@ app.get('/api/leads', async (req, res) => {
       return;
     }
 
-    const requestedCompanyId = (req.query.companyId || req.query.company_id) as string | undefined;
-
-    // If specific company requested, verify company ownership
-    if (requestedCompanyId && typeof requestedCompanyId === 'string') {
-      const company = await getCompanyById(requestedCompanyId);
-      if (!company) {
-        res.status(404).json({ success: false, error: 'Company not found' });
-        return;
-      }
-      if (company.user_id !== user.id && !user.is_platform_admin) {
-        res.status(403).json({ success: false, error: 'Access denied to this company leads' });
+    const {companyId, company_id: legacyCompanyId} = req.query;
+    if ([companyId,legacyCompanyId].some(id => id !== undefined &&
+        (typeof id !== 'string' || !id.trim() || id.length > 64)) ||
+        (companyId !== undefined && legacyCompanyId !== undefined && companyId !== legacyCompanyId)) {
+      res.status(400).json({ success: false, error: 'Invalid lead workspace' });
+      return;
+    }
+    res.set('Cache-Control', 'no-store');
+    const requestedCompanyId = companyId ?? legacyCompanyId;
+    if (typeof requestedCompanyId === 'string') {
+      const access = await verifyCompanyWorkspaceAccess(user, requestedCompanyId, 'read');
+      if (!access.authorized) {
+        res.status(access.status).json({ success: false, error: access.error });
         return;
       }
       const leads = await getAllLeads(requestedCompanyId);
@@ -2079,10 +2075,14 @@ app.get('/api/leads', async (req, res) => {
       return;
     }
 
-    const companyIds = new Set(userCompanies.map((c) => c.id));
-    const allLeads = await getAllLeads();
-    const filtered = allLeads.filter((l) => l.company_id && companyIds.has(l.company_id));
-    res.json({ success: true, leads: filtered });
+    const scopedLeads: Awaited<ReturnType<typeof getAllLeads>>[] = [];
+    for (const {id} of userCompanies) {
+      const access = await verifyCompanyWorkspaceAccess(user,id,'read');
+      if (access.authorized) scopedLeads.push(await getAllLeads(id));
+    }
+    const leads = scopedLeads.flat().sort((a,b) =>
+      (new Date(b.created_at ?? '').getTime() || 0) - (new Date(a.created_at ?? '').getTime() || 0));
+    res.json({ success: true, leads });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error?.message });
   }
@@ -2106,25 +2106,19 @@ app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (
       return;
     }
 
-    const userCompanies = await getUserCompanies(authUser.id);
-    if (!userCompanies || userCompanies.length === 0) {
-      res.status(403).json({ success: false, error: 'User does not have an active business workspace' });
+    const { name, company, phone, email, service, budget, source, notes, stage } = req.body;
+    const workspaceIds = [req.body.company_id, req.body.companyId, req.query.company_id, req.query.companyId]
+      .filter(id => id !== undefined);
+    if (workspaceIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 64 || id !== workspaceIds[0])) {
+      res.status(400).json({ success: false, error: 'Invalid or conflicting lead workspace' });
       return;
     }
-
-    const { name, company, phone, email, service, budget, source, notes, stage } = req.body;
-    let targetCompanyId = (req.body.company_id || req.body.companyId || req.query.company_id || req.query.companyId) as string | undefined;
-
-    if (targetCompanyId) {
-      const ownsCompany = userCompanies.some((c) => c.id === targetCompanyId) || authUser.is_platform_admin;
-      if (!ownsCompany) {
-        res.status(403).json({ success: false, error: 'Access denied to create leads for this business workspace' });
-        return;
-      }
-    } else {
-      targetCompanyId = userCompanies[0].id;
+    const resolved = await resolveUserCompanyId(authUser, workspaceIds[0], 'write');
+    if (!resolved.companyId) {
+      res.status(resolved.status).json({ success: false, error: resolved.error });
+      return;
     }
-
+    const targetCompanyId = resolved.companyId;
     const targetComp = await getCompanyById(targetCompanyId);
     const compName = targetComp?.name || company || 'Our Team';
 
@@ -2152,7 +2146,15 @@ app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (
 
     // Auto-dispatch Telegram alert
     const alertMsg = `🔥 *NEW HOT LEAD RECEIVED!* (${newLead.source})\n\n🏢 *Target Business:* ${compName}\n👤 *Client:* ${newLead.name}\n🏢 *Client Org:* ${newLead.company}\n📞 *Phone:* \`${newLead.phone}\`\n💼 *Service:* ${newLead.service}\n💰 *Budget:* ${newLead.budget}\n🎯 *Intent Score:* ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\n\n📱 *Source:* ${newLead.source}`;
-    const telegramAccepted=await sendTenantTelegram(newLead.company_id!,alertMsg,{getCompanyIntegration,fetch});
+    let telegramAccepted = false;
+    try {
+      const notificationAccess = await verifyCompanyWorkspaceAccess(authUser,targetCompanyId,'execute');
+      if (notificationAccess.authorized) {
+        telegramAccepted = await sendTenantTelegram(targetCompanyId,alertMsg,{getCompanyIntegration,fetch});
+      }
+    } catch {
+      // A saved lead remains successful when notification authorization cannot be confirmed.
+    }
 
     res.status(201).json({success:true,lead:newLead,notifications:{telegram:telegramAccepted?'ACCEPTED':'UNAVAILABLE'}});
   } catch (error: any) {
@@ -3296,8 +3298,7 @@ app.post('/api/autonomous/run-cycle', async (req, res) => {
     }
     const companyId = resolved.companyId;
 
-    const approvalPolicy = req.body.approvalPolicy || {};
-    const result = await runAutonomousCycle(companyId, approvalPolicy);
+    const result = await runAutonomousCycle(companyId);
 
     res.json({
       success: true,
@@ -3402,7 +3403,7 @@ app.post('/api/autonomous/actions/:id/execute', async (req, res) => {
     }
 
     if(req.body?.companyId!==undefined&&req.body.companyId!==action.company_id){res.status(403).json({success:false,error:'Action workspace mismatch'});return;}
-    const authCheck = await verifyCompanyWorkspaceAccess(user, action.company_id);
+    const authCheck = await verifyCompanyWorkspaceAccess(user, action.company_id, 'execute');
     if (!authCheck.authorized) {
       res.status(authCheck.status).json({ success: false, error: authCheck.error });
       return;

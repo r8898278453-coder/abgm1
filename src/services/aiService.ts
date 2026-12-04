@@ -58,7 +58,7 @@ export async function chatWithMarketingAgent(
 export async function generateReviewReply(params: {
   companyId?:string;
   reviewText: string;
-  rating: number;
+  rating: number | null;
   reviewerName: string;
   tone?: string;
   language?: string;

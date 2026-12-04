@@ -9,3 +9,9 @@ export function governedFactGroups(facts:KnowledgeFact[]){
  const groups=new Map<string,KnowledgeFact[]>();for(const fact of facts)groups.set(fact.key,[...(groups.get(fact.key)||[]),fact]);
  return [...groups].map(([key,rows])=>{const active=rows.filter(f=>f.eligible&&['DRAFT','APPROVED'].includes(f.status));const manual=active.filter(r=>r.origin==='MANUAL'&&r.status==='APPROVED'),approved=manual.length?manual:active.filter(r=>r.status==='APPROVED');const values=new Set((manual.length?manual:active).map(r=>r.value));return{key,conflict:values.size>1,approved:values.size===1?approved:[],candidateIds:rows.map(r=>r.id)};});
 }
+
+export function governedSalesFacts(facts: KnowledgeFact[]) {
+ const groups = governedFactGroups(facts);
+ const allowed = new Set(groups.flatMap(group => group.approved.map(fact => fact.id)));
+ return { facts: facts.filter(fact => allowed.has(fact.id)), conflict: groups.some(group => group.conflict) };
+}

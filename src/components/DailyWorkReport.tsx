@@ -1,7 +1,7 @@
-import {WAITING_SCHEDULE_KEYS,unclassifiedWaitingJobs} from '../../shared/queueDailyReporting';
+import {WAITING_SCHEDULE_KEYS,unclassifiedWaitingJobs,QUEUE_COHORT_ACTIVITY,assertQueueAdmissionOutcomes} from '../../shared/queueDailyReporting';
 import {PLATFORM_DAILY_ACTIVITY} from '../../shared/platformDailyReporting';
 import {PUBLICATION_ADMISSION_OUTCOMES} from '../../shared/publicationDailyReporting';
-import {CALENDAR_PLAN_DAILY_ACTIVITY} from '../../shared/calendarPlanDailyReporting';
+import {CALENDAR_PLAN_DAILY_ACTIVITY,reconcileSavedCalendarSlots} from '../../shared/calendarPlanDailyReporting';
 import {CRITICAL_ALERT_DAILY_ACTIVITY,CRITICAL_ALERT_DAILY_BACKLOG} from '../../shared/criticalAlertDailyReporting';
 import {OperationalCapacityPanel} from './OperationalCapacityPanel';
 import {DAILY_ACTIVITY_LABELS as dayLabels,DAILY_BACKLOG_LABELS as backlogLabels} from '../../shared/dailyWorkReportLabels';
@@ -24,6 +24,8 @@ const ClientWorkReport:React.FC<{companyId:string}>=({companyId})=>{
    if(token!==getStoredToken())throw new Error('Session changed');
    if(result.success!==true || result.companyId!==companyId || result.report?.date!==date || result.report.timeZone!=='Asia/Kolkata' || !result.report.activity || !result.report.backlog || !Number.isFinite(Date.parse(result.report.generatedAt)) || !Object.keys(dayLabels).every(key=>Number.isSafeInteger(result.report.activity[key as keyof Report['activity']]) && result.report.activity[key as keyof Report['activity']]>=0) || !Object.keys(backlogLabels).every(key=>Number.isSafeInteger(result.report.backlog[key as keyof Report['backlog']]) && result.report.backlog[key as keyof Report['backlog']]>=0))throw new Error('Invalid report');
    unclassifiedWaitingJobs(result.report.backlog);
+   reconcileSavedCalendarSlots(result.report.activity);
+   assertQueueAdmissionOutcomes(result.report.activity.queueAdmitted,result.report.activity);
    acceptedToken.current=token;setReport(result.report);
   }catch(cause){if(!controller.signal.aborted)setError(cause instanceof ApiRequestError && [401,403,404].includes(cause.status)?'This workspace report is unavailable.':'Recorded work report unavailable. Retry after the connection recovers.');}
   finally{if(!controller.signal.aborted)setLoading(false);}
@@ -78,14 +80,26 @@ const ClientWorkReport:React.FC<{companyId:string}>=({companyId})=>{
      )}
     </dl>
     <h4 className="mt-3 font-semibold">Publishing evidence for saved draft slots</h4>
-    <p className="text-sm">A saved slot can have both admission and publication evidence. An admission can come from another day.</p>
+    <p className="text-sm">The first three counts account for every saved draft slot. Publishing admissions are shown separately and can come from another day.</p>
     <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
-     {(['calendarSlotMissingPost','calendarSlotAdmittedPost','calendarSlotPublishedPost'] as const).map(key=>
+     <div><dt>Linked drafts without a published claim</dt><dd className="font-bold">{
+      reconcileSavedCalendarSlots(report.activity).awaitingEvidence
+     }</dd></div>
+     {(['calendarSlotMissingPost','calendarSlotPublishedPost','calendarSlotAdmittedPost'] as const).map(key=>
       <div key={key}><dt>{CALENDAR_PLAN_DAILY_ACTIVITY[key]}</dt><dd aria-label={CALENDAR_PLAN_DAILY_ACTIVITY[key]} className="font-bold">{report.activity[key]}</dd></div>
      )}
     </dl>
    </section>
    <h3 className="font-semibold">Current backlog</h3><p className="text-sm text-slate-500">Current saved states across all dates, read at {formatPlatformDateTime(report.generatedAt)}.</p><dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">{Object.entries(backlogLabels).filter(([key])=>!Object.hasOwn(CRITICAL_ALERT_DAILY_BACKLOG,key)&&!waitingBreakdownKeys.some(waitingKey=>waitingKey===key)).map(([key,label])=><div key={key}><dt>{label}</dt><dd aria-label={label} className="font-bold">{report.backlog[key as keyof Report['backlog']]}</dd></div>)}</dl>
+   <section aria-label="Queue admissions and outcomes" className="rounded border p-3">
+    <h3 className="font-semibold">Queue outcomes for {report.date} IST</h3>
+    <p className="text-sm">Current states of the {report.activity.queueAdmitted} jobs admitted on this day.</p>
+    <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+     {(Object.entries(QUEUE_COHORT_ACTIVITY) as [keyof typeof QUEUE_COHORT_ACTIVITY,string][]).map(([key,label])=>
+      <div key={key}><dt>{label}</dt><dd className="font-bold">{report.activity[key]}</dd></div>
+     )}
+    </dl>
+   </section>
    <section aria-label="Waiting queue reconciliation" className="rounded border p-3">
     <h3 className="font-semibold">Waiting queue breakdown</h3>
     <p className="text-sm">The due and scheduled counts use the report observation time. Waiting jobs without a usable schedule remain unclassified.</p>

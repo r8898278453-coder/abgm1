@@ -10,6 +10,7 @@ import {
   createContentPost,
   createAutonomousAction,
   createReview,
+  saveCompanyDataPayload,
   createLead,
   saveRankObservations,
   getAutonomousRecommendationsByCompany,
@@ -281,6 +282,28 @@ async function runTests() {
   assert.ok(auditLogs.length >= 2, 'Audit logs must record cycle execution and action verification');
 
   console.log('  ✅ Test 8 Passed: Complete multi-tenant isolation and immutable audit logging verified.');
+
+  await createReview({
+    company_id:testTenantB, author:'Policy fixture', content:'Good service', rating:5,
+    date:'2026-11-30', replied:false, source:'manual',
+  });
+  await saveCompanyDataPayload(testTenantB,{engine_settings:{approvalSettings:{reviewReplies:'auto'}}});
+  await runAutonomousCycle(testTenantB);
+  const autoReview = (await getAutonomousActionsByCompany(testTenantB)).find(action => action.action_type === 'review_reply');
+  assert.equal(autoReview?.approval_status,'auto_approved');
+  const replayedCycle = await runAutonomousCycle(testTenantB);
+  assert.equal(replayedCycle.recommendationsGenerated,0);
+  assert.equal(replayedCycle.actionsCreated,0);
+
+  await saveCompanyDataPayload(testTenantB,{engine_settings:{isHolidayPaused:true,approvalSettings:{reviewReplies:'auto'}}},'1');
+  assert.equal((await runAutonomousCycle(testTenantB)).status,'KILL_SWITCH_ACTIVE');
+  const paused = await executeAutonomousAction(autoReview!.id,{userId:'usr_tenant_b',companyId:testTenantB});
+  assert.equal(paused.code,'CLIENT_HOLIDAY_PAUSED');
+  assert.equal((await getAutonomousActionById(autoReview!.id))?.execution_state,'idle');
+  await saveCompanyDataPayload(testTenantB,{engine_settings:{approvalSettings:{reviewReplies:'approval'}}},'2');
+  const revoked = await executeAutonomousAction(autoReview!.id,{userId:'usr_tenant_b',companyId:testTenantB});
+  assert.equal(revoked.code,'BLOCKED_APPROVAL_REQUIRED');
+  assert.equal((await getAutonomousActionById(autoReview!.id))?.approval_status,'pending_approval');
 
   console.log('🎉 ALL 8 AUTONOMOUS GOVERNANCE & LIFECYCLE TESTS PASSED PERFECTLY!');
 }

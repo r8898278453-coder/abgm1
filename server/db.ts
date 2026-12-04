@@ -75,6 +75,7 @@ export interface DbLead {
 }
 
 export interface DbCompanyData {
+  engine_settings?: { approvalSettings?: { googlePosts?: unknown; reviewReplies?: unknown } };
   company_id: string;
   growth_score: any;
   audit_items: any[];
@@ -2201,13 +2202,13 @@ export async function updatePublishingRecord(
   return false;
 }
 
-export async function getPublishingRecordsByPostId(postId: string): Promise<DbPublishingRecord[]> {
+export async function getPublishingRecordsByPostId(postId: string, companyId?: string): Promise<DbPublishingRecord[]> {
   try {
     const db = await getDbPool();
     if (db) {
       const [rows]: any = await db.query(
-        'SELECT * FROM publishing_records WHERE post_id = ? ORDER BY created_at DESC',
-        [postId]
+        `SELECT * FROM publishing_records WHERE post_id = ?${companyId ? ' AND company_id = ?' : ''} ORDER BY created_at DESC`,
+        companyId ? [postId,companyId] : [postId]
       );
       if (Array.isArray(rows)) {
         return rows.map((r: any) => ({
@@ -2223,7 +2224,7 @@ export async function getPublishingRecordsByPostId(postId: string): Promise<DbPu
   }
 
   assertNotProductionFallback('getPublishingRecordsByPostId');
-  return inMemoryPublishingRecords.filter((r) => r.post_id === postId);
+  return inMemoryPublishingRecords.filter((r) => r.post_id === postId && (!companyId || r.company_id === companyId));
 }
 
 export async function getUnconfirmedPublishingEvidence(postId: string, platform: string): Promise<UnconfirmedPublishingEvidence | null> {
@@ -3184,7 +3185,8 @@ export async function getCompetitorHistoricalBaseline(company:string,competitor:
 // ---------------- AUTONOMOUS GOVERNANCE & EXECUTION QUERIES ---------------- //
 
 export async function createAutonomousRecommendation(
-  rec: Omit<DbAutonomousRecommendation, 'id' | 'created_at'> & { id?: string }
+  rec: Omit<DbAutonomousRecommendation, 'id' | 'created_at'> & { id?: string },
+  connection?: mysql.PoolConnection,
 ): Promise<DbAutonomousRecommendation> {
   const id = rec.id || `rec_${crypto.randomUUID().replace(/-/g, '')}`;
   const now = new Date().toISOString();
@@ -3207,7 +3209,7 @@ export async function createAutonomousRecommendation(
   };
 
   try {
-    const db = await getDbPool();
+    const db = connection ?? await getDbPool();
     if (db) {
       await db.query(
         `INSERT INTO autonomous_recommendations 
@@ -3234,6 +3236,7 @@ export async function createAutonomousRecommendation(
       return fullRec;
     }
   } catch (err: any) {
+    if (connection) throw err;
     handleDbError('createAutonomousRecommendation', err);
   }
 
@@ -3307,7 +3310,8 @@ export async function updateAutonomousRecommendationStatus(
 }
 
 export async function createAutonomousAction(
-  action: Omit<DbAutonomousAction, 'id' | 'created_at'> & { id?: string }
+  action: Omit<DbAutonomousAction, 'id' | 'created_at'> & { id?: string },
+  connection?: mysql.PoolConnection,
 ): Promise<DbAutonomousAction> {
   const id = action.id || `act_${crypto.randomUUID().replace(/-/g, '')}`;
   const now = new Date().toISOString();
@@ -3328,7 +3332,7 @@ export async function createAutonomousAction(
   };
 
   try {
-    const db = await getDbPool();
+    const db = connection ?? await getDbPool();
     if (db) {
       await db.query(
         `INSERT INTO autonomous_actions 
@@ -3353,6 +3357,7 @@ export async function createAutonomousAction(
       return fullAction;
     }
   } catch (err: any) {
+    if (connection) throw err;
     handleDbError('createAutonomousAction', err);
   }
 
@@ -3430,7 +3435,7 @@ export async function decideAutonomousAction(
     if (rows.length !== 1) throw new AgencyError(404,'Action not found');
     const action = decodeAutonomousAction(rows[0]);
     if (company !== undefined && company !== action.company_id) throw new AgencyError(403,'Action workspace mismatch');
-    const access = await agencyClientAccess(connection,user,action.company_id);
+    const access = await agencyClientAccess(connection,user,action.company_id,'approve');
     if (!access.authorized) throw new AgencyError(access.status,access.error || 'Action access denied');
     if (action.approval_status === decision) {
       await connection.commit();
@@ -3527,7 +3532,11 @@ export async function updateAutonomousAction(
         values.push(id);
         const predicate = expected ? ' AND company_id = ? AND execution_state = ? AND approval_status = ?' : '';
         if (expected) values.push(expected.company_id, expected.execution_state, expected.approval_status);
-        const [result]: any = await db.query(`UPDATE autonomous_actions SET ${setClauses.join(', ')} WHERE id = ?${predicate}`, values);
+        const claimFence = updates.execution_state === 'executing' ? ` AND EXISTS (
+          SELECT 1 FROM client_operations o JOIN companies c ON c.id=o.company_id
+          WHERE o.company_id=autonomous_actions.company_id AND o.status='ACTIVE' AND c.autopilot_enabled=1
+        )` : '';
+        const [result]: any = await db.query(`UPDATE autonomous_actions SET ${setClauses.join(', ')} WHERE id = ?${predicate}${claimFence}`, values);
         if (result.affectedRows !== 1) return null;
       }
       const [rows]: any = await db.query(
@@ -3553,7 +3562,11 @@ export async function updateAutonomousAction(
 export async function settleAutonomousExecution(
   action: DbAutonomousAction,
   outcome: Pick<DbAutonomousAction,'execution_state'|'verification_state'|'provider_response'|'executed_at'|'error'>,
-  event: { actor: string; event_type: string; details?: unknown },
+  event: { actor: string; event_type: string; details?: unknown; reviewReply?: {
+    previous: Pick<DbReview, 'id' | 'company_id' | 'reply_text' | 'reply_status' | 'rating' | 'content' | 'replied'>;
+    text: string;
+    status: NonNullable<DbReview['reply_status']>;
+  } },
   sqlPool?: mysql.Pool,
 ): Promise<void> {
   const pool = sqlPool ?? await getDbPool();
@@ -3562,12 +3575,31 @@ export async function settleAutonomousExecution(
     execution_state: 'executing' as const,
     approval_status: action.approval_status,
   };
-  const audit = {...event, company_id: action.company_id, action_id: action.id};
+  const {reviewReply, ...auditEvent} = event;
+  const audit = {...auditEvent, company_id: action.company_id, action_id: action.id};
+  const replyDate = new Date().toISOString().slice(0, 10);
+  const reviewMatches = (current?: Pick<DbReview, 'reply_text' | 'reply_status' | 'rating' | 'content' | 'replied'>) =>
+    current && reviewReply && (current.reply_text ?? null) === (reviewReply.previous.reply_text ?? null) &&
+    (current.reply_status ?? null) === (reviewReply.previous.reply_status ?? null) &&
+    current.rating === reviewReply.previous.rating && current.content === reviewReply.previous.content &&
+    Boolean(current.replied) === Boolean(reviewReply.previous.replied);
+  if (reviewReply && (outcome.execution_state !== 'executed' ||
+      action.action_type !== 'review_reply' || reviewReply.previous.company_id !== action.company_id ||
+      reviewReply.previous.id !== action.payload?.reviewId || reviewReply.text !== action.payload?.replyText)) {
+    throw new Error('ACTION_REVIEW_REPLY_MISMATCH');
+  }
   if (!pool) {
     assertNotProductionFallback('settleAutonomousExecution');
+    if (reviewReply) {
+      const review = inMemoryReviews.find(row => row.id === reviewReply.previous.id && row.company_id === action.company_id);
+      if (!review || !reviewMatches(review)) throw new Error('ACTION_REVIEW_REPLY_CHANGED');
+    }
     if (!await updateAutonomousAction(action.id,outcome,expected)) throw new Error('ACTION_SETTLEMENT_CHANGED');
     if (outcome.execution_state === 'executed' && action.recommendation_id) {
       await updateAutonomousRecommendationStatus(action.recommendation_id,'executed');
+    }
+    if (reviewReply && !await updateReviewReply(reviewReply.previous.id,reviewReply.text,action.company_id,reviewReply.status)) {
+      throw new Error('ACTION_REVIEW_REPLY_CHANGED');
     }
     await recordAutonomousAuditLog(audit);
     return;
@@ -3585,6 +3617,15 @@ export async function settleAutonomousExecution(
        outcome.error ?? null,action.id,action.company_id,action.approval_status],
     );
     if (result.affectedRows !== 1) throw new Error('ACTION_SETTLEMENT_CHANGED');
+    if (reviewReply) {
+      const [existing]: any = await connection.query(
+        'SELECT reply_text,reply_status,rating,content,replied FROM reviews WHERE id=? AND company_id=? FOR UPDATE',
+        [reviewReply.previous.id,action.company_id],
+      );
+      if (!reviewMatches(existing[0]) || !await saveReviewReplySql(
+        connection,reviewReply.previous.id,reviewReply.text,replyDate,reviewReply.status,action.company_id,
+      )) throw new Error('ACTION_REVIEW_REPLY_CHANGED');
+    }
     if (outcome.execution_state === 'executed' && action.recommendation_id) {
       const [linked]: any = await connection.query(
         "UPDATE autonomous_recommendations SET status='executed' WHERE id=? AND company_id=?",
@@ -3606,8 +3647,61 @@ export async function settleAutonomousExecution(
   }
 }
 
+/** Called within the company-locked cycle transaction, including for legacy records. */
+export async function hasAutonomousRecommendationEvidence(
+  company: string, source: string, actionType: string, evidenceId: string,
+  connection?: mysql.PoolConnection,
+): Promise<boolean> {
+  if (connection) {
+    const [rows]: any = await connection.query(
+      `SELECT id FROM autonomous_recommendations
+       WHERE company_id=? AND source=? AND action_type=?
+       AND JSON_CONTAINS(CASE WHEN JSON_VALID(evidence_ids) THEN evidence_ids ELSE '[]' END,?)
+       LIMIT 1`, [company,source,actionType,JSON.stringify(evidenceId)],
+    );
+    return rows.length > 0;
+  }
+  assertNotProductionFallback('hasAutonomousRecommendationEvidence');
+  return inMemoryAutonomousRecommendations.some(row =>
+    row.company_id === company && row.source === source && row.action_type === actionType &&
+    row.evidence_ids.includes(evidenceId));
+}
+
+/** Recommendations, their actions and the cycle audit share a single commit. */
+export async function writeAutonomousCycle<T>(
+  company: string,
+  write: (connection?: mysql.PoolConnection) => Promise<T>,
+  sqlPool?: mysql.Pool,
+): Promise<T> {
+  const pool = sqlPool ?? await getDbPool();
+  if (!pool) {
+    assertNotProductionFallback('writeAutonomousCycle');
+    return write();
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [workspace]: any = await connection.query(
+      'SELECT c.id,c.autopilot_enabled,o.status FROM companies c LEFT JOIN client_operations o ON o.company_id=c.id WHERE c.id=? FOR UPDATE',
+      [company],
+    );
+    if (workspace.length !== 1 || workspace[0].id !== company ||
+        workspace[0].status !== 'ACTIVE' || Number(workspace[0].autopilot_enabled) !== 1 ||
+        isGlobalEmergencyStopActive()) throw new Error('AUTONOMOUS_WORKSPACE_UNAVAILABLE');
+    const result = await write(connection);
+    await connection.commit();
+    return result;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
 export async function recordAutonomousAuditLog(
-  log: Omit<DbAutonomousAuditLog, 'id' | 'timestamp'> & { id?: string }
+  log: Omit<DbAutonomousAuditLog, 'id' | 'timestamp'> & { id?: string },
+  connection?: mysql.PoolConnection,
 ): Promise<DbAutonomousAuditLog> {
   const id = log.id || `aal_${crypto.randomUUID().replace(/-/g, '')}`;
   const now = new Date().toISOString();
@@ -3622,7 +3716,7 @@ export async function recordAutonomousAuditLog(
   };
 
   try {
-    const db = await getDbPool();
+    const db = connection ?? await getDbPool();
     if (db) {
       await db.query(
         `INSERT INTO autonomous_audit_logs (id, company_id, action_id, actor, event_type, details, timestamp)
@@ -3640,6 +3734,7 @@ export async function recordAutonomousAuditLog(
       return fullLog;
     }
   } catch (err: any) {
+    if (connection) throw err;
     handleDbError('recordAutonomousAuditLog', err);
   }
 

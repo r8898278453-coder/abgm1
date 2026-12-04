@@ -1285,11 +1285,11 @@ try {
   await pool.query("UPDATE job_queue SET status = 'SUCCEEDED' WHERE id = 'report-a'");
   await pool.query("UPDATE job_queue SET status = 'RUNNING',attempts = 1,locked_at = NOW(),locked_by = 'report-worker' WHERE id = 'report-running'");
   await pool.query("UPDATE job_queue SET status = 'FAILED' WHERE id = 'report-failed'");
-  const {decideAutonomousAction,updateAutonomousAction,settleAutonomousExecution}=await import('../../server/db');
+  const {decideAutonomousAction,updateAutonomousAction,settleAutonomousExecution,writeAutonomousCycle,hasAutonomousRecommendationEvidence,createAutonomousRecommendation,createAutonomousAction,recordAutonomousAuditLog}=await import('../../server/db');
   const {attachOwnerAgency}=await import('../../server/agencyPolicy');
   const decisionCompany='local-decision-fixture';
   await pool.query("INSERT INTO users(id,email,password_hash,salt,full_name) VALUES ('decision-owner','decision@example.invalid','fixture','fixture','Fixture')");
-  await pool.query("INSERT INTO companies(id,user_id,name,category,city) VALUES (?,'decision-owner','Decisions','fixture','fixture')",[decisionCompany]);
+  await pool.query("INSERT INTO companies(id,user_id,name,category,city,autopilot_enabled) VALUES (?,'decision-owner','Decisions','fixture','fixture',1)",[decisionCompany]);
   const ownerSetup=await pool.getConnection();
   try {
     await ownerSetup.beginTransaction();
@@ -1310,6 +1310,36 @@ try {
       return typeof value==='function'?value.bind(target):value;
     }});
   }} as unknown as mysql.Pool;
+  const writeCycle = (cyclePool: mysql.Pool) => writeAutonomousCycle(decisionCompany,async connection => {
+    if (await hasAutonomousRecommendationEvidence(decisionCompany,'fixture','review_reply','cycle-evidence',connection)) return;
+    const recommendation = await createAutonomousRecommendation({
+      id:'cycle-recommendation-fixture',company_id:decisionCompany,observation:'Fixture',
+      evidence_ids:['cycle-evidence'],source:'fixture',timestamp:'2026-11-30',recommended_action:'Review',
+      action_type:'review_reply',affected_metric:'fixture',confidence:85,risk:'low',
+      approval_requirement:'required',status:'pending',
+    },connection);
+    await createAutonomousAction({
+      id:'cycle-action-fixture',company_id:decisionCompany,recommendation_id:recommendation.id,
+      action_type:'review_reply',approval_status:'pending_approval',execution_state:'idle',
+      verification_state:'unverified',
+    },connection);
+    await recordAutonomousAuditLog({
+      id:'cycle-audit-fixture',company_id:decisionCompany,actor:actor.id,event_type:'RUN_AUTONOMOUS_CYCLE',
+    },connection);
+  },cyclePool);
+  const cycleRows = async () => {
+    const [rows]: any = await pool!.query(`SELECT
+      (SELECT COUNT(*) FROM autonomous_recommendations WHERE id='cycle-recommendation-fixture') recommendations,
+      (SELECT COUNT(*) FROM autonomous_actions WHERE id='cycle-action-fixture') actions,
+      (SELECT COUNT(*) FROM autonomous_audit_logs WHERE id='cycle-audit-fixture') audit`);
+    return [Number(rows[0].recommendations),Number(rows[0].actions),Number(rows[0].audit)];
+  };
+  await assert.rejects(writeCycle(faultPool),/audit fixture failure/);
+  assert.deepEqual(await cycleRows(),[0,0,0]);
+  await Promise.all([writeCycle(pool),writeCycle(pool)]);
+  assert.deepEqual(await cycleRows(),[1,1,1]);
+  console.log('Cycle SQL: recommendation, linked action and audit commit together and roll back on audit failure.');
+
   await assert.rejects(decideAutonomousAction(faultPool,actor,'decision-fixture',decisionCompany,'approved'),/audit fixture failure/);
   const [uncommittedDecision]:any=await pool.query("SELECT approval_status FROM autonomous_actions WHERE id='decision-fixture'");
   assert.equal(uncommittedDecision[0].approval_status,'pending_approval');
@@ -1319,6 +1349,14 @@ try {
   assert.ok(repeated.every(action=>action.approval_status==='approved'));
   await assert.rejects(decideAutonomousAction(pool,actor,'decision-fixture',decisionCompany,'rejected'),{status:409});
   const executionClaim = () => updateAutonomousAction('decision-fixture',{execution_state:'executing'},repeated[0],pool!);
+  await pool.query("UPDATE client_operations SET status='ARCHIVED' WHERE company_id=?",[decisionCompany]);
+  assert.equal(await executionClaim(),null);
+  await assert.rejects(writeCycle(pool),/AUTONOMOUS_WORKSPACE_UNAVAILABLE/);
+  await pool.query("UPDATE client_operations SET status='ACTIVE' WHERE company_id=?",[decisionCompany]);
+  await pool.query("UPDATE companies SET autopilot_enabled=0 WHERE id=?",[decisionCompany]);
+  assert.equal(await executionClaim(),null);
+  await assert.rejects(writeCycle(pool),/AUTONOMOUS_WORKSPACE_UNAVAILABLE/);
+  await pool.query("UPDATE companies SET autopilot_enabled=1 WHERE id=?",[decisionCompany]);
   const actionClaims = await Promise.all([executionClaim(),executionClaim()]);
   assert.equal(actionClaims.filter(Boolean).length,1);
   assert.equal(await updateAutonomousAction('decision-fixture',{execution_state:'blocked'},repeated[0],pool),null);
@@ -1338,6 +1376,31 @@ try {
   await settleAutonomousExecution(repeated[0],outcome,executionAudit,pool);
   assert.deepEqual(await readSettlement(),{execution_state:'executed',status:'executed'});
   await assert.rejects(settleAutonomousExecution(repeated[0],outcome,executionAudit,pool),/ACTION_SETTLEMENT_CHANGED/);
+  const reviewId = 'decision-review-fixture';
+  const replyText = 'Approved fixture reply';
+  const reviewAction = {
+    ...repeated[0], id:'decision-review-action', action_type:'review_reply', recommendation_id:null,
+    payload:{reviewId,replyText},
+  };
+  await pool.query("INSERT INTO reviews(id,company_id,author,rating,date,content) VALUES (?,?,'Fixture',5,'2026-11-26','Fixture')",[reviewId,decisionCompany]);
+  await pool.query("INSERT INTO autonomous_actions(id,company_id,action_type,payload,approval_status,execution_state) VALUES (?,?,'review_reply',?,'approved','executing')",
+    [reviewAction.id,decisionCompany,JSON.stringify(reviewAction.payload)]);
+  const reviewAudit = {...executionAudit, reviewReply:{
+    previous:{id:reviewId,company_id:decisionCompany,rating:5,content:'Fixture',replied:false}, text:replyText, status:'LOCAL_ONLY' as const,
+  }};
+  const readAutonomousReply = async () => {
+    const [rows]: any = await pool!.query('SELECT reply_text FROM reviews WHERE id=?',[reviewId]);
+    return rows[0].reply_text;
+  };
+  await assert.rejects(settleAutonomousExecution(reviewAction,outcome,reviewAudit,faultPool),/audit fixture failure/);
+  assert.equal(await readAutonomousReply(),null);
+  await pool.query("UPDATE reviews SET reply_text='Concurrent manual reply' WHERE id=?",[reviewId]);
+  await assert.rejects(settleAutonomousExecution(reviewAction,outcome,reviewAudit,pool),/ACTION_REVIEW_REPLY_CHANGED/);
+  assert.equal(await readAutonomousReply(),'Concurrent manual reply');
+  await settleAutonomousExecution(reviewAction,outcome,{...reviewAudit,reviewReply:{
+    ...reviewAudit.reviewReply,previous:{...reviewAudit.reviewReply.previous,reply_text:'Concurrent manual reply'},
+  }},pool);
+  assert.equal(await readAutonomousReply(),replyText);
   const recoveryId='decision-recovery-fixture';
   const recoveryPayload={recipientPhone:'9999999999',message:'Fixture message'};
   await pool.query("INSERT INTO autonomous_actions(id,company_id,action_type,payload,approval_status,execution_state) VALUES (?,?,'send_whatsapp',?,'approved','executing')",
@@ -1393,6 +1456,7 @@ try {
   for(const [id,company,status] of [['report-web-success','report-company','SUCCEEDED'],['report-web-wait','report-company','QUEUED'],['report-web-running','report-company','RUNNING'],['report-web-failed','report-company','FAILED'],['report-web-cancel','report-company','CANCELLED'],['report-web-foreign','report-other','SUCCEEDED']]){
    await enqueueSqlJob(pool,{id,company_id:company,job_type:'website_import',payload:{websiteUrl:'https://private-report-site.example/'},status:'QUEUED',attempts:0,max_attempts:3,scheduled_for:new Date(Date.now()+86400000).toISOString()});
    await pool.query('UPDATE job_queue SET status=? WHERE id=?',[status,id]);
+   await pool.query('UPDATE job_action_runs SET current_status=? WHERE job_id=? AND company_id=?',[status,id,company]);
   }
   const websiteReportEvents=[
    ['report-web-success','report-company','JOB_QUEUED','QUEUED',dayBounds.start],
@@ -1464,7 +1528,12 @@ try {
   assert.equal(refreshedReport.activity.completedJobs,dayReport.activity.completedJobs+1);
   assert.equal(refreshedReport.activity.websiteImportsCommitted,dayReport.activity.websiteImportsCommitted+1);
   await pool.query("DELETE FROM job_action_events WHERE id='report-mid-read'");
-  assert.deepEqual(dayReport.activity,{...Object.fromEntries(Object.keys(CRITICAL_ALERT_DAILY_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_ELIGIBILITY_HISTORY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_SELECTION_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_DECISION_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_DAILY_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(CALENDAR_PLAN_DAILY_ACTIVITY).map(key=>[key,0])),legacyPlans:0,legacySameDayAdmission:0,legacyOtherDayAdmission:0,legacyWithoutAdmission:0,legacyScheduledWithoutAdmission:0,legacyApprovalWithoutAdmission:0,scheduleRevisions:2,scheduleRevisedPosts:1,scheduleRevisionsFromScheduled:1,scheduleRevisionsFromApproval:1,scheduleRevisionsToApproval:2,...Object.fromEntries(Object.keys(PUBLISHING_RECONCILIATION_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(PLATFORM_DAILY_ACTIVITY).map(key=>[key,0])),admissionPublished:0,admissionFailed:0,admissionUnconfirmed:0,admissionInProgress:0,admissionStale:0,admissionMissingClaim:0,admissionDifferentClaim:1,admissionOther:0,queueAdmitted:1,queueClaimed:0,queueRetryFailed:2,queueTerminalFailed:1,queueExhausted:1,queueCancelled:1,...Object.fromEntries(Object.keys(WORKFLOW_DAILY_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(EMAIL_WORK_ACTIVITY).map(key=>[key,0])),appointmentBookingRevisions:0,appointmentCancellations:0,appointmentOutcomesRecorded:0,appointmentOutcomesCorrected:0,growthAssessmentsSaved:0,growthSignalsSaved:0,growthEnrichmentsSaved:0,growthExperimentsDrafted:0,growthCostsRecorded:0,growthExperimentEdits:0,growthExperimentApprovals:0,growthExperimentsStarted:0,growthObservationsRecorded:0,growthExperimentsStopped:0,growthExperimentsCompleted:0,growthCostsVoided:0,prospectImportBatches:0,prospectRowsImported:0,prospectRowsNotImported:0,salesInboundRecorded:0,salesInboundAmbiguous:0,salesInboundOptOut:0,salesQualificationsRecorded:0,salesQualificationsReview:0,salesOpportunitiesUpdated:0,salesPermissionsUpdated:0,salesPoliciesUpdated:0,completedJobs:2,failedJobs:3,pausedJobs:2,approvedPosts:1,rescheduledPosts:1,admittedPosts:1,controlChanges:2,messageRequests:1,apiAcceptedMessages:1,websiteInquiries:2,inquiryAlertsAccepted:2,knowledgeStored:1,knowledgeExtractionsSettled:2,knowledgeExtractionsBlocked:1,knowledgeApprovals:1,knowledgeWithdrawals:1,knowledgeDeleted:1,websiteImportsQueued:1,websiteImportsCommitted:1,websiteImportsWithFailures:2,websiteImportsPaused:1,websiteImportsCancelled:1,telegramManualRecorded:0,telegramManualStarted:0,telegramManualAccepted:0,telegramManualUnknown:0,telegramManualPaused:0,telegramManualCancelled:0,reportSnapshotsStored:0,reportSnapshotAmendments:0,reportCapturesAdmitted:0,reportCapturesCompleted:0,reportCapturesSkipped:0,reportCapturesCancelled:0,reportCapturesRecoveryFailed:0,reportCapturePolicyChanges:0});
+  assert.deepEqual(dayReport.activity,{...Object.fromEntries(Object.keys(CRITICAL_ALERT_DAILY_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_ELIGIBILITY_HISTORY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_SELECTION_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_DECISION_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(NOTIFICATION_DAILY_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(CALENDAR_PLAN_DAILY_ACTIVITY).map(key=>[key,0])),legacyPlans:0,legacySameDayAdmission:0,legacyOtherDayAdmission:0,legacyWithoutAdmission:0,legacyScheduledWithoutAdmission:0,legacyApprovalWithoutAdmission:0,scheduleRevisions:2,scheduleRevisedPosts:1,scheduleRevisionsFromScheduled:1,scheduleRevisionsFromApproval:1,scheduleRevisionsToApproval:2,...Object.fromEntries(Object.keys(PUBLISHING_RECONCILIATION_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(PLATFORM_DAILY_ACTIVITY).map(key=>[key,0])),admissionPublished:0,admissionFailed:0,admissionUnconfirmed:0,admissionInProgress:0,admissionStale:0,admissionMissingClaim:0,admissionDifferentClaim:1,admissionOther:0,queueAdmitted:1,queueCohortWaiting:0,queueCohortRunning:0,queueCohortSucceeded:1,queueCohortFailed:0,queueCohortCancelled:0,queueCohortUnclassified:0,queueClaimed:0,queueRetryFailed:2,queueTerminalFailed:1,queueExhausted:1,queueCancelled:1,...Object.fromEntries(Object.keys(WORKFLOW_DAILY_ACTIVITY).map(key=>[key,0])),...Object.fromEntries(Object.keys(EMAIL_WORK_ACTIVITY).map(key=>[key,0])),appointmentBookingRevisions:0,appointmentCancellations:0,appointmentOutcomesRecorded:0,appointmentOutcomesCorrected:0,growthAssessmentsSaved:0,growthSignalsSaved:0,growthEnrichmentsSaved:0,growthExperimentsDrafted:0,growthCostsRecorded:0,growthExperimentEdits:0,growthExperimentApprovals:0,growthExperimentsStarted:0,growthObservationsRecorded:0,growthExperimentsStopped:0,growthExperimentsCompleted:0,growthCostsVoided:0,prospectImportBatches:0,prospectRowsImported:0,prospectRowsNotImported:0,salesInboundRecorded:0,salesInboundAmbiguous:0,salesInboundOptOut:0,salesQualificationsRecorded:0,salesQualificationsReview:0,salesOpportunitiesUpdated:0,salesPermissionsUpdated:0,salesPoliciesUpdated:0,completedJobs:2,failedJobs:3,pausedJobs:2,approvedPosts:1,rescheduledPosts:1,admittedPosts:1,controlChanges:2,messageRequests:1,apiAcceptedMessages:1,websiteInquiries:2,inquiryAlertsAccepted:2,knowledgeStored:1,knowledgeExtractionsSettled:2,knowledgeExtractionsBlocked:1,knowledgeApprovals:1,knowledgeWithdrawals:1,knowledgeDeleted:1,websiteImportsQueued:1,websiteImportsCommitted:1,websiteImportsWithFailures:2,websiteImportsPaused:1,websiteImportsCancelled:1,telegramManualRecorded:0,telegramManualStarted:0,telegramManualAccepted:0,telegramManualUnknown:0,telegramManualPaused:0,telegramManualCancelled:0,reportSnapshotsStored:0,reportSnapshotAmendments:0,reportCapturesAdmitted:0,reportCapturesCompleted:0,reportCapturesSkipped:0,reportCapturesCancelled:0,reportCapturesRecoveryFailed:0,reportCapturePolicyChanges:0});
+  await pool.query("UPDATE job_action_runs SET current_status='FAILED' WHERE job_id='report-web-success'");
+  const mismatchedQueueOutcome=(await readDailyWorkReport(pool,'report-company',dayReport.date)).activity;
+  assert.equal(mismatchedQueueOutcome.queueCohortSucceeded,0);
+  assert.equal(mismatchedQueueOutcome.queueCohortUnclassified,1);
+  await pool.query("UPDATE job_action_runs SET current_status='SUCCEEDED' WHERE job_id='report-web-success'");
   assert.deepEqual(Object.fromEntries(Object.entries(dayReport.backlog).filter(([key])=>!Object.hasOwn(NOTIFICATION_SELECTION_BACKLOG,key)&&!Object.hasOwn(CRITICAL_ALERT_DAILY_BACKLOG,key))),{...Object.fromEntries(Object.keys(NOTIFICATION_DAILY_BACKLOG).map(key=>[key,0])),queueDue:1,queueScheduled:1,queueRetryDue:0,queueRetryScheduled:0,queueStaleLease:0,queueMissingLease:1,...Object.fromEntries(Object.keys(WORKFLOW_DAILY_BACKLOG).map(key=>[key,0])),...Object.fromEntries(Object.keys(EMAIL_WORK_BACKLOG).map(key=>[key,0])),appointmentOutcomesAwaiting:0,growthExperimentsDraft:0,growthExperimentsApproved:0,growthExperimentsRunning:0,growthEvidenceStale:0,waitingJobs:2,runningJobs:2,failedJobs:2,pendingApprovals:1,uncertainPublications:2,unconfirmedMessages:1,inquiryAlertsNotAttempted:1,inquiryAlertsUnconfirmed:2,knowledgeAwaitingApproval:0,knowledgeExtractionRunning:0,knowledgeExtractionBlocked:0,websiteImportsWaiting:1,websiteImportsRunning:1,websiteImportsFailed:1,telegramManualPrepared:0,telegramManualSending:0,telegramManualUnknown:0,reportCapturesPending:0,reportCapturesRunning:0,reportCapturesFailed:0,reportCapturesRecoveryNeeded:0});
   assert.ok(!JSON.stringify(dayReport).includes('private'));assert.ok(!JSON.stringify(dayReport).includes('https://'));assert.equal(dayReport.activity.websiteImportsCommitted,1,'source rows are not required to preserve committed import history');
   await pool.query("UPDATE job_queue SET status='RETRY_WAIT' WHERE id IN ('report-b','report-web-wait')");
@@ -1489,18 +1558,22 @@ try {
   const scenarios=[
    ['PUBLISHED',admissionToken,'current'],['FAILED',admissionToken,'current'],
    ['UNKNOWN',admissionToken,'current'],['IN_PROGRESS',admissionToken,'current'],
+   ['PUBLISHED',admissionToken,'mismatched-post'],
    ['IN_PROGRESS',admissionToken,'stale'],['IN_PROGRESS',admissionToken,'missing'],
    ['PUBLISHED',admissionToken,'foreign'],['PUBLISHED','replacement','current'],['READY',admissionToken,'current'],
   ];
   for(const [index,[status,token,clock]] of scenarios.entries()){
    const {post}=await preparePublicationDraft(pool,'report-company','report-actor',{requestKey:crypto.createHash('sha256').update('cohort'+index).digest('hex'),content:'Private cohort fixture '+index,platforms:['facebook']});
+   if (status==='PUBLISHED' && clock!=='mismatched-post') {
+    await pool.query("UPDATE content_posts SET status='published' WHERE id=? AND company_id=?",[post.id,'report-company']);
+   }
    await pool.query('INSERT INTO publication_admission_reservations(company_id,quota_day,post_id,claim_token) VALUES (?,?,?,?)',['report-company',cohortDate,post.id,admissionToken]);
    await pool.query(`INSERT INTO publishing_dispatch_claims(post_id,company_id,status,claim_token,started_at)
     VALUES (?,?,?,?,CASE WHEN ?='missing' THEN NULL WHEN ?='stale' THEN DATE_SUB(NOW(),INTERVAL 6 MINUTE) ELSE NOW() END)`,
     [post.id,clock==='foreign'?'report-other':'report-company',status,token,clock,clock]);
   }
   const cohort=(await readDailyWorkReport(pool,'report-company',cohortDate)).activity;
-  for(const [metric,n] of Object.entries({admissionPublished:1,admissionFailed:1,admissionUnconfirmed:1,admissionInProgress:1,admissionStale:2,admissionMissingClaim:1,admissionDifferentClaim:1,admissionOther:1})){
+  for(const [metric,n] of Object.entries({admissionPublished:1,admissionFailed:1,admissionUnconfirmed:1,admissionInProgress:1,admissionStale:2,admissionMissingClaim:1,admissionDifferentClaim:1,admissionOther:2})){
    assert.equal(cohort[metric as keyof typeof cohort],n,metric);
   }
   assert.equal(cohort.admittedPosts,scenarios.length);

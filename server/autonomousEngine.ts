@@ -1,23 +1,26 @@
 import {readAutonomousPublicationAcceptance} from './publishingClaims';
 import {createHash} from 'node:crypto';
 import {platformDateKey} from '../shared/platformTime';
+import {readAutomaticPublishingControls} from './publishingExecutionControls';
 import {clientActiveForExecution} from './clientActivity';
 import {googleBusinessBinding} from './googleBusinessAccess';
 import {changeMetaCampaignStatus} from './metaAdsControl';
-import {dispatchAutonomousReviewReply,reviewNeedsHumanReview} from './autonomousReviewReply';
+import {autonomousReviewClaim,dispatchAutonomousReviewReply,reviewNeedsHumanReview,verifyAutonomousReviewClaim} from './autonomousReviewReply';
 import {dispatchAutonomousMessage,readAutonomousMessageAcceptance} from './autonomousMessageDispatch';
 import {
   getDbPool,
   getCompanyById,
+  getCompanyDataPayload,
   getCompanyIntegrations,
   getCompanyIntegration,
   getCompanyReviews,
   getReviewById,
-  updateReviewReply,
   getAllLeads,
   getLatestKeywordObservations,
   getLatestCompetitorObservations,
   createAutonomousRecommendation,
+  writeAutonomousCycle,
+  hasAutonomousRecommendationEvidence,
   getAutonomousRecommendationsByCompany,
   settleAutonomousExecution,
   createAutonomousAction,
@@ -76,16 +79,17 @@ export interface RunCycleResult {
  * OBSERVE -> DETECT -> ANALYZE -> RECOMMEND
  * Evaluates strictly verified database observations. Never invents observations.
  */
-export async function runAutonomousCycle(
-  companyId: string,
-  approvalPolicy: {
-    googlePosts?: 'auto' | 'approval';
-    reviewReplies?: 'auto' | 'approval';
-    socialPosts?: 'auto' | 'approval';
-    promotionalOffers?: 'auto' | 'approval';
-    profileEdits?: 'auto' | 'approval';
-  } = {}
-): Promise<RunCycleResult> {
+async function autonomousHolidayPaused(companyId: string): Promise<boolean> {
+  const pool = await getDbPool();
+  if (pool) return (await readAutomaticPublishingControls(pool,companyId)).holiday;
+  const settings = (await getCompanyDataPayload(companyId))?.engine_settings;
+  if (settings === undefined) return false;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return true;
+  const pause = (settings as {isHolidayPaused?: unknown}).isHolidayPaused;
+  return pause !== undefined && pause !== false;
+}
+
+export async function runAutonomousCycle(companyId: string): Promise<RunCycleResult> {
   const company = await getCompanyById(companyId);
   if (!company) {
     return {
@@ -101,7 +105,7 @@ export async function runAutonomousCycle(
   }
 
   // Check Kill Switch
-  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled) {
+  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled || await autonomousHolidayPaused(companyId)) {
     return {
       companyId,
       lifecycleStage: 'OBSERVE_DETECT_ANALYZE_RECOMMEND',
@@ -112,6 +116,12 @@ export async function runAutonomousCycle(
       status: 'KILL_SWITCH_ACTIVE',
       message: 'Autonomous engine is currently paused by emergency kill switch or disabled on company.',
     };
+  }
+
+  if (!await clientActiveForExecution(companyId)) {
+    return {companyId,lifecycleStage:'OBSERVE_DETECT_ANALYZE_RECOMMEND',
+      observationsCount:0,recommendationsGenerated:0,recommendations:[],actionsCreated:0,
+      status:'BLOCKED',message:'Workspace execution policy is inactive or unavailable.'};
   }
 
   // 1. [OBSERVE] - Retrieve real grounded observations from DB
@@ -144,212 +154,229 @@ export async function runAutonomousCycle(
   const createdActions: DbAutonomousAction[] = [];
   const nowStr = new Date().toISOString();
 
-  // 2. [DETECT] & 3. [ANALYZE] & 4. [RECOMMEND]
+  const approvalPolicy = (await getCompanyDataPayload(companyId))?.engine_settings?.approvalSettings;
 
-  // --- TRIGGER A: Unreplied Customer Reviews ---
-  const unrepliedReviews = reviews.filter(
-    (r) => !r.replied && (!r.reply_text || r.reply_text.trim().length === 0)
-  );
+  await writeAutonomousCycle(companyId,async connection => {
+    // 2. [DETECT] & 3. [ANALYZE] & 4. [RECOMMEND]
 
-  for (const review of unrepliedReviews.slice(0, 3)) {
-    const isCritical = reviewNeedsHumanReview(review);
-    const risk: 'low' | 'medium' | 'high' = isCritical ? 'medium' : 'low';
-    const policy = approvalPolicy.reviewReplies || 'approval';
-    const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' ? 'auto' : 'required';
+    // --- TRIGGER A: Unreplied Customer Reviews ---
+    const unrepliedReviews = reviews.filter(
+      (r) => !r.replied && (!r.reply_text || r.reply_text.trim().length === 0)
+    );
 
-    const ratingLabel = review.rating === null ? 'rating unavailable' : review.rating + '★';
-    const suggestedReply = isCritical
-      ? 'Thank you for sharing your feedback. Please contact us if you would like to discuss your experience.'
-      : 'Thank you for taking the time to leave a review. We appreciate your feedback.';
+    const reviewStart = generatedRecommendations.length;
+    for (const review of unrepliedReviews.slice(0, 50)) {
+      if (generatedRecommendations.length - reviewStart >= 3) break;
+      if (await hasAutonomousRecommendationEvidence(companyId,'reviews','review_reply',review.id,connection)) continue;
+      const isCritical = reviewNeedsHumanReview(review);
+      const risk: 'low' | 'medium' | 'high' = isCritical ? 'medium' : 'low';
+      const policy = approvalPolicy?.reviewReplies;
+      const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' ? 'auto' : 'required';
 
-    const rec = await createAutonomousRecommendation({
-      company_id: companyId,
-      observation: `Saved review by ${review.author} (${ratingLabel}) has no recorded owner reply.`,
-      evidence_ids: [review.id],
-      source: 'reviews',
-      timestamp: review.created_at || nowStr,
-      recommended_action: isCritical ? 'Review this feedback and prepare a local reply.' : 'Review and prepare an owner reply.',
-      action_type: 'review_reply',
-      action_payload: {
-        reviewId: review.id,
-        replyText: suggestedReply,
-        author: review.author,
-        rating: review.rating,
-      },
-      affected_metric: 'Reputation & Google Local Review Response Rate',
-      confidence: 96,
-      risk,
-      approval_requirement: approvalReq,
-      status: 'pending',
-    });
+      const ratingLabel = review.rating === null ? 'rating unavailable' : review.rating + '★';
+      const suggestedReply = isCritical
+        ? 'Thank you for sharing your feedback. Please contact us if you would like to discuss your experience.'
+        : 'Thank you for taking the time to leave a review. We appreciate your feedback.';
 
-    generatedRecommendations.push(rec);
-
-    const action = await createAutonomousAction({
-      company_id: companyId,
-      recommendation_id: rec.id,
-      action_type: 'review_reply',
-      payload: rec.action_payload,
-      source_evidence: {
+      const rec = await createAutonomousRecommendation({
+        company_id: companyId,
+        observation: `Saved review by ${review.author} (${ratingLabel}) has no recorded owner reply.`,
         evidence_ids: [review.id],
         source: 'reviews',
-        observation: rec.observation,
-        timestamp: rec.timestamp,
-      },
-      approval_status: approvalReq === 'auto' ? 'auto_approved' : 'pending_approval',
-      execution_state: 'idle',
-      verification_state: 'unverified',
-    });
+        timestamp: review.created_at || nowStr,
+        recommended_action: isCritical ? 'Review this feedback and prepare a local reply.' : 'Review and prepare an owner reply.',
+        action_type: 'review_reply',
+        action_payload: {
+          reviewId: review.id,
+          replyText: suggestedReply,
+          author: review.author,
+          rating: review.rating,
+        },
+        affected_metric: 'Reputation & Google Local Review Response Rate',
+        confidence: 96,
+        risk,
+        approval_requirement: approvalReq,
+        status: 'pending',
+      }, connection);
 
-    createdActions.push(action);
-  }
+      generatedRecommendations.push(rec);
 
-  // --- TRIGGER B: Uncontacted High-Intent CRM Leads ---
-  const newHighIntentLeads = leads.filter(
-    (l) => l.stage === 'new' && l.intent_score >= 80 && l.phone && l.phone.trim().length > 0
-  );
+      const action = await createAutonomousAction({
+        company_id: companyId,
+        recommendation_id: rec.id,
+        action_type: 'review_reply',
+        payload: rec.action_payload,
+        source_evidence: {
+          evidence_ids: [review.id],
+          source: 'reviews',
+          observation: rec.observation,
+          timestamp: rec.timestamp,
+        },
+        approval_status: approvalReq === 'auto' ? 'auto_approved' : 'pending_approval',
+        execution_state: 'idle',
+        verification_state: 'unverified',
+      }, connection);
 
-  for (const lead of newHighIntentLeads.slice(0, 2)) {
-    const risk: 'low' | 'medium' | 'high' = 'medium'; // Outbound messaging is medium risk
-    const approvalReq: 'auto' | 'required' = 'required';
+      createdActions.push(action);
+    }
 
-    const followUpMsg = `Namaste! Thank you for contacting ${company.name}. How can we assist you today?`;
+    // --- TRIGGER B: Uncontacted High-Intent CRM Leads ---
+    const newHighIntentLeads = leads.filter(
+      (l) => l.stage === 'new' && l.intent_score >= 80 && l.phone && l.phone.trim().length > 0
+    );
 
-    const rec = await createAutonomousRecommendation({
-      company_id: companyId,
-      observation: `High-intent inbound lead "${lead.name}" (Intent Score: ${lead.intent_score}/100) is pending in new stage.`,
-      evidence_ids: [lead.id],
-      source: 'leads_crm',
-      timestamp: lead.created_at || nowStr,
-      recommended_action: `Dispatch automated WhatsApp initial consultation greeting to ${lead.name}.`,
-      action_type: 'send_whatsapp',
-      action_payload: {
-        leadId: lead.id,
-        recipientPhone: lead.phone,
-        message: followUpMsg,
-      },
-      affected_metric: 'Lead Conversion Speed & CRM Win Rate',
-      confidence: 90,
-      risk,
-      approval_requirement: approvalReq,
-      status: 'pending',
-    });
+    const leadStart = generatedRecommendations.length;
+    for (const lead of newHighIntentLeads.slice(0, 50)) {
+      if (generatedRecommendations.length - leadStart >= 2) break;
+      if (await hasAutonomousRecommendationEvidence(companyId,'leads_crm','send_whatsapp',lead.id,connection)) continue;
+      const risk: 'low' | 'medium' | 'high' = 'medium'; // Outbound messaging is medium risk
+      const approvalReq: 'auto' | 'required' = 'required';
 
-    generatedRecommendations.push(rec);
+      const followUpMsg = `Namaste! Thank you for contacting ${company.name}. How can we assist you today?`;
 
-    const action = await createAutonomousAction({
-      company_id: companyId,
-      recommendation_id: rec.id,
-      action_type: 'send_whatsapp',
-      payload: rec.action_payload,
-      source_evidence: {
+      const rec = await createAutonomousRecommendation({
+        company_id: companyId,
+        observation: `High-intent inbound lead "${lead.name}" (Intent Score: ${lead.intent_score}/100) is pending in new stage.`,
         evidence_ids: [lead.id],
         source: 'leads_crm',
-        observation: rec.observation,
-        timestamp: rec.timestamp,
-      },
-      approval_status: 'pending_approval',
-      execution_state: 'idle',
-      verification_state: 'unverified',
-    });
+        timestamp: lead.created_at || nowStr,
+        recommended_action: `Dispatch automated WhatsApp initial consultation greeting to ${lead.name}.`,
+        action_type: 'send_whatsapp',
+        action_payload: {
+          leadId: lead.id,
+          recipientPhone: lead.phone,
+          message: followUpMsg,
+        },
+        affected_metric: 'Lead Conversion Speed & CRM Win Rate',
+        confidence: 90,
+        risk,
+        approval_requirement: approvalReq,
+        status: 'pending',
+      }, connection);
 
-    createdActions.push(action);
-  }
+      generatedRecommendations.push(rec);
 
-  // --- TRIGGER C: Local SEO Rank Drop or Map Pack Opportunity ---
-  const droppedKeywords = keywordObs.filter((k) => k.position !== null && k.position > 3);
-  for (const kw of droppedKeywords.slice(0, 2)) {
-    const risk: 'low' | 'medium' | 'high' = 'low';
-    const policy = approvalPolicy.googlePosts || 'approval';
-    const approvalReq: 'auto' | 'required' = policy === 'auto' ? 'auto' : 'required';
+      const action = await createAutonomousAction({
+        company_id: companyId,
+        recommendation_id: rec.id,
+        action_type: 'send_whatsapp',
+        payload: rec.action_payload,
+        source_evidence: {
+          evidence_ids: [lead.id],
+          source: 'leads_crm',
+          observation: rec.observation,
+          timestamp: rec.timestamp,
+        },
+        approval_status: 'pending_approval',
+        execution_state: 'idle',
+        verification_state: 'unverified',
+      }, connection);
 
-    const postCaption = `Contact ${company.name} to learn more about our services.`;
+      createdActions.push(action);
+    }
 
-    const rec = await createAutonomousRecommendation({
-      company_id: companyId,
-      observation: `Tracked keyword "${kw.keyword}" is currently ranking at position #${kw.position} (outside top 3 Map Pack).`,
-      evidence_ids: [kw.id],
-      source: 'local_seo',
-      timestamp: kw.timestamp || nowStr,
-      recommended_action: `Publish targeted Google Business update post targeting "${kw.keyword}" in ${company.city || 'local area'}.`,
-      action_type: 'publish_post',
-      action_payload: {
-        keyword: kw.keyword,
-        platforms: ['google'],
-        caption: postCaption,
-        title: 'Local business update',
-      },
-      affected_metric: 'Google Maps Local 3-Pack Rank Position',
-      confidence: 88,
-      risk,
-      approval_requirement: approvalReq,
-      status: 'pending',
-    });
+    // --- TRIGGER C: Local SEO Rank Drop or Map Pack Opportunity ---
+    const droppedKeywords = keywordObs.filter((k) => k.position !== null && k.position > 3);
+    const kwStart = generatedRecommendations.length;
+    for (const kw of droppedKeywords.slice(0, 50)) {
+      if (generatedRecommendations.length - kwStart >= 2) break;
+      if (await hasAutonomousRecommendationEvidence(companyId,'local_seo','publish_post',kw.id,connection)) continue;
+      const risk: 'low' | 'medium' | 'high' = 'low';
+      const policy = approvalPolicy?.googlePosts;
+      const approvalReq: 'auto' | 'required' = policy === 'auto' ? 'auto' : 'required';
 
-    generatedRecommendations.push(rec);
+      const postCaption = `Contact ${company.name} to learn more about our services.`;
 
-    const action = await createAutonomousAction({
-      company_id: companyId,
-      recommendation_id: rec.id,
-      action_type: 'publish_post',
-      payload: rec.action_payload,
-      source_evidence: {
+      const rec = await createAutonomousRecommendation({
+        company_id: companyId,
+        observation: `Tracked keyword "${kw.keyword}" is currently ranking at position #${kw.position} (outside top 3 Map Pack).`,
         evidence_ids: [kw.id],
         source: 'local_seo',
-        observation: rec.observation,
-        timestamp: rec.timestamp,
-      },
-      approval_status: approvalReq === 'auto' ? 'auto_approved' : 'pending_approval',
-      execution_state: 'idle',
-      verification_state: 'unverified',
-    });
+        timestamp: kw.timestamp || nowStr,
+        recommended_action: `Publish targeted Google Business update post targeting "${kw.keyword}" in ${company.city || 'local area'}.`,
+        action_type: 'publish_post',
+        action_payload: {
+          keyword: kw.keyword,
+          platforms: ['google'],
+          caption: postCaption,
+          title: 'Local business update',
+        },
+        affected_metric: 'Google Maps Local 3-Pack Rank Position',
+        confidence: 88,
+        risk,
+        approval_requirement: approvalReq,
+        status: 'pending',
+      }, connection);
 
-    createdActions.push(action);
-  }
+      generatedRecommendations.push(rec);
 
-  // --- TRIGGER D: High-Risk Budget / Ad Campaign Optimization ---
-  const activeAdsWithSpend = adCampaigns.filter((ad) => ad.provider==='meta_ads' && ad.spend !== null && Number.isFinite(ad.spend) && ad.spend > 0);
-  for (const ad of activeAdsWithSpend.slice(0, 1)) {
-    // Ad budget and mass marketing changes are strictly classified as HIGH risk
-    const risk: 'low' | 'medium' | 'high' = 'high';
-    const approvalReq: 'auto' | 'required' = 'required'; // HIGH RISK ALWAYS REQUIRES APPROVAL
+      const action = await createAutonomousAction({
+        company_id: companyId,
+        recommendation_id: rec.id,
+        action_type: 'publish_post',
+        payload: rec.action_payload,
+        source_evidence: {
+          evidence_ids: [kw.id],
+          source: 'local_seo',
+          observation: rec.observation,
+          timestamp: rec.timestamp,
+        },
+        approval_status: approvalReq === 'auto' ? 'auto_approved' : 'pending_approval',
+        execution_state: 'idle',
+        verification_state: 'unverified',
+      }, connection);
 
-    const rec = await createAutonomousRecommendation({
+      createdActions.push(action);
+    }
+
+    // --- TRIGGER D: High-Risk Budget / Ad Campaign Optimization ---
+    const activeAdsWithSpend = adCampaigns.filter((ad) => ad.provider==='meta_ads' && ad.spend !== null && Number.isFinite(ad.spend) && ad.spend > 0);
+    const adStart = generatedRecommendations.length;
+    for (const ad of activeAdsWithSpend.slice(0, 50)) {
+      if (generatedRecommendations.length - adStart >= 1) break;
+      if (await hasAutonomousRecommendationEvidence(companyId,'meta_ads','campaign_review',ad.id,connection)) continue;
+      // Ad budget and mass marketing changes are strictly classified as HIGH risk
+      const risk: 'low' | 'medium' | 'high' = 'high';
+      const approvalReq: 'auto' | 'required' = 'required'; // HIGH RISK ALWAYS REQUIRES APPROVAL
+
+      const rec = await createAutonomousRecommendation({
+        company_id: companyId,
+        observation: `Meta Ad campaign "${ad.name}" recorded provider spend ${ad.spend} with ${ad.clicks ?? 'unavailable'} clicks and ${ad.conversions ?? 'unavailable'} conversions.`,
+        evidence_ids: [ad.id],
+        source: 'meta_ads',
+        timestamp: ad.fetched_at || nowStr,
+        recommended_action: `Review spend and tracking for "${ad.name}". Budget/audience optimization is a recommendation only and has no execution adapter.`,
+        action_type: 'campaign_review',
+        action_payload: {
+          adCampaignId: ad.id,
+          externalCampaignId: ad.external_campaign_id,
+          adjustmentType: 'budget_reallocation',
+        },
+        affected_metric: 'Meta ROAS & Cost Per Acquisition',
+        confidence: 85,
+        risk,
+        approval_requirement: approvalReq,
+        status: 'pending',
+      }, connection);
+
+      generatedRecommendations.push(rec);
+
+      // Review-only recommendation: no executable budget/audience command is created.
+
+    }
+
+    // Record audit log for the cycle
+    await recordAutonomousAuditLog({
       company_id: companyId,
-      observation: `Meta Ad campaign "${ad.name}" recorded provider spend ${ad.spend} with ${ad.clicks ?? 'unavailable'} clicks and ${ad.conversions ?? 'unavailable'} conversions.`,
-      evidence_ids: [ad.id],
-      source: 'meta_ads',
-      timestamp: ad.fetched_at || nowStr,
-      recommended_action: `Review spend and tracking for "${ad.name}". Budget/audience optimization is a recommendation only and has no execution adapter.`,
-      action_type: 'campaign_review',
-      action_payload: {
-        adCampaignId: ad.id,
-        externalCampaignId: ad.external_campaign_id,
-        adjustmentType: 'budget_reallocation',
+      actor: 'system_autonomous_engine',
+      event_type: 'RUN_AUTONOMOUS_CYCLE',
+      details: {
+        observationsEvaluated: totalObservations,
+        recommendationsCount: generatedRecommendations.length,
+        actionsCount: createdActions.length,
       },
-      affected_metric: 'Meta ROAS & Cost Per Acquisition',
-      confidence: 85,
-      risk,
-      approval_requirement: approvalReq,
-      status: 'pending',
-    });
+    }, connection);
 
-    generatedRecommendations.push(rec);
-
-    // Review-only recommendation: no executable budget/audience command is created.
-
-  }
-
-  // Record audit log for the cycle
-  await recordAutonomousAuditLog({
-    company_id: companyId,
-    actor: 'system_autonomous_engine',
-    event_type: 'RUN_AUTONOMOUS_CYCLE',
-    details: {
-      observationsEvaluated: totalObservations,
-      recommendationsCount: generatedRecommendations.length,
-      actionsCount: createdActions.length,
-    },
   });
 
   return {
@@ -464,6 +491,34 @@ export async function executeAutonomousAction(
   }
 
   if (action.execution_state === 'executing') {
+    if (action.action_type === 'review_reply' && action.provider_response?.kind === 'AUTONOMOUS_REVIEW_REPLY' &&
+        ['approved','auto_approved'].includes(action.approval_status)) {
+      try {
+        const {reviewId,replyText} = action.payload || {};
+        const pool = await getDbPool();
+        if (!pool || typeof reviewId !== 'string' || typeof replyText !== 'string' ||
+            !replyText.trim() || replyText.length > 4096) return executionUnconfirmed();
+        const review = await getReviewById(reviewId);
+        const integration = await getCompanyIntegration(action.company_id,'google_gmb_oauth');
+        if (!review || !await verifyAutonomousReviewClaim(action.company_id,review,replyText,integration,action.provider_response)) {
+          return executionUnconfirmed();
+        }
+        const now = new Date().toISOString();
+        const providerResponse = {provider:'google_business_profile_oauth',reviewId,observedAt:now,
+          localSaved:true,verified:true,replyStatus:'GOOGLE_VERIFIED',publication:'VERIFIED'};
+        await settleAutonomousExecution(action,{
+          execution_state:'executed',verification_state:'verified',provider_response:providerResponse,executed_at:now,error:null,
+        },{actor:context.actor || context.userId,event_type:'ACTION_REVIEW_REPLY_RECOVERED',
+          reviewReply:{previous:review,text:replyText,status:'GOOGLE_VERIFIED'},
+          details:{reviewId,publication:'VERIFIED'}},pool);
+        return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status:'EXECUTED',verificationState:'verified',code:'REVIEW_REPLY_VERIFIED_RECOVERED',
+          message:'Recovered Google reply verification without resending.',providerResponse};
+      } catch {
+        return executionUnconfirmed();
+      }
+    }
+
     if (action.action_type === 'send_whatsapp' || action.action_type === 'publish_post') {
       try {
         const pool = await getDbPool();
@@ -528,6 +583,24 @@ export async function executeAutonomousAction(
     };
   }
 
+  if (action.approval_status === 'auto_approved') {
+    if (await autonomousHolidayPaused(action.company_id)) {
+      return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+        status:'BLOCKED',verificationState:'unverified',code:'CLIENT_HOLIDAY_PAUSED',
+        message:'Automatic execution is paused by the workspace holiday setting.'};
+    }
+
+    const policy = (await getCompanyDataPayload(action.company_id))?.engine_settings?.approvalSettings;
+    const allowed = (action.action_type === 'review_reply' && policy?.reviewReplies === 'auto') ||
+      (action.action_type === 'publish_post' && policy?.googlePosts === 'auto');
+    if (!allowed) {
+      const message = 'The saved automation policy requires approval for this action.';
+      await updateAutonomousAction(actionId,{approval_status:'pending_approval',execution_state:'blocked',error:message},expectedState);
+      return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',
+        status:'BLOCKED',verificationState:'unverified',code:'BLOCKED_APPROVAL_REQUIRED',message};
+    }
+  }
+
   // Gate 5: Rate Limiting
   if (!checkActionRateLimit(action.company_id)) {
     await updateAutonomousAction(actionId, {
@@ -545,6 +618,7 @@ export async function executeAutonomousAction(
     };
   }
 
+  if (!await clientActiveForExecution(action.company_id) || isGlobalEmergencyStopActive()) return executionUnconfirmed();
   const claimed = await updateAutonomousAction(actionId, { execution_state: 'executing' }, expectedState);
   if (!claimed || claimed.execution_state !== 'executing') return executionUnconfirmed();
 
@@ -560,7 +634,7 @@ export async function executeAutonomousAction(
 
   const nowIso = new Date().toISOString();
   let settlementAttempted = false;
-  let publicationStarted = false;
+  let providerExecutionStarted = false;
   const settle = async (
     outcome: Parameters<typeof settleAutonomousExecution>[1],
     event: Omit<Parameters<typeof settleAutonomousExecution>[2],'actor'>,
@@ -588,15 +662,33 @@ export async function executeAutonomousAction(
       const selectedBinding=googleBusinessBinding(gmbIntegration?.credentials||{});
       const outcome=await dispatchAutonomousReviewReply(action.company_id,review,replyText,gmbIntegration,fetch,async()=>{
         if(!selectedBinding||!await clientActiveForExecution(action.company_id))return false;
+        if (action.approval_status === 'auto_approved' &&
+            ((await getCompanyDataPayload(action.company_id))?.engine_settings?.approvalSettings?.reviewReplies !== 'auto' ||
+             await autonomousHolidayPaused(action.company_id))) return false;
         const current=await getCompanyIntegration(action.company_id,'google_gmb_oauth');
         const binding=googleBusinessBinding(current?.credentials||{});
-        return Boolean(current&&['connected','verified'].includes(current.status)&&binding&&
-          binding.account===selectedBinding.account&&binding.location===selectedBinding.location&&binding.token===selectedBinding.token);
+        if (!binding || binding.account!==selectedBinding.account || binding.location!==selectedBinding.location ||
+            binding.token!==selectedBinding.token) return false;
+        const providerResponse = autonomousReviewClaim(action.company_id,review,replyText,current);
+        const latestReview = await getReviewById(reviewId);
+        const latestClaim = latestReview && autonomousReviewClaim(action.company_id,latestReview,replyText,current);
+        if (!providerResponse || latestClaim?.fingerprint !== providerResponse.fingerprint ||
+            isGlobalEmergencyStopActive()) return false;
+        providerExecutionStarted = true;
+        return Boolean(await updateAutonomousAction(actionId,{provider_response:providerResponse},claimed));
       });
+      if (outcome.publication === 'UNKNOWN') return settlementUnconfirmed();
+      if (outcome.publication === 'CONFLICT') {
+        const error = 'Google already has a different reply. Review it before making any changes.';
+        await settle({
+          execution_state: 'blocked', verification_state: 'unverified', error,
+        }, { event_type: 'ACTION_BLOCKED', details: { reason: 'GOOGLE_REVIEW_REPLY_CONFLICT', reviewId } });
+        return {
+          actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status: 'BLOCKED', verificationState: 'unverified', code: 'GOOGLE_REVIEW_REPLY_CONFLICT', message: error,
+        };
+      }
       const replyStatus=outcome.replyStatus;
-
-      const updated = await updateReviewReply(reviewId, replyText, action.company_id, replyStatus);
-      if (!updated) return settlementUnconfirmed();
 
       // Record success with genuine provider sync information
       const providerResp = {provider:outcome.publication==='LOCAL_ONLY'?'local_crm_database':'google_business_profile_oauth',reviewId,repliedAt:nowIso,localSaved:true,verified:outcome.verified,replyStatus,publication:outcome.publication};
@@ -608,6 +700,7 @@ export async function executeAutonomousAction(
         executed_at: nowIso,
         error: null,
       }, {event_type: outcome.verified?'ACTION_EXECUTED_VERIFIED':'ACTION_REVIEW_REPLY_SAVED',
+        reviewReply: {previous:review,text:replyText,status:replyStatus},
         details: {
           actionType: action.action_type,
           providerResponse: providerResp,
@@ -649,11 +742,16 @@ export async function executeAutonomousAction(
       }
 
       const messagePool=await getDbPool();if(!messagePool)throw new Error('Durable message dispatch storage unavailable');
+      providerExecutionStarted = true;
       const waRes = await dispatchAutonomousMessage(messagePool,action.company_id,actionId,creds.phoneNumberId,recipientPhone,message,(phone,text,correlation)=>sendWhatsAppCloudMessage(creds,{to:phone,message:text,opaqueCallbackData:correlation?.opaqueCallbackData,companyId:action.company_id}),context.userId||context.actor||'system');
 
       if (!waRes.success || !waRes.messageId) {
         const state=waRes.status||'UNKNOWN';
         const response={provider:'meta_whatsapp_cloud_api',requestKey:waRes.requestKey,dispatchStatus:state,verified:false,delivery:'UNOBSERVED'};
+        if (state === 'UNKNOWN' || state === 'API_ACCEPTED') {
+          return {...settlementUnconfirmed(),code:'MESSAGE_UNKNOWN',
+            message:'WhatsApp acceptance is unconfirmed. Retry checks the existing dispatch record.',providerResponse:response};
+        }
         await settle({execution_state:'blocked',verification_state:'unverified',provider_response:response,error:waRes.error||'Message dispatch unconfirmed'}, {event_type:'ACTION_MESSAGE_UNCONFIRMED',details:{dispatchStatus:state,requestKey:waRes.requestKey}});
         return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',status:'BLOCKED',verificationState:'unverified',code:`MESSAGE_${state}`,message:waRes.error||'Message dispatch unconfirmed; inspect stored request before retrying.',providerResponse:response};
       }
@@ -736,7 +834,7 @@ export async function executeAutonomousAction(
       }
 
       // Execute canonical publishing job
-      publicationStarted = true;
+      providerExecutionStarted = true;
       const pubResult = await executePublishingJob(targetPost,{executionMode:'automatic',actionOwner:claimed});
 
       if (pubResult.overallStatus === 'PUBLISHED') {
@@ -843,7 +941,7 @@ export async function executeAutonomousAction(
       };
     }
   } catch (err: any) {
-    if (settlementAttempted || publicationStarted) return settlementUnconfirmed();
+    if (settlementAttempted || providerExecutionStarted) return settlementUnconfirmed();
     const errorMsg = err?.message || 'Execution failed';
     try {
       await settle({

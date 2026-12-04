@@ -1,4 +1,4 @@
-import {WAITING_SCHEDULE_KEYS,unclassifiedWaitingJobs} from '../shared/queueDailyReporting';
+import {WAITING_SCHEDULE_KEYS,unclassifiedWaitingJobs,assertQueueAdmissionOutcomes} from '../shared/queueDailyReporting';
 import {readCriticalAlertDailyReporting} from './criticalAlertDailyReporting';
 import {readNotificationDailyReporting} from './notificationDailyReporting';
 import {readCalendarPlanDailyReporting} from './calendarPlanDailyReporting';
@@ -33,6 +33,21 @@ export async function readDailyWorkReport(pool:Pool,company:string,date:string):
     COUNT(DISTINCT CASE WHEN BINARY event_type='JOB_ATTEMPTS_EXHAUSTED' THEN job_id END) AS queueExhausted,
     COUNT(DISTINCT CASE WHEN BINARY event_type='JOB_CANCELLED' THEN job_id END) AS queueCancelled
     FROM job_action_events WHERE company_id = ? AND recorded_at >= FROM_UNIXTIME(?) AND recorded_at < FROM_UNIXTIME(?)`,[company,start/1000,end/1000]);
+  const [[queueCohort]]=await sql.query(`SELECT
+    COUNT(CASE WHEN BINARY outcome IN ('QUEUED','RETRY_WAIT') THEN 1 END) queueCohortWaiting,
+    COUNT(CASE WHEN BINARY outcome='RUNNING' THEN 1 END) queueCohortRunning,
+    COUNT(CASE WHEN BINARY outcome='SUCCEEDED' THEN 1 END) queueCohortSucceeded,
+    COUNT(CASE WHEN BINARY outcome='FAILED' THEN 1 END) queueCohortFailed,
+    COUNT(CASE WHEN BINARY outcome='CANCELLED' THEN 1 END) queueCohortCancelled,
+    COUNT(CASE WHEN outcome IS NULL OR BINARY outcome NOT IN
+      ('QUEUED','RETRY_WAIT','RUNNING','SUCCEEDED','FAILED','CANCELLED') THEN 1 END) queueCohortUnclassified
+    FROM (SELECT CASE WHEN BINARY q.status=BINARY r.current_status THEN q.status END outcome
+    FROM (SELECT DISTINCT job_id,company_id FROM job_action_events
+      WHERE company_id=? AND BINARY event_type='JOB_QUEUED'
+      AND recorded_at>=FROM_UNIXTIME(?) AND recorded_at<FROM_UNIXTIME(?)) admitted
+    LEFT JOIN job_queue q ON q.id=admitted.job_id AND q.company_id=admitted.company_id
+    LEFT JOIN job_action_runs r ON r.job_id=q.id AND r.company_id=q.company_id AND r.job_type=q.job_type
+    ) observed_states`,[company,start/1000,end/1000]);
   const [websiteActivity]:any=await sql.query(`SELECT
     COUNT(DISTINCT CASE WHEN e.event_type='JOB_QUEUED' THEN e.job_id END) websiteImportsQueued,
     COUNT(DISTINCT CASE WHEN e.event_type='JOB_SUCCEEDED' THEN e.job_id END) websiteImportsCommitted,
@@ -56,10 +71,13 @@ export async function readDailyWorkReport(pool:Pool,company:string,date:string):
     COUNT(CASE WHEN claimId IS NOT NULL AND matched=0 THEN 1 END) AS admissionDifferentClaim,
     COUNT(CASE WHEN matched=1 AND claimState NOT IN ('PUBLISHED','FAILED','UNKNOWN','IN_PROGRESS') THEN 1 END) AS admissionOther
     FROM (
-      SELECT c.post_id AS claimId, BINARY c.status AS claimState,c.started_at,
+      SELECT c.post_id AS claimId,
+             CASE WHEN BINARY c.status='PUBLISHED' AND (p.id IS NULL OR BINARY p.status<>'published')
+                  THEN BINARY 'POST_STATE_MISMATCH' ELSE BINARY c.status END AS claimState,c.started_at,
              COALESCE(BINARY c.claim_token=BINARY r.claim_token,0) AS matched
       FROM publication_admission_reservations r
       LEFT JOIN publishing_dispatch_claims c ON c.company_id=r.company_id AND c.post_id=r.post_id
+      LEFT JOIN content_posts p ON p.company_id=r.company_id AND p.id=r.post_id
       WHERE r.company_id=? AND r.quota_day=?
     ) cohort`,[staleBefore,staleBefore,company,date]);
   const reconciledAdmissions=Object.keys(PUBLICATION_ADMISSION_OUTCOMES).reduce((total,key)=>total+Number(admissions[0][key]),0);
@@ -134,6 +152,8 @@ export async function readDailyWorkReport(pool:Pool,company:string,date:string):
    workflowExpiredOpen:workflows.backlog.expiredOpen,
   };
   const counts=(row:any)=>Object.fromEntries(Object.entries(row).map(([key,value])=>{const count=Number(value);if(!Number.isSafeInteger(count)||count<0)throw new Error('INVALID_REPORT_COUNT');return [key,count];}));
-  return {date,timeZone:'Asia/Kolkata',generatedAt:new Date(observedAtMs).toISOString(),activity:{...counts(jobs[0]),...counts(approvals[0]),...counts(admissions[0]),...counts(controls[0]),...counts(requests[0]),...counts(accepted[0]),...counts(intakes[0]),...counts(intakeAccepted[0]),...counts(sourceActivity[0]),...counts(websiteActivity[0]),...counts(telegramActivity[0]),...counts(capture.activity),...counts(sales),...counts(growth.activity),...counts(appointments.activity),...counts(email.activity),...workflows.activity,...counts(platformActivity),...counts(reconciliation),...counts(calendarPlans),...counts(notifications.activity),...counts(criticalAlerts.activity)},backlog:{...counts(backlog[0]),...counts(pending[0]),...counts(uncertain[0]),...counts(unconfirmed[0]),...counts(intakeBacklog[0]),...counts(knowledge[0]),...counts(manualBacklog),...counts(capture.backlog),...counts(growth.backlog),...counts(appointments.backlog),...counts(email.backlog),...workflowBacklog,...counts(notifications.backlog),...counts(criticalAlerts.backlog)}} as DailyWorkReport;
+  assertQueueAdmissionOutcomes(Number(jobs[0].queueAdmitted),
+   counts(queueCohort) as Parameters<typeof assertQueueAdmissionOutcomes>[1]);
+  return {date,timeZone:'Asia/Kolkata',generatedAt:new Date(observedAtMs).toISOString(),activity:{...counts(jobs[0]),...counts(queueCohort),...counts(approvals[0]),...counts(admissions[0]),...counts(controls[0]),...counts(requests[0]),...counts(accepted[0]),...counts(intakes[0]),...counts(intakeAccepted[0]),...counts(sourceActivity[0]),...counts(websiteActivity[0]),...counts(telegramActivity[0]),...counts(capture.activity),...counts(sales),...counts(growth.activity),...counts(appointments.activity),...counts(email.activity),...workflows.activity,...counts(platformActivity),...counts(reconciliation),...counts(calendarPlans),...counts(notifications.activity),...counts(criticalAlerts.activity)},backlog:{...counts(backlog[0]),...counts(pending[0]),...counts(uncertain[0]),...counts(unconfirmed[0]),...counts(intakeBacklog[0]),...counts(knowledge[0]),...counts(manualBacklog),...counts(capture.backlog),...counts(growth.backlog),...counts(appointments.backlog),...counts(email.backlog),...workflowBacklog,...counts(notifications.backlog),...counts(criticalAlerts.backlog)}} as DailyWorkReport;
  });
 }

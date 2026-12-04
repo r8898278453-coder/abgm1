@@ -377,7 +377,7 @@ try {
     success:true, companyId:'foreign', report:{
       date:new URL(route.request().url()).searchParams.get('date'), timeZone:'Asia/Kolkata',
       generatedAt:'2026-11-03T02:30:00Z',
-      activity:Object.fromEntries(DAILY_WORK_METRICS.activity.map(key=>[key,99])),
+      activity:{...Object.fromEntries(DAILY_WORK_METRICS.activity.map(key=>[key,99])),calendarSlotMissingPost:0,calendarSlotPublishedPost:0},
       backlog:Object.fromEntries(DAILY_WORK_METRICS.backlog.map(key=>[key,99])),
     },
   }}),{times:1});

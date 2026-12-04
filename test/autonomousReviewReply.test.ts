@@ -9,7 +9,7 @@ const original = process.cwd();
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'autonomous-review-'));
 process.chdir(directory);
 try {
-  const { dispatchAutonomousReviewReply, reviewNeedsHumanReview } = await import('../server/autonomousReviewReply');
+  const { autonomousReviewClaim, dispatchAutonomousReviewReply, reviewNeedsHumanReview, verifyAutonomousReviewClaim } = await import('../server/autonomousReviewReply');
   const { setGlobalEmergencyStop } = await import('../server/executionStop');
   setGlobalEmergencyStop(false);
 
@@ -38,10 +38,10 @@ try {
       return new Response('{}',{status:mode==='server-error'?500:mode==='timeout'?408:mode==='rejected'?403:200});
     }
     if (wrote && mode==='read-timeout') throw new Error('private read failure');
-    const comment = mode==='previously-verified' || (wrote && mode!=='mismatch') ? reply : 'Prior reply';
+    const comment = mode==='previously-verified' || (wrote && mode!=='mismatch') ? reply : mode==='conflict' || wrote ? 'Prior reply' : undefined;
     return Response.json({
       name: mode==='wrong-source' || (wrote && mode==='wrong-readback') ? name.replace('456','999') : name,
-      reviewReply: {comment},
+      ...(comment === undefined ? {} : { reviewReply: {comment} }),
     });
   };
   async function run(next: string, canWrite?: () => Promise<boolean>) {
@@ -74,6 +74,8 @@ try {
   assert.deepEqual(calls,[{url,method:'GET'},{url:url+'/reply',method:'PUT'},{url,method:'GET'}]);
   assert.equal((await run('previously-verified')).publication,'VERIFIED');
   assert.deepEqual(calls,[{url,method:'GET'}]);
+  assert.equal((await run('conflict')).publication,'CONFLICT');
+  assert.deepEqual(calls,[{url,method:'GET'}]);
   assert.equal((await run('wrong-source')).publication,'REJECTED');
   assert.equal(calls.length,1);
   assert.equal((await run('verified',async()=>false)).publication,'LOCAL_ONLY');
@@ -86,6 +88,25 @@ try {
     assert.equal((await run(state)).publication,expected);
     assert.equal(calls.filter(call=>call.method==='PUT').length,1);
   }
+
+  const claim = autonomousReviewClaim('A',review,reply,integration);
+  assert.ok(claim);
+  assert.doesNotMatch(JSON.stringify(claim),/Fixture reply|canonical-review/);
+  calls.length = 0;
+  wrote = false;
+  mode = 'previously-verified';
+  assert.equal(await verifyAutonomousReviewClaim('A',review,reply,integration,claim,transport),true);
+  assert.deepEqual(calls,[{url,method:'GET'}]);
+  calls.length = 0;
+  assert.equal(await verifyAutonomousReviewClaim('B',review,reply,integration,claim,transport),false);
+  assert.equal(await verifyAutonomousReviewClaim('A',review,'Edited approved reply',integration,claim,transport),false);
+  assert.equal(await verifyAutonomousReviewClaim('A',{...review,reply_text:'Manual edit'},reply,integration,claim,transport),false);
+  assert.equal(await verifyAutonomousReviewClaim('A',review,reply,{...integration,credentials:{...credentials,locationId:'999'}},claim,transport),false);
+  assert.equal(await verifyAutonomousReviewClaim('A',review,reply,integration,null,transport),false);
+  assert.equal(calls.length,0);
+  mode = 'conflict';
+  assert.equal(await verifyAutonomousReviewClaim('A',review,reply,integration,claim,transport),false);
+  assert.deepEqual(calls,[{url,method:'GET'}]);
 
   let checks = 0;
   const accountAccess: typeof fetch = async (target, options) => {

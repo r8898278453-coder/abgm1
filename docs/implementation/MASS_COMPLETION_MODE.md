@@ -1,6 +1,6 @@
 # Mass Completion Mode
 
-Active from 26 November 2026 IST. The requested batch size is 50–100 independent development tasks where the backlog supports it. The original tracker has 27 open tasks, including dependent gates and work requiring outside evidence. The milestone started with all 27. The table shows the remaining original tasks. Count each original task once and count its tests as evidence. Keep historical execution and regression records intact.
+Active from 26 November 2026 IST. The requested batch size is 50–100 independent development tasks where the backlog supports it. The milestone started with 27 open tasks. The original tracker now has 69 locally validated tasks and 24 open, including dependent gates and work requiring outside evidence. The table shows the remaining original tasks. Count each original task once and count its tests as evidence. Keep historical execution and regression records intact.
 
 ## Workspace and publication
 
@@ -25,3 +25,24 @@ The tracker governs the exact dependency order. A workstream groups related deli
 Run TypeScript, the production build, applicable browser and default regression suites, the disposable MariaDB matrix for persistence changes, and tracker and capability documentation checks. Record the exact commands, outcomes, unresolved acceptance criteria and exercised environment in the execution log. Review the consolidated diff, update the original tracker only for criteria supported by evidence, and push the verified group once. Production readiness requires complete original acceptance evidence, including applicable live provider checks and separately authorized rollout evidence.
 
 [Original task tracker](TASKS.csv) · [Current status](STATUS.md) · [Execution and regression evidence](EXECUTION.md)
+
+### Local rollback rehearsal
+
+The compiled `cc89ced` candidate, a fresh build of the previously pushed `f156d0a` checkpoint, and the restored candidate each passed HTTP liveness, database readiness on schema 065, and compiled client serving against the same disposable MariaDB database. The migration ledger hash matched after each switch. The historical build reused the candidate's runtime dependencies after confirming identical lockfiles. The Hostinger baseline and its restore and provider acceptance remain open under P10-04.
+
+[Open milestone acceptance checklist](MILESTONE_ACCEPTANCE.md)
+
+## Five-task implementation batch
+
+The current batch targets P01-06, P01-08, P01-10, P02-02 and P04-06. P01-10 supplies the reliability evidence required before P02-02 can close. Use the original acceptance checklist to record completed criteria. A shared code change or a passing regression does not change a task's tracker status on its own.
+
+## Ten-task implementation batch
+
+The batch covers the ten tasks in the local development and acceptance section of the [open checklist](MILESTONE_ACCEPTANCE.md). P01-06 and P01-08 supply evidence for P01-10. Follow the checklist for the downstream architecture and role gates. P04-06 can advance independently, and P09-01 can advance locally while its outbound dependency remains open.
+
+## Core priorities
+
+Pricing and subscription work are deferred at the user's direction. Prioritize agency workspaces, lead-to-booking operations, publishing and delivery, and daily client accountability. Continue to record the original acceptance criteria and external dependencies for each active task.
+
+
+The original tracker still contains 93 tasks, with 69 locally validated and 24 open. Subscription billing has no standalone row in the original tracker. Client pricing is one acceptance criterion inside P04-06, which also covers core shared knowledge for review, content, chat and sales. Deferring pricing removes that criterion from current implementation scope and leaves the original task and its completion history visible. P04-06 remains open for its core work and its original acceptance evidence.

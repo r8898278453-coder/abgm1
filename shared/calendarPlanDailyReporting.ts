@@ -17,3 +17,16 @@ export const CALENDAR_PLAN_DAILY_ACTIVITY={
  calendarSlotAdmittedPost:'Saved selected-day slots with retained publishing admission',
  calendarSlotPublishedPost:'Saved selected-day slots with a recorded published claim',
 } as const;
+
+export function reconcileSavedCalendarSlots(activity: {
+ calendarSlotSaved: number;
+ calendarSlotMissingPost: number;
+ calendarSlotPublishedPost: number;
+}) {
+ const {calendarSlotSaved:saved,calendarSlotMissingPost:missing,calendarSlotPublishedPost:published} = activity;
+ if (![saved,missing,published].every(value => Number.isSafeInteger(value) && value >= 0) ||
+     published > saved || missing > saved - published) {
+  throw new Error('CALENDAR_SLOT_OUTCOMES_INVALID');
+ }
+ return {published,missing,awaitingEvidence:saved-published-missing};
+}

@@ -218,7 +218,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
     if (filter === 'all') return true;
     if (filter === 'unanswered') return !r.replied;
     if (filter === 'negative') return r.rating!==null && r.rating>=1 && r.rating <= 3;
-    if (filter === 'positive') return r.rating >= 4;
+    if (filter === 'positive') return r.rating !== null && r.rating >= 4;
     return true;
   });
 

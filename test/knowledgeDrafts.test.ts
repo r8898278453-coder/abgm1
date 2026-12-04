@@ -11,10 +11,39 @@ facts=[{...fact,origin:'SOURCE'},{...fact,id:'kf_'+'b'.repeat(32),origin:'SOURCE
 facts=[fact];changed=true;await assert.rejects(generateKnowledgeDraft(input,deps),{code:'KNOWLEDGE_CHANGED'});assert.equal(records.at(-1).event,'DISCARDED');changed=false;facts=[fact];failRequested=true;const beforeFault=calls;await assert.rejects(generateKnowledgeDraft(input,deps));assert.equal(calls,beforeFault);failRequested=false;failGenerated=true;await assert.rejects(generateKnowledgeDraft(input,deps));failGenerated=false;
 await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',generate:async()=>'{bad-json'},deps),{code:'AI_DRAFT_RESPONSE_INVALID'});assert.equal(records.at(-1).event,'REJECTED');await assert.rejects(generateKnowledgeDraft({...input,generate:async()=>null},deps),{code:'AI_DRAFT_UNAVAILABLE'});
 await assert.rejects(generateKnowledgeDraft({...input,generate:async(_,__,attempt)=>{await attempt({model:'fixture',state:'SUCCEEDED',totalTokens:-1});return 'No';}},deps),{code:'AI_DRAFT_UNAVAILABLE'});
+const summary = await generateKnowledgeDraft({...input,kind:'executive-summary',generate:async facts=>{
+ assert.match(facts,/INR 25000/);
+ return JSON.stringify({headline:'Fixture',summary:'Summary',keyTakeaways:['Takeaway']});
+}},deps);
+assert.equal(JSON.parse(summary.text).headline,'Fixture');
+await assert.rejects(generateKnowledgeDraft({...input,kind:'executive-summary',generate:async()=>JSON.stringify({headline:'Missing summary'})},deps),{code:'AI_DRAFT_RESPONSE_INVALID'});
+const beforePrice=calls;
+const exactPrice=await generateKnowledgeDraft({...input,kind:'chat',topic:'What is the annual price?'},deps);
+assert.equal(exactPrice.text,'INR 25000');
+assert.equal(calls,beforePrice);
+assert.equal(records.at(-1).details.source,'EXACT_APPROVED_PRICE');
+await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',
+ generate:async()=>JSON.stringify({caption:'Special price ₹12,000'})},deps),{code:'AI_DRAFT_UNSUPPORTED_PRICE'});
+assert.equal(records.at(-1).details.reason,'UNSUPPORTED_PRICE');
+const approvedMarketing=await generateKnowledgeDraft({...input,kind:'marketing',
+ generate:async()=>JSON.stringify({caption:'Annual price ₹25,000'})},deps);
+assert.equal(JSON.parse(approvedMarketing.text).caption,'Annual price ₹25,000');
+await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',topic:'Show the annual price',
+ generate:async()=>JSON.stringify({caption:'Ask us for our pricing.'})},deps),{code:'AI_DRAFT_APPROVED_PRICE_OMITTED'});
+const pricedCaption=await generateKnowledgeDraft({...input,kind:'marketing',topic:'Show the annual price',
+ generate:async()=>JSON.stringify({caption:'Annual price ₹25,000'})},deps);
+assert.equal(JSON.parse(pricedCaption.text).caption,'Annual price ₹25,000');
+const pricedTerms={...deps,read:async()=>[{...fact,value:'INR 25000 per year excluding GST'}]};
+await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',topic:'Show annual price',
+ generate:async()=>JSON.stringify({caption:'₹25,000 per month including GST'})},pricedTerms),
+ {code:'AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED'});
+const termsDraft=await generateKnowledgeDraft({...input,kind:'marketing',topic:'Show annual price',
+ generate:async()=>JSON.stringify({caption:'Plan: ₹25,000 per year excluding GST'})},pricedTerms);
+assert.match(JSON.parse(termsDraft.text).caption,/per year excluding GST/);
 const empty=buildKnowledgeDraftContext('A',[]);assert.equal(empty.approvedCount,0);assert.equal(JSON.parse(empty.prompt).approvedFacts.length,0);assert.throws(()=>buildKnowledgeDraftContext('A',Array.from({length:200},(_,i)=>({...fact,id:String(i),key:'claim.'+i,value:'x'.repeat(4000)}))),{code:'KNOWLEDGE_CONTEXT_TOO_LARGE'});
 const app=express();app.use(express.json());let downstream=0;app.post(['/api/ai/chat','/api/ai/reply-review','/api/ai/generate-content'],requireAiWorkspace({auth:async req=>req.headers.authorization?{id:'actor'} as any:null,resolve:async(_,id)=>({status:id==='B'?403:200,companyId:id==='B'?null:'A'}),company:async()=>({id:'A',name:'Saved business',category:'Services'}),prepare:knowledgeDraftInput}),(_,res)=>{downstream++;res.json({ok:true});});const server=app.listen(0,'127.0.0.1');await new Promise<void>(r=>server.once('listening',r));
 try{const origin=`http://127.0.0.1:${(server.address() as any).port}`;const post=async(path:string,body:any,status:number,auth=true)=>{const response=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'fixture'}:{})},body:JSON.stringify(body)});assert.equal(response.status,status);};
- await post('/api/ai/chat',{message:'hello'},401,false);await post('/api/ai/chat',{companyId:'B',message:'hello'},403);for(const key of ['facts','approvedFacts','systemInstruction','knowledge','model','provider'])await post('/api/ai/chat',{message:'hello',[key]:'forged'},400);await post('/api/ai/chat',{message:'x'.repeat(4001)},400);await post('/api/ai/chat',{message:''},400);await post('/api/ai/chat',{message:'hello',context:'x'.repeat(16001)},400);await post('/api/ai/reply-review',{reviewText:'Good service',rating:0},400);assert.equal(downstream,0);await post('/api/ai/chat',{message:'hello'},200);await post('/api/ai/reply-review',{reviewText:'Good service',rating:5},200);
+ await post('/api/ai/chat',{message:'hello'},401,false);await post('/api/ai/chat',{companyId:'B',message:'hello'},403);for(const key of ['facts','approvedFacts','systemInstruction','knowledge','model','provider'])await post('/api/ai/chat',{message:'hello',[key]:'forged'},400);await post('/api/ai/chat',{message:'x'.repeat(4001)},400);await post('/api/ai/chat',{message:''},400);await post('/api/ai/chat',{message:'hello',context:'x'.repeat(16001)},400);await post('/api/ai/reply-review',{reviewText:'Good service',rating:0},400);await post('/api/ai/reply-review',{reviewText:'Good service'},400);assert.equal(downstream,0);await post('/api/ai/chat',{message:'hello'},200);await post('/api/ai/reply-review',{reviewText:'Good service',rating:5},200);await post('/api/ai/reply-review',{reviewText:'Good service',rating:null},200);
  const source=await fs.readFile('server.ts','utf8');for(const kind of ['chat','review','marketing'])assert.ok(source.includes("generateWorkspaceDraft(req,res,'"+kind+"'"));assert.ok(source.includes('systemInstruction:system'));assert.ok(!source.includes('JSON.stringify(res.locals.aiCompany)'));assert.ok(!source.includes('reinforce reliability, warranty'));
  console.log('Knowledge consumers: authorized three-route admission, approved/manual scope, strict body bounds, private provenance/model token journal, conflict refusal, stale-result discard, audit failure boundaries and malformed provider-response refusal passed with zero real provider calls.');
 }finally{await new Promise<void>(r=>server.close(()=>r()));}

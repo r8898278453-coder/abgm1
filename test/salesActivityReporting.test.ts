@@ -5,7 +5,7 @@ import {DAILY_ACTIVITY_LABELS} from '../shared/dailyWorkReportLabels';
 import {reportSnapshotCoverage} from '../shared/reportSnapshotCoverage';
 import {formatDailyWorkDigest} from '../server/dailyWorkDigest';
 import {readSalesActivity} from '../server/salesActivityReporting';
-const report:any={date:'2026-11-17',timeZone:'Asia/Kolkata',generatedAt:'2026-11-18T00:00:00Z',activity:Object.fromEntries(DAILY_WORK_METRICS.activity.map(k=>[k,1])),backlog:Object.fromEntries(DAILY_WORK_METRICS.backlog.map(k=>[k,0]))};
+const report:any={date:'2026-11-17',timeZone:'Asia/Kolkata',generatedAt:'2026-11-18T00:00:00Z',activity:Object.fromEntries(DAILY_WORK_METRICS.activity.map(k=>[k,k==='calendarSlotMissingPost'||(k.startsWith('queueCohort')&&k!=='queueCohortSucceeded')?0:1])),backlog:Object.fromEntries(DAILY_WORK_METRICS.backlog.map(k=>[k,0]))};
 assert.equal(Object.keys(SALES_ACTIVITY).length,11);
 for(const [key,label]of Object.entries(SALES_ACTIVITY)){assert.equal((DAILY_ACTIVITY_LABELS as any)[key],label);assert.match(dailyWorkReportCsv(report),new RegExp('"'+key+'"'));for(const invalid of [undefined,-1,NaN,1.5,'1',Number.MAX_SAFE_INTEGER+1])assert.throws(()=>dailyWorkReportCsv({...report,activity:{...report.activity,[key]:invalid}}));}
 for(const version of [1,2]){const frozen=reportSnapshotCoverage(version).canonical(report);for(const key of Object.keys(SALES_ACTIVITY))assert.equal(key in frozen.activity,false);}
