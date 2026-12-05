@@ -31,7 +31,7 @@ The candidate and the reconstructed previous Git checkpoint both started on the 
 | P05-05 | P05-04 | Approved post reaches correct location; provider post ID/evidence; expired token blocked; partial/unknown tracked | Current Google publishing permissions |
 | P05-06 | P05-05 | FB/IG permissions verified; successful platform not resent on partial retry; timeout reconcile and media reachability | Approved Facebook Page/Instagram test accounts |
 | P08-02 | P07-08 | Source/time/confidence recorded; fresh vs stale; no access bypass; budget/relevance limits | Selected permitted data/source provider |
-| P08-03 | P07-08, P08-02 | Provider/result/cost audit; verified email freshness; lookalike seed quality; no contact without eligibility | Approved enrichment spend/provider keys; lookalikes only with seed data |
+| P08-03 | P07-08, P08-02 | Provider/result/cost audit; verified email freshness; lookalike seed quality; no contact without eligibility | Zero additional provider spend; authorized free source and credentials if required; lookalikes only with eligible tenant seeds |
 | P10-02 | — | Representative measured clients/load; documented DB/process/browser/disk limits; worker/storage addition only if justified | Actual hosting or representative authorized staging environment |
 
 ## Pilot, integrated acceptance and handover
