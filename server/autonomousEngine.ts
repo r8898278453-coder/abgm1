@@ -883,6 +883,14 @@ export async function executeAutonomousAction(
         };
       } else if (pubResult.overallStatus === 'UNKNOWN' || pubResult.overallStatus === 'IN_PROGRESS') {
         const providerResponse = {postId:targetPost.id,platformResults:pubResult.platformResults,status:pubResult.overallStatus};
+        const currentAction = await getAutonomousActionById(actionId);
+        if (currentAction?.company_id === action.company_id &&
+            currentAction.execution_state === 'executing' &&
+            currentAction.provider_response?.kind === 'AUTONOMOUS_PUBLICATION_CLAIM' &&
+            currentAction.provider_response.postId === targetPost.id) {
+          return {...settlementUnconfirmed(),code:'PUBLICATION_UNCONFIRMED',
+            message:'Publication is unconfirmed. Retry checks the existing claim.',providerResponse};
+        }
         await settle({execution_state:'blocked',verification_state:'unverified',provider_response:providerResponse,
           error:'Publication requires reconciliation.'}, {event_type:'ACTION_PUBLICATION_UNCONFIRMED'});
         return {
