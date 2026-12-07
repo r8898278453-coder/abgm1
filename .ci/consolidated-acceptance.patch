@@ -1408,7 +1408,7 @@ new file mode 100644
 + const pause=async(reason:string)=>{await deps.blocked(reason);return {success:false,status:'PAUSED'};};
 + if(!deps.enabled())return pause('PROSPECT_SEND_DISABLED');
 + const sender=await deps.inspect();if(!sender)return pause('PROSPECT_SEND_CONTEXT_CHANGED');
-+ const quota=await deps.reserve(sender);if(!quota.reserved)return pause(quota.reason);
++ const quota=await deps.reserve(sender);if(quota.reserved===false)return pause(quota.reason);
 + if(!deps.enabled()||!await deps.finalize(sender)||!deps.enabled())return pause('PROSPECT_SEND_CONTEXT_CHANGED');
 + // Do not retry, including after a thrown/ambiguous transport result.
 + try{return await deps.send(sender);}catch{return {success:false,status:'UNKNOWN'};}
@@ -2108,7 +2108,7 @@ diff --git a/server/tenantSalesEmail.ts b/server/tenantSalesEmail.ts
 +  const [[count]]=await sql.query('SELECT COUNT(*) n FROM sales_prospect_email_approvals WHERE company_id=?',[company]);
 +  const n=Number(count?.n);if(count?.n===null||count?.n===undefined||!Number.isSafeInteger(n)||n<0)throw new SalesError(503,'PROSPECT_APPROVAL_INTEGRITY');
 +  if(n>=APPROVAL_RECORD_CAP)throw new SalesError(429,'PROSPECT_APPROVAL_CAPACITY');
-+  const [[clock]]=await sql.query('SELECT UNIX_TIMESTAMP(NOW(3))*1000 nowMs');const now=Number(clock?.nowMs);
++  const [[clock]]=await sql.query<import('mysql2/promise').RowDataPacket[]>('SELECT UNIX_TIMESTAMP(NOW(3))*1000 nowMs');const now=Number(clock?.nowMs);
 +  const {payload,payloadHash,expiresAtMs}=approvalRecordPayload(scope,command.draft,reviewFingerprint,now);
 +  if(!enabled()||isGlobalEmergencyStopActive())throw new SalesError(409,'PROSPECT_EMAIL_APPROVAL_RECORD_DISABLED');
 +  const row={company_id:company,task_id:taskId,enrollment_id:scope.enrollmentId,actor_id:user.id,request_key:command.draft.requestKey,review_fingerprint:reviewFingerprint,recorded_at_ms:now,expires_at_ms:expiresAtMs,payload_hash:payloadHash,payload_json:payload};
@@ -2199,7 +2199,7 @@ diff --git a/server/tenantSalesEmail.ts b/server/tenantSalesEmail.ts
 +  if(p.scope.actorId!==user.id)throw new SalesError(403,'PROSPECT_APPROVAL_ACTOR_REQUIRED');
 +  if(p.reviewFingerprint!==command.reviewFingerprint)throw new SalesError(409,'PROSPECT_APPROVAL_REVIEW_CHANGED');
 +  const {id,payload}=preparationIdentity(p);
-+  const [known]=await sql.query('SELECT id,company_id,job_type,payload,idempotency_key,status FROM job_queue WHERE id=? LIMIT 2',[id]);
++  const [known]=await sql.query<import('mysql2/promise').RowDataPacket[]>('SELECT id,company_id,job_type,payload,idempotency_key,status FROM job_queue WHERE id=? LIMIT 2',[id]);
 +  if(known.length){if(known.length!==1||!preparationJobMatches(p,known[0]))throw new SalesError(409,'PROSPECT_PREPARATION_JOB_CONFLICT');return preparationReceipt(p,known[0].status,true);}
 +  await validateProspectPreparation(sql,p);
 +  const [[active]]=await sql.query("SELECT id FROM job_queue WHERE company_id=? AND job_type=? AND status IN ('QUEUED','RUNNING','RETRY_WAIT') LIMIT 1",[company,PROSPECT_EMAIL_PREPARATION_JOB]);
@@ -2269,12 +2269,12 @@ diff --git a/server/tenantSalesEmail.ts b/server/tenantSalesEmail.ts
 + return withSalesLock(pool,actor,company,'approve',async(sql,canonical)=>{
 +  if(canonical!==company)throw new SalesError(404,'CLIENT_NOT_FOUND');await freshProspectApprovalActor(sql,user,company);
 +  const p=await retainedProspectApproval(sql,company,taskId);if(p.scope.actorId!==user.id)throw new SalesError(403,'PROSPECT_APPROVAL_ACTOR_REQUIRED');if(p.reviewFingerprint!==command.reviewFingerprint)throw new SalesError(409,'PROSPECT_APPROVAL_REVIEW_CHANGED');
-+  const {id,payload}=singleSendIdentity(p),[known]=await sql.query('SELECT id,company_id,job_type,payload,idempotency_key,status,max_attempts FROM job_queue WHERE id=? LIMIT 2',[id]);
++  const {id,payload}=singleSendIdentity(p),[known]=await sql.query<import('mysql2/promise').RowDataPacket[]>('SELECT id,company_id,job_type,payload,idempotency_key,status,max_attempts FROM job_queue WHERE id=? LIMIT 2',[id]);
 +  if(known.length){if(known.length!==1||!singleSendJobMatches(p,known[0]))throw new SalesError(409,'PROSPECT_SEND_JOB_CONFLICT');return singleSendReceipt(p,known[0].status,true);}
 +  if(!prospectSendEnabled())throw new SalesError(409,'PROSPECT_SEND_DISABLED');await requirePrepared(sql,p);await validateProspectPreparation(sql,p);
 +  const [[active]]=await sql.query("SELECT id FROM job_queue WHERE company_id=? AND job_type=? AND status IN ('QUEUED','RUNNING','RETRY_WAIT') LIMIT 1",[company,PROSPECT_EMAIL_SEND_JOB]);if(active)throw new SalesError(429,'PROSPECT_SEND_CLIENT_BUSY');
 +  if(!prospectSendEnabled())throw new SalesError(409,'PROSPECT_SEND_DISABLED');
-+  const [write]=await sql.query("INSERT INTO job_queue(id,company_id,job_type,payload,status,attempts,max_attempts,idempotency_key,scheduled_for) VALUES (?,?,?,?,'QUEUED',0,1,?,NOW())",[id,company,PROSPECT_EMAIL_SEND_JOB,JSON.stringify(payload),id]);if(write.affectedRows!==1)throw new SalesError(503,'PROSPECT_SEND_WRITE_UNCONFIRMED');
++  const [write]=await sql.query<import('mysql2/promise').ResultSetHeader>("INSERT INTO job_queue(id,company_id,job_type,payload,status,attempts,max_attempts,idempotency_key,scheduled_for) VALUES (?,?,?,?,'QUEUED',0,1,?,NOW())",[id,company,PROSPECT_EMAIL_SEND_JOB,JSON.stringify(payload),id]);if(write.affectedRows!==1)throw new SalesError(503,'PROSPECT_SEND_WRITE_UNCONFIRMED');
 +  await appendQueueEvent(sql,id,'JOB_QUEUED',{userId:user.id});await agencyAudit(sql,company,user.id,'PROSPECT_EMAIL_SEND_QUEUED',{taskId,jobId:id,enrollmentId:p.scope.enrollmentId});return singleSendReceipt(p,'QUEUED',false);
 + });
 +}
@@ -2361,7 +2361,7 @@ diff --git a/server/tenantSalesEmail.ts b/server/tenantSalesEmail.ts
 @@ -101,2 +408,18 @@ async function context(sql:ReadOnlySql,user:Actor,company:string,lead:string,cla
     if(!ready||!enabled()||isGlobalEmergencyStopActive())return {success:false,status:'PAUSED'};
 +   const quota=await reserveResendFreeQuota(pool,company,digest,ready.apiKey,transport);
-+   if(!quota.reserved){await recordSalesBlock(pool,company,digest,quota.reason,user.id);return {success:false,status:'PAUSED'};}
++   if(quota.reserved===false){await recordSalesBlock(pool,company,digest,quota.reason,user.id);return {success:false,status:'PAUSED'};}
 +   // The quota GET and SQL reservation take time. Recheck the original actor, recipient, permission,
 +   // sender proof, suppression, policy and exact reply routing after reserving. Never refund this slot.
 +   const final=await withSalesLock(pool,user,company,'execute',async(sql,canonical)=>{
@@ -3052,3 +3052,22 @@ new file mode 100644
 + assert.equal(lock,false);
 + console.log('Quota + single-send composition: default-off, replay, lost ACK, stop after commit, ambiguous provider result, stale context, tenant cap passed (stateful SQL/HTTP fixtures only).');
 +}finally{if(saved===undefined)delete process.env.RESEND_FREE_QUOTA_CONFIRMED;else process.env.RESEND_FREE_QUOTA_CONFIRMED=saved;}
+diff --git a/test/integration/localQueueSql.test.ts b/test/integration/localQueueSql.test.ts
+--- a/test/integration/localQueueSql.test.ts
++++ b/test/integration/localQueueSql.test.ts
+@@ -157,12 +157,12 @@
+     // Reconstruct the immediately preceding041 shape in this disposable parity database.
+     await freshPool.query('ALTER TABLE render_asset_approvals DROP COLUMN license_through, DROP COLUMN license_source');
+     await freshPool.query('DROP INDEX idx_prospect_import_history ON sales_prospect_imports');
+-    await freshPool.query('DROP TABLE sales_email_reply_intakes,sales_email_receipts,calendar_plan_revisions,calendar_plan_items,calendar_plans,client_report_share_links,client_report_publications,growth_operation_records,critical_alert_reservations,critical_alert_incidents,notification_policies,report_capture_runs,report_capture_policies,daily_report_snapshots,telegram_manual_intents,whatsapp_intakes,whatsapp_conflict_reviews,whatsapp_conflict_observations');
++    await freshPool.query('DROP TABLE sales_prospect_email_approvals,sales_resend_quota_reservations,sales_mailbox_challenges,sales_prospect_evidence,lead_discovery_observations,lead_discovery_sources,sales_email_reply_intakes,sales_email_receipts,calendar_plan_revisions,calendar_plan_items,calendar_plans,client_report_share_links,client_report_publications,growth_operation_records,critical_alert_reservations,critical_alert_incidents,notification_policies,report_capture_runs,report_capture_policies,daily_report_snapshots,telegram_manual_intents,whatsapp_intakes,whatsapp_conflict_reviews,whatsapp_conflict_observations');
+     await freshPool.query('ALTER TABLE notification_occurrences DROP COLUMN actor_id,DROP COLUMN policy_revision,DROP COLUMN binding_hash,DROP COLUMN content_hash,DROP COLUMN provider_id,DROP COLUMN reason_code');
+     await freshPool.query('ALTER TABLE whatsapp_inbound_events DROP COLUMN conflict_revision,DROP COLUMN resolved_revision,DROP COLUMN review_revision,DROP COLUMN conflict_overflow');
+     await freshPool.query('DROP INDEX idx_message_provider_identity ON message_dispatch_intents');
+     await freshPool.query('ALTER TABLE message_dispatch_intents MODIFY provider_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL');
+-    await freshPool.query("DELETE FROM schema_migrations WHERE migration_name IN ('042_whatsapp_conflict_reviews','043_whatsapp_intakes','044_message_delivery_evidence','045_telegram_manual_intents','046_daily_report_snapshots','047_report_capture_schedule','048_notification_policy_bindings','049_critical_alert_incidents','050_prospect_import_history','051_growth_operations','052_client_reports','053_calendar_plans','054_crm_identity','055_developer_access','056_booking_evidence','057_calendar_write_intents','058_calendar_appointment_changes','059_calendar_reconciliation','060_calendar_push_channels','061_calendar_push_lifecycle','062_appointment_outcomes','063_sales_email_receipts','064_sales_email_reply_intakes','065_render_license_expiry')");
++    await freshPool.query("DELETE FROM schema_migrations WHERE migration_name IN ('042_whatsapp_conflict_reviews','043_whatsapp_intakes','044_message_delivery_evidence','045_telegram_manual_intents','046_daily_report_snapshots','047_report_capture_schedule','048_notification_policy_bindings','049_critical_alert_incidents','050_prospect_import_history','051_growth_operations','052_client_reports','053_calendar_plans','054_crm_identity','055_developer_access','056_booking_evidence','057_calendar_write_intents','058_calendar_appointment_changes','059_calendar_reconciliation','060_calendar_push_channels','061_calendar_push_lifecycle','062_appointment_outcomes','063_sales_email_receipts','064_sales_email_reply_intakes','065_render_license_expiry','066_lead_discovery','067_sales_prospect_evidence','068_sales_resend_quota','069_sales_prospect_email_approvals')");
+     await freshPool.query("INSERT INTO whatsapp_inbound_events(company_id,event_key,phone_number_id,waba_id,provider_ref,contact_hash,input_hash,occurred_at_ms,disposition,conflicted) VALUES ('fixture_legacy',?,'123','456','fixture_provider',?,?,1000,'CURRENT',1)",['a'.repeat(64),'b'.repeat(64),'c'.repeat(64)]);
+-    assert.equal((await runMigrations(freshPool)).appliedCount,24);
++    assert.equal((await runMigrations(freshPool)).appliedCount,MIGRATIONS.length-41);
+     let [legacyConflict]:any=await freshPool.query("SELECT conflicted,CAST(conflict_revision AS CHAR) conflictVersion,CAST(resolved_revision AS CHAR) resolvedVersion FROM whatsapp_inbound_events WHERE company_id='fixture_legacy'");assert.deepEqual(legacyConflict[0],{conflicted:1,conflictVersion:'1',resolvedVersion:'0'});

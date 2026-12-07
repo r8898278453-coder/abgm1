@@ -27,6 +27,13 @@ jobs:
           node-version: '22'
       - name: Install locked dependencies
         run: npm ci --include=dev
+      - name: Regenerate checked-in inventories for review
+        run: |
+          npm run routes:record
+          npm run docs:status
+          npm run docs:capabilities
+          git diff --stat -- docs/implementation
+          git diff --check
       - name: Typecheck
         id: lint
         continue-on-error: true
