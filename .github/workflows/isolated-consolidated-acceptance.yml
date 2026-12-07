@@ -1,0 +1,83 @@
+name: Isolated consolidated acceptance
+on:
+  push:
+    branches:
+      - 'acceptance/consolidated-20261208'
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_ENV: test
+    steps:
+      - name: Checkout acceptance branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply consolidated patch to disposable checkout
+        run: |
+          git apply --check .ci/consolidated-acceptance.patch
+          git apply .ci/consolidated-acceptance.patch
+          git diff --check
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked dependencies
+        run: npm ci --include=dev
+      - name: Typecheck
+        id: lint
+        continue-on-error: true
+        run: npm run lint
+      - name: Build
+        id: build
+        continue-on-error: true
+        run: npm run build
+      - name: Default regression suite
+        id: test
+        continue-on-error: true
+        run: npm test
+      - name: Migration sources
+        id: migrations
+        continue-on-error: true
+        run: npm run db:check:sources
+      - name: Route inventory
+        id: routes
+        continue-on-error: true
+        run: npm run routes:check
+      - name: Status inventory
+        id: status
+        continue-on-error: true
+        run: |
+          npm run docs:status
+          npm run docs:check
+      - name: Capability inventory
+        id: capabilities
+        continue-on-error: true
+        run: |
+          npm run docs:capabilities
+          npm run docs:capabilities:check
+      - name: Disposable MariaDB integration
+        id: sql
+        continue-on-error: true
+        run: npm run test:sql:local
+      - name: Require all acceptance gates
+        if: always()
+        env:
+          LINT: ${{ steps.lint.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          MIGRATIONS: ${{ steps.migrations.outcome }}
+          ROUTES: ${{ steps.routes.outcome }}
+          STATUS: ${{ steps.status.outcome }}
+          CAPABILITIES: ${{ steps.capabilities.outcome }}
+          SQL: ${{ steps.sql.outcome }}
+        run: |
+          for gate in LINT BUILD TEST MIGRATIONS ROUTES STATUS CAPABILITIES SQL; do
+            printf '%s: %s\n' "$gate" "${!gate}"
+          done
+          for gate in LINT BUILD TEST MIGRATIONS ROUTES STATUS CAPABILITIES SQL; do
+            test "${!gate}" = success || exit 1
+          done
