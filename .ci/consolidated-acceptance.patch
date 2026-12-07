@@ -1486,7 +1486,7 @@ new file mode 100644
 +  let usage:QuotaUsage;try{usage=await readResendFreeUsage(key,transport);}catch{return denied('RESEND_USAGE_OR_FREE_PLAN_UNCONFIRMED');}
 +  if(!resendFreeQuotaConfirmed())return denied('RESEND_FREE_QUOTA_NOT_CONFIRMED');
 +  await sql.beginTransaction();transaction=true;
-+  const [[clock]]=await sql.query('SELECT UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 nowMs,IS_USED_LOCK(?)=CONNECTION_ID() ownsLock',[RESEND_QUOTA_LOCK]);
++  const [[clock]]=await sql.query('SELECT CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED) nowMs,IS_USED_LOCK(?)=CONNECTION_ID() ownsLock',[RESEND_QUOTA_LOCK]);
 +  if(Number(clock?.ownsLock)!==1)throw Error('RESEND_QUOTA_LOCK_LOST');
 +  const now=number(clock?.nowMs);if(now<=RESEND_FREE_QUOTA.monthMs)throw Error('RESEND_QUOTA_CLOCK_INVALID');
 +  const day=now-RESEND_FREE_QUOTA.dayMs,month=now-RESEND_FREE_QUOTA.monthMs;
@@ -2105,7 +2105,7 @@ diff --git a/server/tenantSalesEmail.ts b/server/tenantSalesEmail.ts
 +  if(used)throw new SalesError(409,'PROSPECT_APPROVAL_DISPATCH_KEY_USED');
 +  const {scope,reviewFingerprint}=await reviewProspectEmailDraftSql(sql,user,company,taskId,command);
 +  if(reviewFingerprint!==command.reviewFingerprint)throw new SalesError(409,'PROSPECT_APPROVAL_REVIEW_CHANGED');
-+  const [[count]]=await sql.query('SELECT COUNT(*) n FROM sales_prospect_email_approvals WHERE company_id=?',[company]);
++  const [[count]]=await sql.query<import('mysql2/promise').RowDataPacket[]>('SELECT COUNT(*) n FROM sales_prospect_email_approvals WHERE company_id=?',[company]);
 +  const n=Number(count?.n);if(count?.n===null||count?.n===undefined||!Number.isSafeInteger(n)||n<0)throw new SalesError(503,'PROSPECT_APPROVAL_INTEGRITY');
 +  if(n>=APPROVAL_RECORD_CAP)throw new SalesError(429,'PROSPECT_APPROVAL_CAPACITY');
 +  const [[clock]]=await sql.query<import('mysql2/promise').RowDataPacket[]>('SELECT UNIX_TIMESTAMP(NOW(3))*1000 nowMs');const now=Number(clock?.nowMs);
@@ -3432,7 +3432,7 @@ diff --git a/test/integration/integrationPersistenceSql.test.ts b/test/integrati
 + await assert.rejects(dispatch({...command,senderCheckedAtMs:verified.checkedAtMs-1}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
 + assert.equal(sends,0);
 + const results=await Promise.allSettled(Array.from({length:8},()=>dispatch()));
-+ assert.equal(sends,1);
++ assert.equal(sends,1,JSON.stringify({usageReads,results:results.map(r=>r.status==='fulfilled'?r.value.status:'REJECTED'),blocked:(await pool.query("SELECT JSON_UNQUOTE(JSON_EXTRACT(metadata_json,'$.blockedReason')) reason FROM sales_inbox_messages WHERE company_id=? AND lead_id=?",[a,lead]) as any)[0].map((r:any)=>r.reason)}));
 + assert.ok(results.some(result=>result.status==='fulfilled'&&result.value.status==='API_ACCEPTED'));
 + const acknowledged=await dispatch();
 + assert.deepEqual(acknowledged,{status:'API_ACCEPTED',requestKey:command.requestKey,reused:true});
@@ -3735,3 +3735,25 @@ diff --git a/test/integration/integrationPersistenceSql.test.ts b/test/integrati
     await pool.query(`DELETE FROM ${table} WHERE company_id=?`,[id]);
    }
    await pool.query('DELETE FROM companies WHERE id=?',[id]);
+diff --git a/test/phase8SourceTruthAndFailClosed.test.ts b/test/phase8SourceTruthAndFailClosed.test.ts
+--- a/test/phase8SourceTruthAndFailClosed.test.ts
++++ b/test/phase8SourceTruthAndFailClosed.test.ts
+@@ -416,14 +416,14 @@
+   console.log('\n--- 6. Canonical Table & Index Registry Verification ---');
+ 
+-  await runTest('CANONICAL_REQUIRED_TABLES contains 108 unique tables including queue and manual Telegram ledgers', async () => {
++  await runTest('CANONICAL_REQUIRED_TABLES contains 114 unique tables including discovery, quota, approval and queue ledgers', async () => {
+-    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 108);
++    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 114);
+-    assert.strictEqual(new Set(CANONICAL_REQUIRED_TABLES).size, 108);
++    assert.strictEqual(new Set(CANONICAL_REQUIRED_TABLES).size, 114);
+-    for (const table of ['sales_email_reply_intakes','sales_email_receipts','crm_identity_links','crm_identity_commands','crm_identity_reviews','crm_inbox_attachments','calendar_plans','calendar_plan_items','calendar_plan_revisions','client_report_publications','client_report_share_links','growth_operation_records','job_action_runs', 'job_action_events', 'job_action_outbox','telegram_manual_intents','daily_report_snapshots','report_capture_policies','report_capture_runs']) {
++    for (const table of ['lead_discovery_sources','lead_discovery_observations','sales_prospect_evidence','sales_mailbox_challenges','sales_resend_quota_reservations','sales_prospect_email_approvals','sales_email_reply_intakes','sales_email_receipts','crm_identity_links','crm_identity_commands','crm_identity_reviews','crm_inbox_attachments','calendar_plans','calendar_plan_items','calendar_plan_revisions','client_report_publications','client_report_share_links','growth_operation_records','job_action_runs', 'job_action_events', 'job_action_outbox','telegram_manual_intents','daily_report_snapshots','report_capture_policies','report_capture_runs']) {
+       assert.ok(CANONICAL_REQUIRED_TABLES.includes(table), `Missing ledger table: ${table}`);
+     }
+     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations'));
+     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations_lock'));
+     assert(CANONICAL_REQUIRED_TABLES.includes('system_settings'));
+     assert(CANONICAL_REQUIRED_TABLES.includes('job_queue'));
+   });
+ 
