@@ -25,6 +25,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install PDF extraction system tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          command -v pdfinfo
+          command -v pdftotext
       - name: Install locked dependencies
         run: npm ci --include=dev
       - name: Regenerate checked-in inventories for review

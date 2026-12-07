@@ -2101,7 +2101,7 @@ diff --git a/server/tenantSalesEmail.ts b/server/tenantSalesEmail.ts
 +   if(prior.length!==1)throw new SalesError(409,'PROSPECT_APPROVAL_REQUEST_CONFLICT');
 +   try{return approvalReceipt(approvalRecordReplay(prior[0],company,user.id,taskId,command),true);}catch(error){throw new SalesError((error as Error).message==='PROSPECT_APPROVAL_REQUEST_CONFLICT'?409:503,(error as Error).message==='PROSPECT_APPROVAL_REQUEST_CONFLICT'?'PROSPECT_APPROVAL_REQUEST_CONFLICT':'PROSPECT_APPROVAL_INTEGRITY');}
 +  }
-+  const [[used]]=await sql.query('SELECT request_key FROM message_dispatch_intents WHERE company_id=? AND request_key=?',[company,salesHash('tenant-sales-email:'+company+':'+command.draft.requestKey)]);
++  const [[used]]=await sql.query<import('mysql2/promise').RowDataPacket[]>('SELECT request_key FROM message_dispatch_intents WHERE company_id=? AND request_key=?',[company,salesHash('tenant-sales-email:'+company+':'+command.draft.requestKey)]);
 +  if(used)throw new SalesError(409,'PROSPECT_APPROVAL_DISPATCH_KEY_USED');
 +  const {scope,reviewFingerprint}=await reviewProspectEmailDraftSql(sql,user,company,taskId,command);
 +  if(reviewFingerprint!==command.reviewFingerprint)throw new SalesError(409,'PROSPECT_APPROVAL_REVIEW_CHANGED');
@@ -3071,3 +3071,667 @@ diff --git a/test/integration/localQueueSql.test.ts b/test/integration/localQueu
 -    assert.equal((await runMigrations(freshPool)).appliedCount,24);
 +    assert.equal((await runMigrations(freshPool)).appliedCount,MIGRATIONS.length-41);
      let [legacyConflict]:any=await freshPool.query("SELECT conflicted,CAST(conflict_revision AS CHAR) conflictVersion,CAST(resolved_revision AS CHAR) resolvedVersion FROM whatsapp_inbound_events WHERE company_id='fixture_legacy'");assert.deepEqual(legacyConflict[0],{conflicted:1,conflictVersion:'1',resolvedVersion:'0'});
+diff --git a/test/integration/integrationPersistenceSql.test.ts b/test/integration/integrationPersistenceSql.test.ts
+--- a/test/integration/integrationPersistenceSql.test.ts
++++ b/test/integration/integrationPersistenceSql.test.ts
+@@ -131,325 +131,341 @@
+  const lead=prefix+'_email_lead',recipient='customer@example.invalid';
+  await pool.query("INSERT INTO leads(id,company_id,name,phone,email,service,stage,source) VALUES (?,?,'Email fixture','',?,'Services','new','Referral')",[lead,a,recipient]);
+  const command={requestKey:crypto.randomBytes(32).toString('hex'),recipient,senderCheckedAtMs:verified.checkedAtMs,subject:'Private fixture subject',text:'Private fixture plain text'};
+- const dispatch=(c=command,send=transport)=>sendApprovedSalesEmail(pool,owner,a,lead,c,send);
+- let sends=0,providerKey='',providerId='';
+- const transport:typeof fetch=async(url,options)=>{
+-  sends++;
+-  assert.equal(String(url),'https://api.resend.com/emails');
+-  assert.equal(options?.method,'POST');
+-  assert.equal(options?.redirect,'error');
+-  providerKey=new Headers(options?.headers).get('idempotency-key')||'';
+-  assert.match(providerKey,/^[a-f0-9]{64}$/);
+-  assert.deepEqual(JSON.parse(String(options?.body)),{from:fromEmail,to:[recipient],subject:command.subject,text:command.text,reply_to:providerKey+'@reply.example.invalid'});
+-  providerId=crypto.randomUUID();
+-  return json({id:providerId});
+- };
+- delete process.env.ENABLE_TENANT_SALES_EMAIL;
+- await assert.rejects(dispatch(),{code:'SALES_EMAIL_DISABLED'});
+- process.env.ENABLE_TENANT_SALES_EMAIL='true';
+- process.env.ENABLE_TENANT_EMAIL_WEBHOOKS='true';
+- process.env.ENABLE_TENANT_EMAIL_REPLIES='true';
+- await saveSalesPolicy(pool,owner,a,{expectedVersion:'0',policy:{...DEFAULT_SALES_POLICY,quietStart:null,quietEnd:null,dailyMessageCap:1}});
+- await assert.rejects(dispatch(),{code:'CONTACT_PERMISSION_REQUIRED'});
+- await saveContactPermission(pool,owner,a,{expectedVersion:'0',channel:'EMAIL',address:recipient,state:'ALLOWED',evidence:'Explicit customer fixture consent'});
+- assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,null);
+- await assert.rejects(dispatch({...command,recipient:'wrong@example.invalid'}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
+- await assert.rejects(dispatch({...command,senderCheckedAtMs:verified.checkedAtMs-1}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
+- assert.equal(sends,0);
+- const results=await Promise.allSettled(Array.from({length:8},()=>dispatch()));
+- assert.equal(sends,1);
+- assert.ok(results.some(result=>result.status==='fulfilled'&&result.value.status==='API_ACCEPTED'));
+- const acknowledged=await dispatch();
+- assert.deepEqual(acknowledged,{status:'API_ACCEPTED',requestKey:command.requestKey,reused:true});
+- await assert.rejects(dispatch({...command,subject:'Different subject'}),{code:'SALES_EMAIL_REQUEST_CONFLICT'});
+- assert.equal(sends,1);
+- const [outbound]:any=await pool.query("SELECT channel,body,dispatch_key FROM sales_inbox_messages WHERE company_id=? AND lead_id=? AND direction='OUTBOUND'",[a,lead]);
+- assert.deepEqual(outbound,[{channel:'EMAIL',body:command.text,dispatch_key:providerKey}]);
+- await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_DAILY_CAP'});
+-
+- await saveSalesPolicy(pool,owner,a,{expectedVersion:'1',policy:{...DEFAULT_SALES_POLICY,quietStart:null,quietEnd:null,dailyMessageCap:4}});
+- const uncertain={...command,requestKey:crypto.randomBytes(32).toString('hex')};
+- const ambiguous:typeof fetch=async()=>{sends++;throw new Error('PRIVATE transport timeout');};
+- assert.equal((await dispatch(uncertain,ambiguous)).status,'UNKNOWN');
+- assert.deepEqual(await dispatch(uncertain,ambiguous),{status:'UNKNOWN',requestKey:uncertain.requestKey,reused:true});
+- assert.equal(sends,2);
+- await saveContactPermission(pool,owner,a,{expectedVersion:'1',channel:'EMAIL',address:recipient,state:'OPTED_OUT',evidence:'Customer withdrew fixture consent'});
+- await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'CONTACT_PERMISSION_REQUIRED'});
+- assert.equal(sends,2);
+- stage='tenant-sales-email-receipts';
+- assert.equal(await readEmailWebhookSecret(pool,a),webhookSecret);
+- assert.equal(await readEmailWebhookSecret(pool,b),null);
+- const now=Date.now();
+- const receipt=(type:string,patch:Record<string,unknown>={},at=now)=>parseSalesEmailReceipt({
+-  type,created_at:new Date(at).toISOString(),data:{email_id:providerId,from:fromEmail,to:[recipient],...patch}
+- },now)!;
+- const observe=(id:string,event:ReturnType<typeof receipt>)=>recordSalesEmailReceipt(pool,a,id,event,webhookSecret);
+- const sent=receipt('email.sent');
+- const concurrentReceipts=await Promise.all(Array.from({length:8},()=>observe('msg_sent',sent)));
+- assert.equal(concurrentReceipts.filter(result=>result==='recorded').length,1);
+- assert.equal(concurrentReceipts.filter(result=>result==='duplicate').length,7);
+- await assert.rejects(observe('msg_sent',receipt('email.delivered')),{code:'EMAIL_WEBHOOK_EVENT_CONFLICT'});
+- await assert.rejects(observe('msg_wrong_mailbox',receipt('email.delivered',{to:['other@example.invalid']})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
+- await assert.rejects(observe('msg_wrong_from',receipt('email.delivered',{from:'different@example.invalid'})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
+- await assert.rejects(observe('msg_missing_provider',receipt('email.delivered',{email_id:crypto.randomUUID()})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
+- await assert.rejects(observe('msg_too_early',receipt('email.delivered',{},now-400000)),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
+- await assert.rejects(recordSalesEmailReceipt(pool,a,'msg_key_rotation',sent,'old-secret'),{code:'EMAIL_WEBHOOK_SECRET_CHANGED'});
+- await db.saveCompanyIntegration(b,'transactional_email',{status:'saved',credentials});
+- await assert.rejects(recordSalesEmailReceipt(pool,b,'msg_foreign',sent,webhookSecret),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
+-
+- assert.equal(await observe('msg_delivered',receipt('email.delivered')),'recorded');
+- assert.equal(await observe('msg_delivered_second',receipt('email.delivered',{},now+500)),'recorded');
+- assert.equal(await observe('msg_sent_late',receipt('email.sent',{},now+700)),'recorded');
+- const findEmail=async()=>((await readSalesInbox(pool,a)).messages as any[]).find(row=>row.emailDelivery);
+- assert.equal((await findEmail()).emailDelivery.state,'DELIVERED');
+- assert.equal((await findEmail()).emailDelivery.suppressed,false);
+- assert.equal((await findEmail()).metadata.emailSenderHash,undefined);
+- const thread=await readInboxThread(pool,a,lead,undefined,undefined,owner);
+- const threadEmail=thread.messages.find(row=>row.emailDelivery);
+- assert.equal(threadEmail?.emailDelivery.state,'DELIVERED');
+- assert.equal(threadEmail?.metadata.emailSenderHash,undefined);
+- assert.equal((await readSalesInbox(pool,b)).messages.length,0);
+- const report=await readSalesReport(pool,a,platformDateKey(now));
+- assert.equal(report.emailDelivery.SENT,1);
+- assert.equal(report.emailDelivery.DELIVERED,1);
+- assert.equal((await readSalesReport(pool,b,platformDateKey(now))).emailDelivery.DELIVERED,undefined);
+-
+- await saveContactPermission(pool,owner,a,{expectedVersion:'2',channel:'EMAIL',address:recipient,state:'ALLOWED',evidence:'Explicit fixture consent restored'});
+- await observe('msg_transient',receipt('email.bounced',{bounce:{type:'Transient',message:'PRIVATE_REASON'}},now+1000));
+- assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,null);
+- assert.equal((await findEmail()).emailDelivery.state,'BOUNCED');
+- assert.equal((await findEmail()).emailDelivery.suppressed,false);
+- await observe('msg_delivered_after_transient',receipt('email.delivered',{},now+1500));
+- assert.equal((await findEmail()).emailDelivery.state,'DELIVERED');
+- await observe('msg_permanent',receipt('email.bounced',{bounce:{type:'Permanent'}}));
+- await observe('msg_complaint',receipt('email.complained'));
+- assert.equal((await findEmail()).emailDelivery.state,'COMPLAINED');
+- assert.equal((await findEmail()).emailDelivery.suppressed,true);
+- assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,'SALES_EMAIL_SUPPRESSED');
+- await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_EMAIL_SUPPRESSED'});
+- assert.equal(sends,2);
+- const [privateJournal]=await pool.query('SELECT * FROM sales_email_receipts WHERE company_id=?',[a]);
+- for(const forbidden of [recipient,fromEmail,webhookSecret,'PRIVATE_REASON',providerId,'msg_complaint']){
+-  assert.equal(JSON.stringify(privateJournal).includes(forbidden),false);
+- }
+- stage='tenant-sales-email-replies';
+- const replyAlias=providerKey+'@reply.example.invalid';
+- const envelope=(id:string,from=recipient,to=replyAlias)=>({
+-  type:'email.received',created_at:new Date(now).toISOString(),data:{email_id:id,from,to:[to],subject:'UNTRUSTED_WEBHOOK_SUBJECT'}
+- });
+- const replyId=crypto.randomUUID();
+- const reply=parseSalesEmailReply(envelope(replyId),now)!;
+- let reads=0;
+- const receiver=(id:string,text:unknown,override:Record<string,unknown>={}):typeof fetch=>async(url,options)=>{
+-  reads++;
+-  assert.equal(String(url),'https://api.resend.com/emails/receiving/'+id);
+-  assert.equal(options?.method,'GET');
+-  assert.equal(options?.redirect,'error');
+-  assert.equal(new Headers(options?.headers).get('authorization'),'Bearer '+privateKey);
+-  return json({id,from:`Customer <${recipient}>`,to:[replyAlias],text,subject:'Re: fixture',
+-   html:'<b>PRIVATE_HTML</b>',attachments:[{filename:'PRIVATE_ATTACHMENT'}],...override});
+- };
+- const receive=(candidate:typeof reply,fetcher=receiver(candidate.providerId,'Thanks for confirming.'))=>
+-  recordSalesEmailReply(pool,a,candidate,webhookSecret,fetcher);
+-
+- delete process.env.ENABLE_TENANT_EMAIL_REPLIES;
+- assert.equal(await receive(reply),'ignored');
+- process.env.ENABLE_TENANT_EMAIL_REPLIES='true';
+- assert.equal(await recordSalesEmailReply(pool,b,reply,webhookSecret,receiver(replyId,'')),'ignored');
+- assert.equal(await receive(parseSalesEmailReply(envelope(replyId,'different@example.invalid'),now)!),'ignored');
+- assert.equal(await receive(parseSalesEmailReply(envelope(replyId,recipient,providerKey+'@wrong.example.invalid'),now)!),'ignored');
+- await pool.query("UPDATE message_dispatch_intents SET status='IN_PROGRESS' WHERE company_id=? AND request_key=?",[a,providerKey]);
+- await assert.rejects(receive(reply),{code:'EMAIL_REPLY_DISPATCH_UNCONFIRMED'});
+- await pool.query("UPDATE message_dispatch_intents SET status='API_ACCEPTED' WHERE company_id=? AND request_key=?",[a,providerKey]);
+- await pool.query("UPDATE client_operations SET status='ARCHIVED' WHERE company_id=?",[a]);
+- assert.equal(await receive(reply),'ignored');
+- await pool.query("UPDATE client_operations SET status='ACTIVE' WHERE company_id=?",[a]);
+- assert.equal(reads,0);
+- await assert.rejects(receive(reply,receiver(replyId,'Private content',{id:crypto.randomUUID()})),{code:'EMAIL_REPLY_PROVIDER_UNCONFIRMED'});
+- const resultsReply=await Promise.all(Array.from({length:8},()=>receive(reply)));
+- assert.equal(resultsReply.filter(state=>state==='recorded').length,1);
+- assert.equal(resultsReply.filter(state=>state==='duplicate').length,7);
+- const priorReads=reads;
+- assert.equal(await receive(reply),'duplicate');
+- assert.equal(reads,priorReads);
+- await assert.rejects(receive(parseSalesEmailReply(envelope(replyId,recipient,providerKey+'@wrong.example.invalid'),now)!),{code:'EMAIL_REPLY_CONFLICT'});
+-
+- const htmlId=crypto.randomUUID();
+- const app=express();
+- app.use('/api/webhooks/resend/:companyId',salesEmailWebhookBodyParser);
+- registerSalesEmailWebhook(app,{pool:async()=>pool,clock:()=>now,replyTransport:receiver(htmlId,null)});
+- const server=app.listen(0,'127.0.0.1');
+- await new Promise<void>(resolve=>server.once('listening',resolve));
+- try{
+-  const body=JSON.stringify(envelope(htmlId)),stamp=String(Math.floor(now/1000)),eventId='msg_reply_fixture';
+-  const signature=crypto.createHmac('sha256',Buffer.from(webhookSecret.slice(6),'base64')).update(eventId+'.'+stamp+'.'+body).digest('base64');
+-  const response=await fetch('http://127.0.0.1:'+(server.address() as {port:number}).port+'/api/webhooks/resend/'+a,{
+-   method:'POST',headers:{'content-type':'application/json','svix-id':eventId,'svix-timestamp':stamp,'svix-signature':'v1,'+signature},body,
+-  });
+-  assert.equal(response.status,200);
+-  assert.deepEqual(await response.json(),{status:'recorded'});
+- }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+-
+- const longId=crypto.randomUUID(),optId=crypto.randomUUID();
+- assert.equal(await receive(parseSalesEmailReply(envelope(longId),now)!,receiver(longId,'😀'.repeat(8100))),'recorded');
+- const optReply=parseSalesEmailReply(envelope(optId),now)!;
+- assert.equal(await receive(optReply,receiver(optId,'UNSUBSCRIBE!')),'recorded');
+- assert.equal(await receive(optReply,receiver(optId,'UNSUBSCRIBE!')),'duplicate');
+- const [permissionRows]:any=await pool.query("SELECT channel,state,CAST(revision AS CHAR) version FROM sales_contact_permissions WHERE company_id=?",[a]);
+- assert.deepEqual(permissionRows,[{channel:'EMAIL',state:'OPTED_OUT',version:'4'}]);
+-
+- const inbox=(await readSalesInbox(pool,a)).messages;
+- const visibleReplies=inbox.filter(row=>row.metadata?.verifiedEmailReply);
+- assert.equal(visibleReplies.length,4);
+- assert.ok(visibleReplies.every(row=>row.lead_id===lead&&/^[a-f0-9]{64}$/.test(row.metadata.replyToMessageId)));
+- assert.equal(visibleReplies.some(row=>row.body==='Plain-text reply unavailable.'&&row.metadata.textAvailable===false),true);
+- const truncated=visibleReplies.find(row=>row.metadata.truncated);
+- assert.equal(Array.from(truncated!.body).length,8000);
+- const replyThread=await readInboxThread(pool,a,lead,undefined,undefined,owner);
+- assert.equal(replyThread.messages.filter(row=>row.metadata?.verifiedEmailReply).length,4);
+- for(const privateValue of ['PRIVATE_HTML','PRIVATE_ATTACHMENT','UNTRUSTED_WEBHOOK_SUBJECT','emailReplyInputHash','emailReplyAddressHash',replyAlias,replyId]){
+-  assert.equal(JSON.stringify([inbox,replyThread]).includes(privateValue),false);
+- }
+- assert.deepEqual((await readSalesReport(pool,a,platformDateKey(now))).emailReplies,{replies:4,optOuts:1});
+- assert.deepEqual((await readSalesReport(pool,b,platformDateKey(now))).emailReplies,{replies:0,optOuts:0});
+- assert.equal(sends,2);
+- stage='tenant-sales-email-recovery';
+- const queuedId=crypto.randomUUID(),queuedReply=parseSalesEmailReply(envelope(queuedId),now)!;
+- const admit=(candidate=queuedReply)=>admitSalesEmailReply(pool,a,candidate,webhookSecret);
+- const worker=(fetcher:typeof fetch=receiver(queuedId,'Recovered reply.'))=>recoverSalesEmailReplies(pool,()=>true,fetcher);
+- await assert.rejects(admit(),{code:'EMAIL_REPLY_RECOVERY_UNAVAILABLE'});
+- process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY='true';
+-
+- await pool.query("UPDATE message_dispatch_intents SET status='IN_PROGRESS' WHERE company_id=? AND request_key=?",[a,providerKey]);
+- const queueApp=express();
+- queueApp.use('/api/webhooks/resend/:companyId',salesEmailWebhookBodyParser);
+- registerSalesEmailWebhook(queueApp,{pool:async()=>pool,clock:()=>now,replyTransport:async()=>{throw new Error('No synchronous provider fetch');}});
+- const queueServer=queueApp.listen(0,'127.0.0.1');
+- await new Promise<void>(resolve=>queueServer.once('listening',resolve));
+- try{
+-  const body=JSON.stringify(envelope(queuedId)),stamp=String(Math.floor(now/1000)),eventId='msg_queued_reply_fixture';
+-  const signature=crypto.createHmac('sha256',Buffer.from(webhookSecret.slice(6),'base64')).update(eventId+'.'+stamp+'.'+body).digest('base64');
+-  const response=await fetch('http://127.0.0.1:'+(queueServer.address() as {port:number}).port+'/api/webhooks/resend/'+a,{
+-   method:'POST',headers:{'content-type':'application/json','svix-id':eventId,'svix-timestamp':stamp,'svix-signature':'v1,'+signature},body,
+-  });
+-  assert.equal(response.status,200);
+-  assert.deepEqual(await response.json(),{status:'queued'});
+- }finally{await new Promise<void>(resolve=>queueServer.close(()=>resolve()));}
+- assert.deepEqual(await Promise.all(Array.from({length:8},()=>admit())),Array(8).fill('duplicate'));
+- await assert.rejects(admit(parseSalesEmailReply(envelope(queuedId,recipient,providerKey+'@wrong.example.invalid'),now)!),{code:'EMAIL_REPLY_CONFLICT'});
+- const [startRow]:any=await pool.query("SELECT id,payload_cipher FROM sales_email_reply_intakes WHERE company_id=? AND state='PENDING'",[a]);
+- assert.equal(startRow.length,1);
+- assert.match(startRow[0].payload_cipher,/^enc:v1:/);
+- assert.equal(startRow[0].payload_cipher.includes(recipient),false);
+- assert.equal(startRow[0].payload_cipher.includes(replyAlias),false);
+- const queuedIntake=startRow[0];
+- const intakeStatus=()=>readSalesEmailIntakes(pool,a);
+- assert.equal((await intakeStatus()).items[0].state,'PENDING');
+- assert.equal((await readSalesEmailIntakes(pool,b)).items.length,0);
+- for(const hidden of [recipient,replyAlias,queuedId,'payload_cipher','input_hash','secret_hash','claim_token']){
+-  assert.equal(JSON.stringify(await intakeStatus()).includes(hidden),false);
+- }
+- assert.equal((await readSalesReport(pool,a,platformDateKey(Date.now()))).emailReplyIntake.backlog.pending,1);
+- assert.equal((await recoverSalesEmailReplies(pool,()=>false)).state,'IDLE');
+- delete process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY;
+- assert.equal((await worker()).state,'IDLE');
+- process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY='true';
+- await pool.query("UPDATE client_operations SET status='ARCHIVED' WHERE company_id=?",[a]);
+- assert.equal((await worker()).state,'IDLE');
+- await pool.query("UPDATE client_operations SET status='ACTIVE' WHERE company_id=?",[a]);
+- const beforeFailure=reads;
+- assert.equal((await worker()).state,'PENDING');
+- assert.equal((await intakeStatus()).items[0].reason,'DISPATCH_UNCONFIRMED');
+- assert.equal(reads,beforeFailure);
+- await pool.query("UPDATE message_dispatch_intents SET status='API_ACCEPTED' WHERE company_id=? AND request_key=?",[a,providerKey]);
+- await pool.query('UPDATE sales_email_reply_intakes SET due_at_ms=0 WHERE id=?',[queuedIntake.id]);
+- assert.equal((await worker(async()=>{reads++;throw new Error('PRIVATE_NETWORK_ERROR');})).state,'PENDING');
+- assert.equal((await intakeStatus()).items[0].reason,'PROVIDER_UNAVAILABLE');
+- assert.equal((await worker()).state,'IDLE');
+- assert.equal(reads,beforeFailure+1);
+- const due=(id=queuedIntake.id)=>pool.query('UPDATE sales_email_reply_intakes SET due_at_ms=0 WHERE id=?',[id]);
+- await due();
+- const contenders=await Promise.all(Array.from({length:8},()=>worker()));
+- assert.equal(contenders.filter(result=>result.state==='RECORDED').length,1);
+- assert.equal(reads,beforeFailure+2);
+- const [settledRows]:any=await pool.query('SELECT state,payload_cipher,claim_token FROM sales_email_reply_intakes WHERE id=?',[queuedIntake.id]);
+- assert.deepEqual(settledRows,[{state:'RECORDED',payload_cipher:null,claim_token:null}]);
+- await pool.query("UPDATE sales_email_reply_intakes SET state='RUNNING',payload_cipher=?,due_at_ms=0,attempts=6 WHERE id=?",[queuedIntake.payload_cipher,queuedIntake.id]);
+- assert.equal((await worker()).state,'RECORDED');
+- assert.equal(reads,beforeFailure+2);
+-
+- const intakeId=(id:string)=>crypto.createHash('sha256').update('email-reply-intake:'+a+':'+id).digest('hex');
+- const staleId=crypto.randomUUID();
+- await admit(parseSalesEmailReply(envelope(staleId),now)!);
+- assert.equal((await worker(async(url,options)=>{
+-  await due(intakeId(staleId));
+-  return receiver(staleId,'Stale response must not write.')(url,options);
+- })).state,'IDLE');
+- assert.equal((await readSalesInbox(pool,a)).messages.some(row=>row.body==='Stale response must not write.'),false);
+- assert.equal((await worker(receiver(staleId,'Reclaimed reply.'))).state,'RECORDED');
+-
+- const budgetId=crypto.randomUUID();
+- await admit(parseSalesEmailReply(envelope(budgetId),now)!);
+- await pool.query('UPDATE sales_email_reply_intakes SET attempts=5 WHERE id=?',[intakeId(budgetId)]);
+- assert.equal((await worker(async()=>{throw new Error('PRIVATE_NETWORK_ERROR');})).state,'FAILED');
+- const [failedRows]:any=await pool.query('SELECT payload_cipher,reason FROM sales_email_reply_intakes WHERE id=?',[intakeId(budgetId)]);
+- assert.deepEqual(failedRows,[{payload_cipher:null,reason:'PROVIDER_UNAVAILABLE'}]);
+-
+- const expiryId=crypto.randomUUID();
+- await admit(parseSalesEmailReply(envelope(expiryId),now)!);
+- await pool.query('UPDATE sales_email_reply_intakes SET expires_at_ms=1 WHERE id=?',[intakeId(expiryId)]);
+- assert.equal((await worker()).state,'EXPIRED');
+- const [expiredRows]:any=await pool.query('SELECT payload_cipher,reason FROM sales_email_reply_intakes WHERE id=?',[intakeId(expiryId)]);
+- assert.deepEqual(expiredRows,[{payload_cipher:null,reason:'EXPIRED'}]);
+- const rotationId=crypto.randomUUID();
+- await admit(parseSalesEmailReply(envelope(rotationId),now)!);
+- await save({resendWebhookSecret:'whsec_'+crypto.randomBytes(32).toString('base64')});
+- assert.equal((await worker(receiver(rotationId,'Rotated secret must not write.'))).state,'FAILED');
+- const [changedRows]:any=await pool.query('SELECT reason,payload_cipher FROM sales_email_reply_intakes WHERE id=?',[intakeId(rotationId)]);
+- assert.deepEqual(changedRows,[{reason:'CONFIGURATION_CHANGED',payload_cipher:null}]);
+- await save();
+- const tamperId=crypto.randomUUID();
+- await admit(parseSalesEmailReply(envelope(tamperId),now)!);
+- await pool.query('UPDATE sales_email_reply_intakes SET payload_cipher=? WHERE id=?',[queuedIntake.payload_cipher,intakeId(tamperId)]);
+- assert.equal((await worker(receiver(tamperId,'Swapped payload must not write.'))).state,'FAILED');
+- const [swappedRows]:any=await pool.query('SELECT reason,payload_cipher FROM sales_email_reply_intakes WHERE id=?',[intakeId(tamperId)]);
+- assert.deepEqual(swappedRows,[{reason:'PAYLOAD_INVALID',payload_cipher:null}]);
+-
+- const activity=(await readSalesReport(pool,a,platformDateKey(Date.now()))).emailReplyIntake;
+- assert.equal(activity.activity.admitted,6);
+- assert.equal(activity.activity.recorded,2);
+- assert.equal(activity.activity.failed,3);
+- assert.equal(activity.activity.expired,1);
+- assert.deepEqual(activity.backlog,{pending:0,running:0});
+- assert.deepEqual((await readSalesReport(pool,b,platformDateKey(Date.now()))).emailReplyIntake.backlog,{pending:0,running:0});
+- await assert.rejects(readSalesEmailIntakes(pool,b,queuedIntake.id),{code:'EMAIL_REPLY_CURSOR_CHANGED'});
+- const capacityValues:string[]=[],capacityArgs:any[]=[];
+- for(let i=0;i<100;i++){
+-  capacityValues.push("(?,?,? ,?,?,'PENDING',0,?,?,?)");
+-  capacityArgs.push(crypto.randomBytes(32).toString('hex'),a,'a'.repeat(64),'b'.repeat(64),queuedIntake.payload_cipher,
+-   Date.now()+600000,Date.now()+1200000,Date.now());
+- }
+- await pool.query('INSERT INTO sales_email_reply_intakes(id,company_id,input_hash,secret_hash,payload_cipher,state,attempts,due_at_ms,expires_at_ms,admitted_at_ms) VALUES '+capacityValues.join(','),capacityArgs);
+- await assert.rejects(admit(parseSalesEmailReply(envelope(crypto.randomUUID()),now)!),{code:'EMAIL_REPLY_CAPACITY'});
+- const firstPage=await intakeStatus();
+- assert.equal(firstPage.items.length,20);
+- assert.ok(firstPage.nextBefore);
+- const secondPage=await readSalesEmailIntakes(pool,a,firstPage.nextBefore);
+- assert.equal(secondPage.items.length,20);
+- assert.equal(secondPage.items.some(row=>firstPage.items.some(prev=>prev.id===row.id)),false);
+- console.log('Sales Email recovery SQL: signed queue admission, encrypted scope, duplicate conflict, disabled/budget/archive gates, backoff and bounded retries, eight concurrent claims, stale write fencing, lost settlement recovery, expiry scrub, rotated secret, swapped cipher, private status and IST report passed.');
+- console.log('Sales Email replies SQL: feature gate, outbound reply address, signed and independently fetched scope, early retry, canonical thread, eight-way replay, opt-out fencing, text bounds, privacy and IST counts passed.');
+- console.log('Sales Email receipts SQL: duplicates and conflicts, exact accepted dispatch and tenant, sender and recipient fences, provider time, secret rotation, inbox status, IST aggregation, hard and soft bounce, independent suppression and privacy passed.');
+- console.log('Sales Email SQL: default off, saved tenant sender, explicit consent and opt-out, exact approved recipient and observation, eight contenders, IST cap, inbox threading anchor, accepted receipt and no resend of uncertain outcomes passed.');
+- console.log('Integration SQL: confirmed transactional save returns actual stable ID, genuine empty/missing reads, encrypted SMTP/login/API fields, null untested timestamp, tenant isolation, missing workspace refusal and affected-row deletion passed.');
+-}catch(error:any){console.log(JSON.stringify({fixture:'integration-persistence',stage,code:error?.code||'ASSERTION',line:error?.stack?.match(/integrationPersistenceSql.test.ts:(\d+)/)?.[1]}));process.exitCode=1;}
+-finally{
+- delete process.env.ENABLE_TENANT_SALES_EMAIL;
+- delete process.env.ENABLE_TENANT_EMAIL_WEBHOOKS;
+- delete process.env.ENABLE_TENANT_EMAIL_REPLIES;
+- delete process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY;
+- for(const id of [a,b]){
+-  for(const table of ['sales_email_reply_intakes','sales_email_receipts','message_dispatch_intents','sales_inbox_messages','sales_contact_permissions','sales_client_policies','leads','company_integrations','autonomous_audit_logs','company_profiles_data','client_operations','agency_clients']){
++ const quotaUsage=(daily=0)=>json({object:'usage',emails:{daily:{used:daily,sent:daily,received:0,limit:100},monthly:{used:daily,sent:daily,received:0,limit:3000}}});
++ let usageReads=0;
++ const dispatch=(c=command,send=transport)=>sendApprovedSalesEmail(pool,owner,a,lead,c,async(url,options)=>{
++  if(String(url)==='https://api.resend.com/usage'){assert.equal(options?.method,'GET');assert.equal(options?.redirect,'error');usageReads++;return quotaUsage();}
++  assert.equal(String(url),'https://api.resend.com/emails');return send(url,options);
++ });
++ let sends=0,providerKey='',providerId='';
++ const transport:typeof fetch=async(url,options)=>{
++  sends++;
++  assert.equal(String(url),'https://api.resend.com/emails');
++  assert.equal(options?.method,'POST');
++  assert.equal(options?.redirect,'error');
++  providerKey=new Headers(options?.headers).get('idempotency-key')||'';
++  assert.match(providerKey,/^[a-f0-9]{64}$/);
++  assert.deepEqual(JSON.parse(String(options?.body)),{from:fromEmail,to:[recipient],subject:command.subject,text:command.text,reply_to:providerKey+'@reply.example.invalid'});
++  providerId=crypto.randomUUID();
++  return json({id:providerId});
++ };
++ delete process.env.ENABLE_TENANT_SALES_EMAIL;
++ await assert.rejects(dispatch(),{code:'SALES_EMAIL_DISABLED'});
++ process.env.ENABLE_TENANT_SALES_EMAIL='true';
++ process.env.ENABLE_TENANT_EMAIL_WEBHOOKS='true';
++ process.env.ENABLE_TENANT_EMAIL_REPLIES='true';
++ await saveSalesPolicy(pool,owner,a,{expectedVersion:'0',policy:{...DEFAULT_SALES_POLICY,quietStart:null,quietEnd:null,dailyMessageCap:1}});
++ delete process.env.RESEND_FREE_QUOTA_CONFIRMED;
++ await assert.rejects(dispatch(),{code:'RESEND_FREE_QUOTA_NOT_CONFIRMED'});
++ assert.equal(usageReads,0);
++ process.env.RESEND_FREE_QUOTA_CONFIRMED='true';
++ await assert.rejects(dispatch(),{code:'CONTACT_PERMISSION_REQUIRED'});
++ await saveContactPermission(pool,owner,a,{expectedVersion:'0',channel:'EMAIL',address:recipient,state:'ALLOWED',evidence:'Explicit customer fixture consent'});
++ assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,null);
++ await assert.rejects(dispatch({...command,recipient:'wrong@example.invalid'}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
++ await assert.rejects(dispatch({...command,senderCheckedAtMs:verified.checkedAtMs-1}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
++ assert.equal(sends,0);
++ const results=await Promise.allSettled(Array.from({length:8},()=>dispatch()));
++ assert.equal(sends,1);
++ assert.ok(results.some(result=>result.status==='fulfilled'&&result.value.status==='API_ACCEPTED'));
++ const acknowledged=await dispatch();
++ assert.deepEqual(acknowledged,{status:'API_ACCEPTED',requestKey:command.requestKey,reused:true});
++ await assert.rejects(dispatch({...command,subject:'Different subject'}),{code:'SALES_EMAIL_REQUEST_CONFLICT'});
++ assert.equal(sends,1);
++ const [outbound]:any=await pool.query("SELECT channel,body,dispatch_key FROM sales_inbox_messages WHERE company_id=? AND lead_id=? AND direction='OUTBOUND'",[a,lead]);
++ assert.deepEqual(outbound,[{channel:'EMAIL',body:command.text,dispatch_key:providerKey}]);
++ await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_DAILY_CAP'});
++
++ await saveSalesPolicy(pool,owner,a,{expectedVersion:'1',policy:{...DEFAULT_SALES_POLICY,quietStart:null,quietEnd:null,dailyMessageCap:4}});
++ const uncertain={...command,requestKey:crypto.randomBytes(32).toString('hex')};
++ const ambiguous:typeof fetch=async()=>{sends++;throw new Error('PRIVATE transport timeout');};
++ assert.equal((await dispatch(uncertain,ambiguous)).status,'UNKNOWN');
++ assert.deepEqual(await dispatch(uncertain,ambiguous),{status:'UNKNOWN',requestKey:uncertain.requestKey,reused:true});
++ assert.equal(sends,2);
++ assert.equal(usageReads,2);
++ const [reserved]:any=await pool.query('SELECT dispatch_key FROM sales_resend_quota_reservations WHERE company_id=?',[a]);
++ assert.equal(reserved.length,2);
++ assert.ok(reserved.some((row:any)=>row.dispatch_key===providerKey));
++ await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_SEND_RECONCILIATION_REQUIRED'});
++ await saveContactPermission(pool,owner,a,{expectedVersion:'1',channel:'EMAIL',address:recipient,state:'OPTED_OUT',evidence:'Customer withdrew fixture consent'});
++ await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_SEND_RECONCILIATION_REQUIRED'});
++ assert.equal(usageReads,2);
++ assert.equal(sends,2);
++ stage='tenant-sales-email-receipts';
++ assert.equal(await readEmailWebhookSecret(pool,a),webhookSecret);
++ assert.equal(await readEmailWebhookSecret(pool,b),null);
++ const now=Date.now();
++ const receipt=(type:string,patch:Record<string,unknown>={},at=now)=>parseSalesEmailReceipt({
++  type,created_at:new Date(at).toISOString(),data:{email_id:providerId,from:fromEmail,to:[recipient],...patch}
++ },now)!;
++ const observe=(id:string,event:ReturnType<typeof receipt>)=>recordSalesEmailReceipt(pool,a,id,event,webhookSecret);
++ const sent=receipt('email.sent');
++ const concurrentReceipts=await Promise.all(Array.from({length:8},()=>observe('msg_sent',sent)));
++ assert.equal(concurrentReceipts.filter(result=>result==='recorded').length,1);
++ assert.equal(concurrentReceipts.filter(result=>result==='duplicate').length,7);
++ await assert.rejects(observe('msg_sent',receipt('email.delivered')),{code:'EMAIL_WEBHOOK_EVENT_CONFLICT'});
++ await assert.rejects(observe('msg_wrong_mailbox',receipt('email.delivered',{to:['other@example.invalid']})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
++ await assert.rejects(observe('msg_wrong_from',receipt('email.delivered',{from:'different@example.invalid'})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
++ await assert.rejects(observe('msg_missing_provider',receipt('email.delivered',{email_id:crypto.randomUUID()})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
++ await assert.rejects(observe('msg_too_early',receipt('email.delivered',{},now-400000)),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
++ await assert.rejects(recordSalesEmailReceipt(pool,a,'msg_key_rotation',sent,'old-secret'),{code:'EMAIL_WEBHOOK_SECRET_CHANGED'});
++ await db.saveCompanyIntegration(b,'transactional_email',{status:'saved',credentials});
++ await assert.rejects(recordSalesEmailReceipt(pool,b,'msg_foreign',sent,webhookSecret),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
++
++ assert.equal(await observe('msg_delivered',receipt('email.delivered')),'recorded');
++ assert.equal(await observe('msg_delivered_second',receipt('email.delivered',{},now+500)),'recorded');
++ assert.equal(await observe('msg_sent_late',receipt('email.sent',{},now+700)),'recorded');
++ const findEmail=async()=>((await readSalesInbox(pool,a)).messages as any[]).find(row=>row.emailDelivery);
++ assert.equal((await findEmail()).emailDelivery.state,'DELIVERED');
++ assert.equal((await findEmail()).emailDelivery.suppressed,false);
++ assert.equal((await findEmail()).metadata.emailSenderHash,undefined);
++ const thread=await readInboxThread(pool,a,lead,undefined,undefined,owner);
++ const threadEmail=thread.messages.find(row=>row.emailDelivery);
++ assert.equal(threadEmail?.emailDelivery.state,'DELIVERED');
++ assert.equal(threadEmail?.metadata.emailSenderHash,undefined);
++ assert.equal((await readSalesInbox(pool,b)).messages.length,0);
++ const report=await readSalesReport(pool,a,platformDateKey(now));
++ assert.equal(report.emailDelivery.SENT,1);
++ assert.equal(report.emailDelivery.DELIVERED,1);
++ assert.equal((await readSalesReport(pool,b,platformDateKey(now))).emailDelivery.DELIVERED,undefined);
++
++ await saveContactPermission(pool,owner,a,{expectedVersion:'2',channel:'EMAIL',address:recipient,state:'ALLOWED',evidence:'Explicit fixture consent restored'});
++ await observe('msg_transient',receipt('email.bounced',{bounce:{type:'Transient',message:'PRIVATE_REASON'}},now+1000));
++ assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,null);
++ assert.equal((await findEmail()).emailDelivery.state,'BOUNCED');
++ assert.equal((await findEmail()).emailDelivery.suppressed,false);
++ await observe('msg_delivered_after_transient',receipt('email.delivered',{},now+1500));
++ assert.equal((await findEmail()).emailDelivery.state,'DELIVERED');
++ await observe('msg_permanent',receipt('email.bounced',{bounce:{type:'Permanent'}}));
++ await observe('msg_complaint',receipt('email.complained'));
++ assert.equal((await findEmail()).emailDelivery.state,'COMPLAINED');
++ assert.equal((await findEmail()).emailDelivery.suppressed,true);
++ assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,'SALES_EMAIL_SUPPRESSED');
++ await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_EMAIL_SUPPRESSED'});
++ assert.equal(sends,2);
++ const [privateJournal]=await pool.query('SELECT * FROM sales_email_receipts WHERE company_id=?',[a]);
++ for(const forbidden of [recipient,fromEmail,webhookSecret,'PRIVATE_REASON',providerId,'msg_complaint']){
++  assert.equal(JSON.stringify(privateJournal).includes(forbidden),false);
++ }
++ stage='tenant-sales-email-replies';
++ const replyAlias=providerKey+'@reply.example.invalid';
++ const envelope=(id:string,from=recipient,to=replyAlias)=>({
++  type:'email.received',created_at:new Date(now).toISOString(),data:{email_id:id,from,to:[to],subject:'UNTRUSTED_WEBHOOK_SUBJECT'}
++ });
++ const replyId=crypto.randomUUID();
++ const reply=parseSalesEmailReply(envelope(replyId),now)!;
++ let reads=0;
++ const receiver=(id:string,text:unknown,override:Record<string,unknown>={}):typeof fetch=>async(url,options)=>{
++  reads++;
++  assert.equal(String(url),'https://api.resend.com/emails/receiving/'+id);
++  assert.equal(options?.method,'GET');
++  assert.equal(options?.redirect,'error');
++  assert.equal(new Headers(options?.headers).get('authorization'),'Bearer '+privateKey);
++  return json({id,from:`Customer <${recipient}>`,to:[replyAlias],text,subject:'Re: fixture',
++   html:'<b>PRIVATE_HTML</b>',attachments:[{filename:'PRIVATE_ATTACHMENT'}],...override});
++ };
++ const receive=(candidate:typeof reply,fetcher=receiver(candidate.providerId,'Thanks for confirming.'))=>
++  recordSalesEmailReply(pool,a,candidate,webhookSecret,fetcher);
++
++ delete process.env.ENABLE_TENANT_EMAIL_REPLIES;
++ assert.equal(await receive(reply),'ignored');
++ process.env.ENABLE_TENANT_EMAIL_REPLIES='true';
++ assert.equal(await recordSalesEmailReply(pool,b,reply,webhookSecret,receiver(replyId,'')),'ignored');
++ assert.equal(await receive(parseSalesEmailReply(envelope(replyId,'different@example.invalid'),now)!),'ignored');
++ assert.equal(await receive(parseSalesEmailReply(envelope(replyId,recipient,providerKey+'@wrong.example.invalid'),now)!),'ignored');
++ await pool.query("UPDATE message_dispatch_intents SET status='IN_PROGRESS' WHERE company_id=? AND request_key=?",[a,providerKey]);
++ await assert.rejects(receive(reply),{code:'EMAIL_REPLY_DISPATCH_UNCONFIRMED'});
++ await pool.query("UPDATE message_dispatch_intents SET status='API_ACCEPTED' WHERE company_id=? AND request_key=?",[a,providerKey]);
++ await pool.query("UPDATE client_operations SET status='ARCHIVED' WHERE company_id=?",[a]);
++ assert.equal(await receive(reply),'ignored');
++ await pool.query("UPDATE client_operations SET status='ACTIVE' WHERE company_id=?",[a]);
++ assert.equal(reads,0);
++ await assert.rejects(receive(reply,receiver(replyId,'Private content',{id:crypto.randomUUID()})),{code:'EMAIL_REPLY_PROVIDER_UNCONFIRMED'});
++ const resultsReply=await Promise.all(Array.from({length:8},()=>receive(reply)));
++ assert.equal(resultsReply.filter(state=>state==='recorded').length,1);
++ assert.equal(resultsReply.filter(state=>state==='duplicate').length,7);
++ const priorReads=reads;
++ assert.equal(await receive(reply),'duplicate');
++ assert.equal(reads,priorReads);
++ await assert.rejects(receive(parseSalesEmailReply(envelope(replyId,recipient,providerKey+'@wrong.example.invalid'),now)!),{code:'EMAIL_REPLY_CONFLICT'});
++
++ const htmlId=crypto.randomUUID();
++ const app=express();
++ app.use('/api/webhooks/resend/:companyId',salesEmailWebhookBodyParser);
++ registerSalesEmailWebhook(app,{pool:async()=>pool,clock:()=>now,replyTransport:receiver(htmlId,null)});
++ const server=app.listen(0,'127.0.0.1');
++ await new Promise<void>(resolve=>server.once('listening',resolve));
++ try{
++  const body=JSON.stringify(envelope(htmlId)),stamp=String(Math.floor(now/1000)),eventId='msg_reply_fixture';
++  const signature=crypto.createHmac('sha256',Buffer.from(webhookSecret.slice(6),'base64')).update(eventId+'.'+stamp+'.'+body).digest('base64');
++  const response=await fetch('http://127.0.0.1:'+(server.address() as {port:number}).port+'/api/webhooks/resend/'+a,{
++   method:'POST',headers:{'content-type':'application/json','svix-id':eventId,'svix-timestamp':stamp,'svix-signature':'v1,'+signature},body,
++  });
++  assert.equal(response.status,200);
++  assert.deepEqual(await response.json(),{status:'recorded'});
++ }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
++
++ const longId=crypto.randomUUID(),optId=crypto.randomUUID();
++ assert.equal(await receive(parseSalesEmailReply(envelope(longId),now)!,receiver(longId,'😀'.repeat(8100))),'recorded');
++ const optReply=parseSalesEmailReply(envelope(optId),now)!;
++ assert.equal(await receive(optReply,receiver(optId,'UNSUBSCRIBE!')),'recorded');
++ assert.equal(await receive(optReply,receiver(optId,'UNSUBSCRIBE!')),'duplicate');
++ const [permissionRows]:any=await pool.query("SELECT channel,state,CAST(revision AS CHAR) version FROM sales_contact_permissions WHERE company_id=?",[a]);
++ assert.deepEqual(permissionRows,[{channel:'EMAIL',state:'OPTED_OUT',version:'4'}]);
++
++ const inbox=(await readSalesInbox(pool,a)).messages;
++ const visibleReplies=inbox.filter(row=>row.metadata?.verifiedEmailReply);
++ assert.equal(visibleReplies.length,4);
++ assert.ok(visibleReplies.every(row=>row.lead_id===lead&&/^[a-f0-9]{64}$/.test(row.metadata.replyToMessageId)));
++ assert.equal(visibleReplies.some(row=>row.body==='Plain-text reply unavailable.'&&row.metadata.textAvailable===false),true);
++ const truncated=visibleReplies.find(row=>row.metadata.truncated);
++ assert.equal(Array.from(truncated!.body).length,8000);
++ const replyThread=await readInboxThread(pool,a,lead,undefined,undefined,owner);
++ assert.equal(replyThread.messages.filter(row=>row.metadata?.verifiedEmailReply).length,4);
++ for(const privateValue of ['PRIVATE_HTML','PRIVATE_ATTACHMENT','UNTRUSTED_WEBHOOK_SUBJECT','emailReplyInputHash','emailReplyAddressHash',replyAlias,replyId]){
++  assert.equal(JSON.stringify([inbox,replyThread]).includes(privateValue),false);
++ }
++ assert.deepEqual((await readSalesReport(pool,a,platformDateKey(now))).emailReplies,{replies:4,optOuts:1});
++ assert.deepEqual((await readSalesReport(pool,b,platformDateKey(now))).emailReplies,{replies:0,optOuts:0});
++ assert.equal(sends,2);
++ stage='tenant-sales-email-recovery';
++ const queuedId=crypto.randomUUID(),queuedReply=parseSalesEmailReply(envelope(queuedId),now)!;
++ const admit=(candidate=queuedReply)=>admitSalesEmailReply(pool,a,candidate,webhookSecret);
++ const worker=(fetcher:typeof fetch=receiver(queuedId,'Recovered reply.'))=>recoverSalesEmailReplies(pool,()=>true,fetcher);
++ await assert.rejects(admit(),{code:'EMAIL_REPLY_RECOVERY_UNAVAILABLE'});
++ process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY='true';
++
++ await pool.query("UPDATE message_dispatch_intents SET status='IN_PROGRESS' WHERE company_id=? AND request_key=?",[a,providerKey]);
++ const queueApp=express();
++ queueApp.use('/api/webhooks/resend/:companyId',salesEmailWebhookBodyParser);
++ registerSalesEmailWebhook(queueApp,{pool:async()=>pool,clock:()=>now,replyTransport:async()=>{throw new Error('No synchronous provider fetch');}});
++ const queueServer=queueApp.listen(0,'127.0.0.1');
++ await new Promise<void>(resolve=>queueServer.once('listening',resolve));
++ try{
++  const body=JSON.stringify(envelope(queuedId)),stamp=String(Math.floor(now/1000)),eventId='msg_queued_reply_fixture';
++  const signature=crypto.createHmac('sha256',Buffer.from(webhookSecret.slice(6),'base64')).update(eventId+'.'+stamp+'.'+body).digest('base64');
++  const response=await fetch('http://127.0.0.1:'+(queueServer.address() as {port:number}).port+'/api/webhooks/resend/'+a,{
++   method:'POST',headers:{'content-type':'application/json','svix-id':eventId,'svix-timestamp':stamp,'svix-signature':'v1,'+signature},body,
++  });
++  assert.equal(response.status,200);
++  assert.deepEqual(await response.json(),{status:'queued'});
++ }finally{await new Promise<void>(resolve=>queueServer.close(()=>resolve()));}
++ assert.deepEqual(await Promise.all(Array.from({length:8},()=>admit())),Array(8).fill('duplicate'));
++ await assert.rejects(admit(parseSalesEmailReply(envelope(queuedId,recipient,providerKey+'@wrong.example.invalid'),now)!),{code:'EMAIL_REPLY_CONFLICT'});
++ const [startRow]:any=await pool.query("SELECT id,payload_cipher FROM sales_email_reply_intakes WHERE company_id=? AND state='PENDING'",[a]);
++ assert.equal(startRow.length,1);
++ assert.match(startRow[0].payload_cipher,/^enc:v1:/);
++ assert.equal(startRow[0].payload_cipher.includes(recipient),false);
++ assert.equal(startRow[0].payload_cipher.includes(replyAlias),false);
++ const queuedIntake=startRow[0];
++ const intakeStatus=()=>readSalesEmailIntakes(pool,a);
++ assert.equal((await intakeStatus()).items[0].state,'PENDING');
++ assert.equal((await readSalesEmailIntakes(pool,b)).items.length,0);
++ for(const hidden of [recipient,replyAlias,queuedId,'payload_cipher','input_hash','secret_hash','claim_token']){
++  assert.equal(JSON.stringify(await intakeStatus()).includes(hidden),false);
++ }
++ assert.equal((await readSalesReport(pool,a,platformDateKey(Date.now()))).emailReplyIntake.backlog.pending,1);
++ assert.equal((await recoverSalesEmailReplies(pool,()=>false)).state,'IDLE');
++ delete process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY;
++ assert.equal((await worker()).state,'IDLE');
++ process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY='true';
++ await pool.query("UPDATE client_operations SET status='ARCHIVED' WHERE company_id=?",[a]);
++ assert.equal((await worker()).state,'IDLE');
++ await pool.query("UPDATE client_operations SET status='ACTIVE' WHERE company_id=?",[a]);
++ const beforeFailure=reads;
++ assert.equal((await worker()).state,'PENDING');
++ assert.equal((await intakeStatus()).items[0].reason,'DISPATCH_UNCONFIRMED');
++ assert.equal(reads,beforeFailure);
++ await pool.query("UPDATE message_dispatch_intents SET status='API_ACCEPTED' WHERE company_id=? AND request_key=?",[a,providerKey]);
++ await pool.query('UPDATE sales_email_reply_intakes SET due_at_ms=0 WHERE id=?',[queuedIntake.id]);
++ assert.equal((await worker(async()=>{reads++;throw new Error('PRIVATE_NETWORK_ERROR');})).state,'PENDING');
++ assert.equal((await intakeStatus()).items[0].reason,'PROVIDER_UNAVAILABLE');
++ assert.equal((await worker()).state,'IDLE');
++ assert.equal(reads,beforeFailure+1);
++ const due=(id=queuedIntake.id)=>pool.query('UPDATE sales_email_reply_intakes SET due_at_ms=0 WHERE id=?',[id]);
++ await due();
++ const contenders=await Promise.all(Array.from({length:8},()=>worker()));
++ assert.equal(contenders.filter(result=>result.state==='RECORDED').length,1);
++ assert.equal(reads,beforeFailure+2);
++ const [settledRows]:any=await pool.query('SELECT state,payload_cipher,claim_token FROM sales_email_reply_intakes WHERE id=?',[queuedIntake.id]);
++ assert.deepEqual(settledRows,[{state:'RECORDED',payload_cipher:null,claim_token:null}]);
++ await pool.query("UPDATE sales_email_reply_intakes SET state='RUNNING',payload_cipher=?,due_at_ms=0,attempts=6 WHERE id=?",[queuedIntake.payload_cipher,queuedIntake.id]);
++ assert.equal((await worker()).state,'RECORDED');
++ assert.equal(reads,beforeFailure+2);
++
++ const intakeId=(id:string)=>crypto.createHash('sha256').update('email-reply-intake:'+a+':'+id).digest('hex');
++ const staleId=crypto.randomUUID();
++ await admit(parseSalesEmailReply(envelope(staleId),now)!);
++ assert.equal((await worker(async(url,options)=>{
++  await due(intakeId(staleId));
++  return receiver(staleId,'Stale response must not write.')(url,options);
++ })).state,'IDLE');
++ assert.equal((await readSalesInbox(pool,a)).messages.some(row=>row.body==='Stale response must not write.'),false);
++ assert.equal((await worker(receiver(staleId,'Reclaimed reply.'))).state,'RECORDED');
++
++ const budgetId=crypto.randomUUID();
++ await admit(parseSalesEmailReply(envelope(budgetId),now)!);
++ await pool.query('UPDATE sales_email_reply_intakes SET attempts=5 WHERE id=?',[intakeId(budgetId)]);
++ assert.equal((await worker(async()=>{throw new Error('PRIVATE_NETWORK_ERROR');})).state,'FAILED');
++ const [failedRows]:any=await pool.query('SELECT payload_cipher,reason FROM sales_email_reply_intakes WHERE id=?',[intakeId(budgetId)]);
++ assert.deepEqual(failedRows,[{payload_cipher:null,reason:'PROVIDER_UNAVAILABLE'}]);
++
++ const expiryId=crypto.randomUUID();
++ await admit(parseSalesEmailReply(envelope(expiryId),now)!);
++ await pool.query('UPDATE sales_email_reply_intakes SET expires_at_ms=1 WHERE id=?',[intakeId(expiryId)]);
++ assert.equal((await worker()).state,'EXPIRED');
++ const [expiredRows]:any=await pool.query('SELECT payload_cipher,reason FROM sales_email_reply_intakes WHERE id=?',[intakeId(expiryId)]);
++ assert.deepEqual(expiredRows,[{payload_cipher:null,reason:'EXPIRED'}]);
++ const rotationId=crypto.randomUUID();
++ await admit(parseSalesEmailReply(envelope(rotationId),now)!);
++ await save({resendWebhookSecret:'whsec_'+crypto.randomBytes(32).toString('base64')});
++ assert.equal((await worker(receiver(rotationId,'Rotated secret must not write.'))).state,'FAILED');
++ const [changedRows]:any=await pool.query('SELECT reason,payload_cipher FROM sales_email_reply_intakes WHERE id=?',[intakeId(rotationId)]);
++ assert.deepEqual(changedRows,[{reason:'CONFIGURATION_CHANGED',payload_cipher:null}]);
++ await save();
++ const tamperId=crypto.randomUUID();
++ await admit(parseSalesEmailReply(envelope(tamperId),now)!);
++ await pool.query('UPDATE sales_email_reply_intakes SET payload_cipher=? WHERE id=?',[queuedIntake.payload_cipher,intakeId(tamperId)]);
++ assert.equal((await worker(receiver(tamperId,'Swapped payload must not write.'))).state,'FAILED');
++ const [swappedRows]:any=await pool.query('SELECT reason,payload_cipher FROM sales_email_reply_intakes WHERE id=?',[intakeId(tamperId)]);
++ assert.deepEqual(swappedRows,[{reason:'PAYLOAD_INVALID',payload_cipher:null}]);
++
++ const activity=(await readSalesReport(pool,a,platformDateKey(Date.now()))).emailReplyIntake;
++ assert.equal(activity.activity.admitted,6);
++ assert.equal(activity.activity.recorded,2);
++ assert.equal(activity.activity.failed,3);
++ assert.equal(activity.activity.expired,1);
++ assert.deepEqual(activity.backlog,{pending:0,running:0});
++ assert.deepEqual((await readSalesReport(pool,b,platformDateKey(Date.now()))).emailReplyIntake.backlog,{pending:0,running:0});
++ await assert.rejects(readSalesEmailIntakes(pool,b,queuedIntake.id),{code:'EMAIL_REPLY_CURSOR_CHANGED'});
++ const capacityValues:string[]=[],capacityArgs:any[]=[];
++ for(let i=0;i<100;i++){
++  capacityValues.push("(?,?,? ,?,?,'PENDING',0,?,?,?)");
++  capacityArgs.push(crypto.randomBytes(32).toString('hex'),a,'a'.repeat(64),'b'.repeat(64),queuedIntake.payload_cipher,
++   Date.now()+600000,Date.now()+1200000,Date.now());
++ }
++ await pool.query('INSERT INTO sales_email_reply_intakes(id,company_id,input_hash,secret_hash,payload_cipher,state,attempts,due_at_ms,expires_at_ms,admitted_at_ms) VALUES '+capacityValues.join(','),capacityArgs);
++ await assert.rejects(admit(parseSalesEmailReply(envelope(crypto.randomUUID()),now)!),{code:'EMAIL_REPLY_CAPACITY'});
++ const firstPage=await intakeStatus();
++ assert.equal(firstPage.items.length,20);
++ assert.ok(firstPage.nextBefore);
++ const secondPage=await readSalesEmailIntakes(pool,a,firstPage.nextBefore);
++ assert.equal(secondPage.items.length,20);
++ assert.equal(secondPage.items.some(row=>firstPage.items.some(prev=>prev.id===row.id)),false);
++ console.log('Sales Email recovery SQL: signed queue admission, encrypted scope, duplicate conflict, disabled/budget/archive gates, backoff and bounded retries, eight concurrent claims, stale write fencing, lost settlement recovery, expiry scrub, rotated secret, swapped cipher, private status and IST report passed.');
++ console.log('Sales Email replies SQL: feature gate, outbound reply address, signed and independently fetched scope, early retry, canonical thread, eight-way replay, opt-out fencing, text bounds, privacy and IST counts passed.');
++ console.log('Sales Email receipts SQL: duplicates and conflicts, exact accepted dispatch and tenant, sender and recipient fences, provider time, secret rotation, inbox status, IST aggregation, hard and soft bounce, independent suppression and privacy passed.');
++ console.log('Sales Email SQL: default off, saved tenant sender, explicit consent and opt-out, exact approved recipient and observation, eight contenders, IST cap, inbox threading anchor, accepted receipt and no resend of uncertain outcomes passed.');
++ console.log('Integration SQL: confirmed transactional save returns actual stable ID, genuine empty/missing reads, encrypted SMTP/login/API fields, null untested timestamp, tenant isolation, missing workspace refusal and affected-row deletion passed.');
++}catch(error:any){console.log(JSON.stringify({fixture:'integration-persistence',stage,code:error?.code||'ASSERTION',line:error?.stack?.match(/integrationPersistenceSql.test.ts:(\d+)/)?.[1]}));process.exitCode=1;}
++finally{
++ delete process.env.RESEND_FREE_QUOTA_CONFIRMED;
++ delete process.env.ENABLE_TENANT_SALES_EMAIL;
++ delete process.env.ENABLE_TENANT_EMAIL_WEBHOOKS;
++ delete process.env.ENABLE_TENANT_EMAIL_REPLIES;
++ delete process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY;
++ for(const id of [a,b]){
++  for(const table of ['sales_resend_quota_reservations','sales_email_reply_intakes','sales_email_receipts','message_dispatch_intents','sales_inbox_messages','sales_contact_permissions','sales_client_policies','leads','company_integrations','autonomous_audit_logs','company_profiles_data','client_operations','agency_clients']){
+    await pool.query(`DELETE FROM ${table} WHERE company_id=?`,[id]);
+   }
+   await pool.query('DELETE FROM companies WHERE id=?',[id]);
