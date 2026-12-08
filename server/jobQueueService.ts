@@ -1,3 +1,4 @@
+import {scopedExecutionBlockFromPool} from './scopedExecutionStop';
 import {normalizeRankGrid} from './observationStore';
 import {recoverSalesEmailReplies} from './salesEmailReplyIntakes';
 import {executeReportCapture,recoverReportCaptures,admitReportCaptures} from './reportCaptureSchedule';
@@ -106,6 +107,10 @@ export async function executeJob(
     };
     if(isGlobalEmergencyStopActive())return await defer('GLOBAL_EMERGENCY_STOP');
     const operationsPool=await getDbPool();if(operationsPool&&await clientArchived(operationsPool,companyId))return await defer('CLIENT_ARCHIVED');
+    // Before the one-shot prospect boundary, a stopped job is deferred rather than consumed.
+    if(operationsPool&&['sales_prospect_email_send','sales_prospect_email_prepare'].includes(jobType)&&job.result==null){
+      const pause=await scopedExecutionBlockFromPool(operationsPool,companyId,['email']);if(pause)return await defer(pause);
+    }
     switch (jobType) {
       case 'report_snapshot_capture':{const pool=await getDbPool();if(!pool)throw new Error('REPORT_CAPTURE_STORAGE_UNAVAILABLE');return await executeReportCapture(pool,job);}
       case 'whatsapp_intake_replay': {const pool=await getDbPool();if(!pool)throw new Error('INTAKE_STORAGE_UNAVAILABLE');return await executeWhatsAppIntakeReplay(pool,job);}

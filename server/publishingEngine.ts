@@ -467,7 +467,7 @@ export async function executePublishingJob(
   try {
     const admission = await claimPublishingDispatch(post.id, companyId,publishingSourceVersion(post),options?.actionOwner);
     if (!admission.acquired) {
-      const deferredReason=admission.status==='QUOTA_EXHAUSTED'?'PUBLICATION_QUOTA_EXHAUSTED' as const:['PUBLICATION_PAUSED','PUBLICATION_CHANNEL_PAUSED'].includes(admission.status)?admission.status as 'PUBLICATION_PAUSED'|'PUBLICATION_CHANNEL_PAUSED':undefined;
+      const deferredReason=admission.status==='QUOTA_EXHAUSTED'?'PUBLICATION_QUOTA_EXHAUSTED' as const:['PUBLICATION_PAUSED','PUBLICATION_CHANNEL_PAUSED','AGENCY_EXECUTION_PAUSED','CLIENT_EXECUTION_PAUSED','CHANNEL_EXECUTION_PAUSED','GLOBAL_EMERGENCY_STOP','EXECUTION_CONTROLS_UNAVAILABLE'].includes(admission.status)?admission.status as import('./queueSql').PauseReason:undefined;
       const state = (deferredReason || ['SOURCE_CHANGED','APPROVAL_REQUIRED'].includes(admission.status)) ? 'FAILED' : admission.status === 'PUBLISHED' ? 'SKIPPED_ALREADY_PUBLISHED' : admission.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'UNKNOWN';
       return { deferredReason,postId:post.id,companyId,status:state,overallStatus:state,finalPostStatus:post.status,platformResults:[],
         message:admission.status==='QUOTA_EXHAUSTED'?'Daily publishing admission limit reached. Retry on the next IST day or review the configured limit.':deferredReason?'Publishing paused by workspace/channel controls.':admission.status==='APPROVAL_REQUIRED'?'Approval required for the current content, schedule and publishing policy. Request approval, then approve for scheduled publishing.':'Durable publishing claim blocks duplicate dispatch; inspect current outcome before retrying',executedAt:new Date().toISOString() };

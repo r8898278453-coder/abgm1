@@ -1,3 +1,5 @@
+import {scopedExecutionBlock} from './scopedExecutionStop';
+import {isGlobalEmergencyStopActive} from './executionStop';
 import {createHash} from 'node:crypto';
 import type {DbAutonomousAction} from './db';
 import {recordPlatformSettlement,type PlatformOutcome} from './platformDailyReporting';
@@ -37,7 +39,10 @@ export async function claimSqlPublishing(pool: Pool, claim: PublishingClaim, exp
     await connection.query("INSERT INTO publication_execution_controls (company_id,paused_channels) VALUES (?,'[]') ON DUPLICATE KEY UPDATE company_id = VALUES(company_id)",[claim.companyId]);
     const controls=await readScopedPublicationControlsFromSql(connection,claim.companyId);
     let targets=source[0].platforms;try{if(typeof targets==='string')targets=JSON.parse(targets);}catch{throw new Error('INVALID_PUBLISHING_TARGETS');}
-    const scoped=scopedPublicationBlock(controls,Array.isArray(targets)&&targets.length?targets:[source[0].channel || 'google']);
+    const channels=Array.isArray(targets)&&targets.length?targets:[source[0].channel || 'google'];
+    const stop=isGlobalEmergencyStopActive()?'GLOBAL_EMERGENCY_STOP':await scopedExecutionBlock(connection,claim.companyId,channels);
+    if(stop){await connection.commit();return {acquired:false,status:stop};}
+    const scoped=scopedPublicationBlock(controls,channels);
     if(scoped){await connection.commit();return {acquired:false,status:scoped};}
     if(!await reservePublicationQuota(connection,claim.companyId,claim.postId,claim.token,controls.dailyPostLimit)){
       await connection.commit();return {acquired:false,status:'QUOTA_EXHAUSTED'};
