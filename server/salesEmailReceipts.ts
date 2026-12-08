@@ -1,3 +1,4 @@
+import {agencyAudit} from './agencyRoutes';
 import {decryptCredentialsObject} from './db';
 import {prospectEvidenceEnabled} from './salesProspectEvidencePolicy';
 import {exitProspectEmailReviews} from './salesWorkflowLifecycle';
@@ -88,6 +89,7 @@ export async function recordSalesEmailReceipt(pool:Pool,company:string,eventId:s
   await sql.query(`INSERT INTO sales_email_receipts(company_id,event_hash,input_hash,dispatch_key,contact_hash,event_type,occurred_at_ms,suppresses)
     VALUES (?,?,?,?,?,?,?,?)`,[company,eventHash,inputHash,match.request_key,receipt.contact,receipt.kind,receipt.occurredAtMs,Number(receipt.suppresses)]);
   if(receipt.suppresses&&prospectEvidenceEnabled())await exitProspectEmailReviews(sql,company,receipt.contact,'SALES_EMAIL_SUPPRESSED');
+  await agencyAudit(sql,company,'email-receipt-worker','EMAIL_DELIVERY_RECEIPT_RECORDED',{eventFingerprint:eventHash,dispatchKey:match.request_key,providerFingerprint:salesHash(receipt.providerId),eventType:receipt.kind,suppresses:receipt.suppresses});
   await sql.commit();
   return 'recorded';
  }catch(error){await sql.rollback();throw error;}

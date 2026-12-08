@@ -1,3 +1,4 @@
+import {reserveResendFreeQuota} from '../../server/resendFreeQuota';
 import {approvalRecordPayload} from '../../server/prospectEmailApprovalRecord';
 import {prospectEmailDraftReviewHash,type ApprovalReviewScope} from '../../server/prospectEmailApprovalPolicy';
 import {admitSalesEmailReply,recoverSalesEmailReplies,readSalesEmailIntakes} from '../../server/salesEmailReplyIntakes';
@@ -226,6 +227,18 @@ try{
  await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_SEND_RECONCILIATION_REQUIRED'});
  assert.equal(usageReads,2);
  assert.equal(sends,2);
+ stage='resend-stop-during-usage';
+ const stopSetting='execution-stop:v1:client:'+a,stopKey=crypto.randomBytes(32).toString('hex');
+ try{
+  const stopped=await reserveResendFreeQuota(pool,a,stopKey,privateKey,async(url,options)=>{
+   assert.equal(String(url),'https://api.resend.com/usage');assert.equal(options?.method,'GET');
+   await pool.query("INSERT INTO system_settings(setting_key,setting_value,setting_type,is_public) VALUES (?,?,'json',0)",[stopSetting,JSON.stringify({version:'1',paused:false,channels:['email']})]);
+   return quotaUsage();
+  });
+  assert.deepEqual(stopped,{reserved:false,reason:'CHANNEL_EXECUTION_PAUSED'});
+  const [slots]:any=await pool.query('SELECT dispatch_key FROM sales_resend_quota_reservations WHERE company_id=? AND dispatch_key=?',[a,stopKey]);assert.equal(slots.length,0);
+ }finally{await pool.query('DELETE FROM system_settings WHERE setting_key=?',[stopSetting]);}
+ console.log('Resend quota SQL: channel stop during provider usage read prevents durable reservation.');
  stage='tenant-sales-email-receipts';
  assert.equal(await readEmailWebhookSecret(pool,a),webhookSecret);
  assert.equal(await readEmailWebhookSecret(pool,b),null);
@@ -238,6 +251,16 @@ try{
  const concurrentReceipts=await Promise.all(Array.from({length:8},()=>observe('msg_sent',sent)));
  assert.equal(concurrentReceipts.filter(result=>result==='recorded').length,1);
  assert.equal(concurrentReceipts.filter(result=>result==='duplicate').length,7);
+ const eventFingerprint=crypto.createHash('sha256').update('msg_sent').digest('hex');
+ const [receiptAudit]:any=await pool.query("SELECT details FROM autonomous_audit_logs WHERE company_id=? AND event_type='AGENCY_EMAIL_DELIVERY_RECEIPT_RECORDED' AND JSON_UNQUOTE(JSON_EXTRACT(details,'$.eventFingerprint'))=?",[a,eventFingerprint]);
+ assert.equal(receiptAudit.length,1);const savedAudit=JSON.parse(receiptAudit[0].details);assert.equal(savedAudit.dispatchKey,providerKey);assert.equal(savedAudit.providerFingerprint,crypto.createHash('sha256').update(providerId).digest('hex'));
+ assert.ok(!JSON.stringify(receiptAudit).includes(recipient));assert.ok(!JSON.stringify(receiptAudit).includes(providerId));
+ const auditFault=new Proxy(pool,{get(target,property){if(property==='getConnection')return async()=>{const c=await target.getConnection();return new Proxy(c,{get(t,k){if(k==='query')return async(q:string,v:any[])=>{if(q.startsWith('INSERT INTO autonomous_audit_logs')&&v[4]==='AGENCY_EMAIL_DELIVERY_RECEIPT_RECORDED')throw Error('fixture delivery audit fault');return t.query(q,v);};const value=Reflect.get(t,k);return typeof value==='function'?value.bind(t):value;}});};const value=Reflect.get(target,property);return typeof value==='function'?value.bind(target):value;}});
+ await assert.rejects(recordSalesEmailReceipt(auditFault,a,'msg_atomic_receipt',sent,webhookSecret),/fixture delivery audit fault/);
+ const [rolledReceipt]:any=await pool.query('SELECT event_hash FROM sales_email_receipts WHERE company_id=? AND event_hash=?',[a,crypto.createHash('sha256').update('msg_atomic_receipt').digest('hex')]);assert.equal(rolledReceipt.length,0);
+ // Retry the same failed audit using the original event identity; use SENT to preserve distinct dispatch counts.
+ assert.equal(await observe('msg_atomic_receipt',sent),'recorded');
+ console.log('Email receipt SQL: atomic receipt/audit rollback, exact retry, one event for concurrent receipt and metadata-only correlation passed.');
  await assert.rejects(observe('msg_sent',receipt('email.delivered')),{code:'EMAIL_WEBHOOK_EVENT_CONFLICT'});
  await assert.rejects(observe('msg_wrong_mailbox',receipt('email.delivered',{to:['other@example.invalid']})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});
  await assert.rejects(observe('msg_wrong_from',receipt('email.delivered',{from:'different@example.invalid'})),{code:'EMAIL_WEBHOOK_DISPATCH_UNCONFIRMED'});

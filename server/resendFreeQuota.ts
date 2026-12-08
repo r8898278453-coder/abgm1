@@ -1,3 +1,5 @@
+import {scopedExecutionBlock} from './scopedExecutionStop';
+import {isGlobalEmergencyStopActive} from './executionStop';
 import {localProviderJson} from './localProviderJson';
 import {parseResendFreeUsage,quotaBlock,RESEND_FREE_QUOTA,type QuotaUsage} from './resendFreeQuotaPolicy';
 
@@ -23,6 +25,7 @@ export async function readResendFreeUsage(key:string,transport:typeof fetch=fetc
 export async function reserveResendFreeQuota(pool:QuotaPool,company:string,dispatchKey:string,key:string,transport:typeof fetch=fetch):Promise<QuotaReservation>{
  if(!resendFreeQuotaConfirmed())return denied('RESEND_FREE_QUOTA_NOT_CONFIRMED');
  if(!identity.test(company)||!hash.test(dispatchKey))return denied('RESEND_QUOTA_SCOPE_INVALID');
+ if(isGlobalEmergencyStopActive())return denied('GLOBAL_EMERGENCY_STOP');
  let sql:QuotaConnection|undefined,locked=false,transaction=false,discard=false;
  try{
   sql=await pool.getConnection();
@@ -31,9 +34,13 @@ export async function reserveResendFreeQuota(pool:QuotaPool,company:string,dispa
   // A lost acknowledgement may have committed a reservation. Never re-reserve or resend that key.
   const [[prior]]=await sql.query('SELECT 1 present FROM sales_resend_quota_reservations WHERE company_id=? AND dispatch_key=?',[company,dispatchKey]);
   if(prior)return denied('RESEND_QUOTA_REQUEST_ALREADY_RESERVED');
+  const preflight=isGlobalEmergencyStopActive()?'GLOBAL_EMERGENCY_STOP':await scopedExecutionBlock(sql,company,['email']);if(preflight)return denied(preflight);
   let usage:QuotaUsage;try{usage=await readResendFreeUsage(key,transport);}catch{return denied('RESEND_USAGE_OR_FREE_PLAN_UNCONFIRMED');}
   if(!resendFreeQuotaConfirmed())return denied('RESEND_FREE_QUOTA_NOT_CONFIRMED');
   await sql.beginTransaction();transaction=true;
+  const [[owner]]=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(owner?.id!==company)return denied('RESEND_QUOTA_SCOPE_INVALID');
+  const [[operations]]=await sql.query('SELECT status FROM client_operations WHERE company_id=?',[company]);if(operations?.status!=='ACTIVE')return denied('CLIENT_ARCHIVED');
+  const stop=isGlobalEmergencyStopActive()?'GLOBAL_EMERGENCY_STOP':await scopedExecutionBlock(sql,company,['email']);if(stop)return denied(stop);
   const [[clock]]=await sql.query('SELECT CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED) nowMs,IS_USED_LOCK(?)=CONNECTION_ID() ownsLock',[RESEND_QUOTA_LOCK]);
   if(Number(clock?.ownsLock)!==1)throw Error('RESEND_QUOTA_LOCK_LOST');
   const now=number(clock?.nowMs);if(now<=RESEND_FREE_QUOTA.monthMs)throw Error('RESEND_QUOTA_CLOCK_INVALID');
@@ -44,6 +51,7 @@ export async function reserveResendFreeQuota(pool:QuotaPool,company:string,dispa
     FROM sales_resend_quota_reservations WHERE reserved_at_ms>=?`,[day,company,day,company,month]);
   const reason=quotaBlock(usage,{globalDay:number(r?.globalDay),globalMonth:number(r?.globalMonth),tenantDay:number(r?.tenantDay),tenantMonth:number(r?.tenantMonth)});
   if(reason)return denied(reason);
+  if(isGlobalEmergencyStopActive())return denied('GLOBAL_EMERGENCY_STOP');
   const [write]=await sql.query('INSERT INTO sales_resend_quota_reservations(company_id,dispatch_key,reserved_at_ms) VALUES (?,?,?)',[company,dispatchKey,now]);
   if(write?.affectedRows!==1)throw Error('RESEND_QUOTA_WRITE_UNCONFIRMED');
   await sql.commit();transaction=false;return {reserved:true};
