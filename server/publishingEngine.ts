@@ -380,7 +380,7 @@ async function dispatchPlatformWithRetry(
  */
 export async function executePublishingJob(
   postOrOptions: DbContentPost | { postId: string; companyId?: string; platform?: string; payload?: any; platforms?: string[] },
-  options?: { force?: boolean; triggeredBy?: string; expectedVersion?:string; executionMode?:PublicationExecutionMode; actionOwner?:PublicationActionOwner }
+  options?: { force?: boolean; triggeredBy?: string; expectedVersion?:string; executionMode?:PublicationExecutionMode; actionOwner?:PublicationActionOwner; beforeProvider?:()=>Promise<boolean> }
 ): Promise<PublishingJobResult> {
   let post: DbContentPost;
   if ('postId' in postOrOptions && !('title' in postOrOptions)) {
@@ -426,9 +426,10 @@ export async function executePublishingJob(
   post=storedPost;
   if(post.status==='pending_approval')return {postId:post.id,companyId,status:'FAILED',overallStatus:'FAILED',finalPostStatus:post.status,platformResults:[],message:'Approve the stored post before publishing',executedAt:new Date().toISOString()};
 
-  const canStart=async()=>!(await publishingExecutionBlock(companyId,options?.executionMode || 'manual',post.platforms?.length?post.platforms:[post.channel || 'google']))&&await calendarAttachmentPublishingAllowed(post);
+  const canStart=async()=>!(await publishingExecutionBlock(companyId,options?.executionMode || 'manual',post.platforms?.length?post.platforms:[post.channel || 'google']))&&await calendarAttachmentPublishingAllowed(post)&&(!options?.beforeProvider||await options.beforeProvider());
   const executionBlock=await publishingExecutionBlock(companyId,options?.executionMode || 'manual',post.platforms?.length?post.platforms:[post.channel || 'google']);
   if(executionBlock)return {deferredReason:executionBlock,postId:post.id,companyId,status:'FAILED',overallStatus:'FAILED',finalPostStatus:post.status,platformResults:[],message:`Publishing blocked: ${executionBlock}`,executedAt:new Date().toISOString()};
+  if(options?.beforeProvider&&!await options.beforeProvider())return {postId:post.id,companyId,status:'FAILED',overallStatus:'FAILED',finalPostStatus:post.status,platformResults:[],message:'Current approved business knowledge requires review before publishing',executedAt:new Date().toISOString()};
   const idempotencyKey = `pub_${post.id}`;
 
   // 1. Check if post is already marked published
