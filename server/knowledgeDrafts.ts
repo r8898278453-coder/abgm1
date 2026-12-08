@@ -20,6 +20,29 @@ export function buildKnowledgeDraftContext(company:string,facts:KnowledgeFact[])
  const fingerprint=crypto.createHash('sha256').update(JSON.stringify({company,facts:[...facts].sort((a,b)=>a.id.localeCompare(b.id))})).digest('hex');
  return{prompt,refs,blockedKeys,fingerprint,approvedCount:approved.length};
 }
+/** Deterministic autonomous drafts share the same governed facts as model-backed
+ * consumers. Matched facts are internal review data, never injected into automatic
+ * public replies, posts or greetings. Pricing terms are kept verbatim for review. */
+export function autonomousDraftKnowledge(company:string,facts:KnowledgeFact[],topic:string){
+ const context=buildKnowledgeDraftContext(company,facts);
+ const matching=matchingGovernedFactGroups(topic,facts);
+ const reviewFacts=matching.flatMap(group=>group.conflict?[]:group.approved.slice(0,1))
+  .sort((a,b)=>a.key.localeCompare(b.key))
+  .map(f=>({id:f.id,version:f.version,key:f.key,value:f.value,origin:f.origin,sourceId:f.sourceId,sourceVersion:f.sourceVersion}));
+ const relatedBlocked=matching.filter(group=>group.conflict||!group.approved.length).length;
+ return{mode:'APPROVED_FACTS_ONLY' as const,fingerprint:context.fingerprint,approvedCount:context.approvedCount,
+  relatedBlocked,reviewFacts,requiresReview:relatedBlocked>0||reviewFacts.length>0,outputVerified:false as const};
+}
+
+export async function autonomousDraftKnowledgeCurrent(company:string,binding:unknown,pool:Pool|null){
+ // Pre-existing actions have no binding; preserve their existing execution controls.
+ if(binding===undefined)return true;
+ if(!pool||!binding||typeof binding!=='object'||!('fingerprint' in binding)||
+   typeof binding.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(binding.fingerprint))return false;
+ try{return buildKnowledgeDraftContext(company,await readKnowledgeFacts(pool,company)).fingerprint===binding.fingerprint;}
+ catch{return false;}
+}
+
 const statedAmountPattern = /\b(?:INR|USD|EUR|GBP)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|lakh|crore|million)\b)?/gi;
 
 function currencyText(text: string): string {
