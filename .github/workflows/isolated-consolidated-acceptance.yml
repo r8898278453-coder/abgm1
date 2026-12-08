@@ -16,11 +16,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Apply consolidated patch to disposable checkout
+      - name: Verify checked-in implementation
         run: |
-          git apply --check .ci/consolidated-acceptance.patch
-          git apply .ci/consolidated-acceptance.patch
           git diff --check
+          test -f server/migrations/069_sales_prospect_email_approvals.ts
+          test -f server/prospectEmailSingleSend.ts
       - name: Install Node 22
         uses: actions/setup-node@v4
         with:

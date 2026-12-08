@@ -1,4 +1,6 @@
 import {boundDailyDigestMessage} from './dailyWorkDigest';
+import {boundConversionDigest} from './prospectConversionDigestPolicy';
+import {getProspectConversionDigest,admitProspectConversionDigest} from './prospectConversionDigestService';
 import {runCalendarPushLifecycle} from './calendarPush';
 import {runCalendarReconciliation} from './calendarReconciliation';
 import {runDeveloperWebhookBatch} from './developerDelivery';
@@ -139,10 +141,13 @@ ${workReport.text}
 
 📱 *Live Dashboard:* https://bga.aaditechs.in`;
 
-      const bounded=boundDailyDigestMessage(digestMessage,now,summary.recentLeads,summary.recentReviews);
+      const conversion=await getProspectConversionDigest(comp.id,now,canStart);
+      const bounded=boundConversionDigest(digestMessage,conversion?.text??null,message=>boundDailyDigestMessage(message,now,summary.recentLeads,summary.recentReviews));
       if(bounded.compact)await recordScheduledNotificationDecision(comp.id,'daily_digest','CompactSummary',canStart);
       sendStarted=true;
-      const sent = await sendScheduledNotification(comp.id, 'daily_digest', now, bounded.message, canStart);
+      const sent = conversion
+        ? await sendScheduledNotification(comp.id,'daily_digest',now,bounded.message,canStart,(sql,context)=>admitProspectConversionDigest(sql,conversion,context.policyVersion))
+        : await sendScheduledNotification(comp.id, 'daily_digest', now, bounded.message, canStart);
       if (sent) {
         digestsSent += 1;
         schedulerStatus.stats.totalDailyDigestsSent += 1;

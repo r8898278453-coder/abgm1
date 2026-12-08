@@ -1,4 +1,5 @@
 import {WAITING_SCHEDULE_KEYS,unclassifiedWaitingJobs,QUEUE_COHORT_ACTIVITY,assertQueueAdmissionOutcomes} from '../../shared/queueDailyReporting';
+import {ProspectConversionReportPanel} from './ProspectConversionReportPanel';
 import {PLATFORM_DAILY_ACTIVITY} from '../../shared/platformDailyReporting';
 import {PUBLICATION_ADMISSION_OUTCOMES} from '../../shared/publicationDailyReporting';
 import {CALENDAR_PLAN_DAILY_ACTIVITY,reconcileSavedCalendarSlots} from '../../shared/calendarPlanDailyReporting';
@@ -126,6 +127,7 @@ const ClientWorkReport:React.FC<{companyId:string}>=({companyId})=>{
    </details>
    <p className="text-sm text-slate-500">Recorded job completion is not proof of new clients or revenue. Check the action and publishing histories for outcomes needing review.</p>
   </>}
+  <ProspectConversionReportPanel companyId={companyId} date={date}/>
   <OperationalCapacityPanel companyId={companyId}/>
   <ReportSnapshotPanel companyId={companyId}/>
  </section>;

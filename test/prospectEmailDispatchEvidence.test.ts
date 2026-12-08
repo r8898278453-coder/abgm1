@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {canonicalJson} from '../shared/canonicalJson';
+import {prospectEmailDraftReviewHash,type ApprovalReviewScope} from '../server/prospectEmailApprovalPolicy';
+import {approvalRecordPayload,decodeApprovalRecord} from '../server/prospectEmailApprovalRecord';
+import {prospectDispatchIdentity,approvalDispatchEvidence,approvalDispatchReason} from '../server/prospectEmailDispatchEvidence';
+const h=(x:string)=>x.repeat(64),sha=(x:string)=>createHash('sha256').update(x).digest('hex'),now=1800000000000;
+const s:ApprovalReviewScope={companyId:'client1',actorId:'actor1',leadId:'lead1',taskId:'swt_'+'a'.repeat(32),enrollmentId:'swe_'+'b'.repeat(32),snapshotHash:h('c'),senderFingerprint:h('d'),taskVersion:'1',enrollmentVersion:'2',stepIndex:0};
+const draft={requestKey:h('e'),recipient:'contact@example.org',senderCheckedAtMs:now-1000,subject:'Private subject',text:'Private exact message.'},f=prospectEmailDraftReviewHash(s,draft),r=approvalRecordPayload(s,draft,f,now);
+const p=decodeApprovalRecord({company_id:s.companyId,task_id:s.taskId,enrollment_id:s.enrollmentId,actor_id:s.actorId,request_key:draft.requestKey,review_fingerprint:f,recorded_at_ms:now,expires_at_ms:r.expiresAtMs,payload_hash:r.payloadHash,payload_json:r.payload},s.companyId);
+const id=prospectDispatchIdentity(p);
+assert.equal(id.key,sha('tenant-sales-email:'+s.companyId+':'+draft.requestKey));
+assert.equal(id.inputHash,sha(canonicalJson({kind:'tenant-sales-email',lead:s.leadId,actor:s.actorId,...draft})));
+assert.equal(id.contactHash,sha('EMAIL:'+draft.recipient));
+const i={company_id:s.companyId,request_key:id.key,input_hash:id.inputHash,actor_id:s.actorId,sender_id:null,status:'API_ACCEPTED',provider_id:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'};
+const m={id:id.inboxId,company_id:s.companyId,lead_id:s.leadId,channel:'EMAIL',direction:'OUTBOUND',dispatch_key:id.key,provider_ref:id.key,contact_hash:id.contactHash,body:draft.text,metadata_json:JSON.stringify({subject:draft.subject})};
+assert.equal(approvalDispatchEvidence(p,[],[]),'NO_INTENT');assert.equal(approvalDispatchEvidence(p,[],[m]),'CONFLICT');
+assert.equal(approvalDispatchEvidence(p,[i],[m]),'API_ACCEPTED');assert.equal(approvalDispatchEvidence(p,[i],[]),'CONFLICT');
+for(const altered of [{...i,company_id:'other'},{...i,actor_id:'other'},{...i,input_hash:h('f')},{...i,sender_id:'123'},{...i,request_key:h('a')},{...i,provider_id:'invalid'}])assert.equal(approvalDispatchEvidence(p,[altered],[m]),'CONFLICT');
+for(const altered of [{...m,id:h('a')},{...m,company_id:'other'},{...m,lead_id:'other'},{...m,channel:'WHATSAPP'},{...m,body:'changed'},{...m,provider_ref:h('b')},{...m,contact_hash:h('c')},{...m,metadata_json:'{}'},{...m,metadata_json:'{'}])assert.equal(approvalDispatchEvidence(p,[i],[altered]),'CONFLICT');
+assert.equal(approvalDispatchEvidence(p,[i,i],[m]),'CONFLICT');assert.equal(approvalDispatchEvidence(p,[i],[m,m]),'CONFLICT');
+for(const status of ['IN_PROGRESS','UNKNOWN','PAUSED','REJECTED'] as const){assert.equal(approvalDispatchEvidence(p,[{...i,status,provider_id:null}],[]),status);assert.equal(approvalDispatchEvidence(p,[{...i,status}],[m]),'CONFLICT');assert.ok(approvalDispatchReason(status));}
+assert.equal(approvalDispatchEvidence(p,[{...i,status:'SENT',provider_id:null}],[m]),'CONFLICT');assert.equal(approvalDispatchReason('NO_INTENT'),null);assert.ok(approvalDispatchReason('API_ACCEPTED'));assert.ok(approvalDispatchReason('CONFLICT'));
+console.log('Approval dispatch evidence: canonical key/hash, exact inbox proof, cross-scope and content conflict, unknown/no-intent separation verified.');

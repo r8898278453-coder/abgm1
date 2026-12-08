@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {sequenceReviewFingerprint,sequenceReviewReason,sequenceBindingReason,validSequenceBinding,type ProspectSequenceFacts,type SequenceChecks} from '../server/salesProspectSequencePolicy';
+const hash=(c:string)=>c.repeat(64);
+const f:ProspectSequenceFacts={companyId:'clientA',leadId:'leadA',sourceId:'sourceA',observationKey:hash('a'),contactHash:hash('b'),permissionVersion:'2',policyVersion:'1',companyEvidenceId:hash('c'),consentEvidenceId:hash('d'),mailboxEvidenceId:hash('e'),leadStage:'new',inboundCount:'2',qualificationRevisionFingerprint:hash('f')};
+const binding={sourceId:f.sourceId,observationKey:f.observationKey,reviewFingerprint:sequenceReviewFingerprint(f)};
+assert.equal(validSequenceBinding(binding),true);assert.equal(validSequenceBinding({...binding,send:true}),false);assert.equal(validSequenceBinding({...binding,sourceId:'../'}),false);
+assert.equal(sequenceBindingReason(binding,f,'2'),null);
+for(const changed of [{companyId:'clientB'},{leadId:'leadB'},{contactHash:hash('0')},{permissionVersion:'3'},{policyVersion:'2'},{companyEvidenceId:hash('0')},{consentEvidenceId:hash('0')},{mailboxEvidenceId:hash('0')},{leadStage:'qualified'},{qualificationRevisionFingerprint:hash('0')}])assert.equal(sequenceBindingReason(binding,{...f,...changed},'2'),'PROSPECT_SEQUENCE_REVIEW_CHANGED');
+assert.equal(sequenceBindingReason(binding,{...f,inboundCount:'3'},'2'),'CONTACT_REPLIED');assert.equal(sequenceBindingReason(binding,{...f,inboundCount:'1'},'2'),'CONTACT_REPLIED');assert.equal(sequenceBindingReason(binding,{...f,sourceId:'sourceB'},'2'),'PROSPECT_SEQUENCE_BINDING_INVALID');assert.equal(sequenceBindingReason({...binding,reviewFingerprint:hash('0')},f),'PROSPECT_SEQUENCE_REVIEW_CHANGED');
+assert.throws(()=>sequenceReviewFingerprint({...f,permissionVersion:'0'}));assert.throws(()=>sequenceReviewFingerprint({...f,inboundCount:'NaN'}));
+const ok:SequenceChecks={enabled:true,globalStopped:false,paused:false,terminal:false,booked:false,handoff:false,allowed:true,suppressed:false,excluded:false,companyCurrent:true,consentCurrent:true,mailboxCurrent:true,uncertain:false};
+assert.equal(sequenceReviewReason(ok),null);
+const stops:[Partial<SequenceChecks>,string][]=[[{enabled:false},'PROSPECT_EVIDENCE_DISABLED'],[{globalStopped:true},'GLOBAL_EMERGENCY_STOP'],[{terminal:true},'OUTCOME_CHANGED'],[{booked:true},'BOOKING_RECORDED'],[{handoff:true},'HUMAN_HANDOFF_REQUIRED'],[{allowed:false},'WORKFLOW_PERMISSION_REQUIRED'],[{suppressed:true},'SALES_EMAIL_SUPPRESSED'],[{excluded:true},'PROSPECT_DOMAIN_EXCLUDED'],[{companyCurrent:false},'PROSPECT_COMPANY_MATCH_CHANGED'],[{consentCurrent:false},'PROSPECT_MARKETING_CONSENT_REQUIRED'],[{mailboxCurrent:false},'PROSPECT_MAILBOX_PROOF_REQUIRED'],[{uncertain:true},'SALES_SEND_RECONCILIATION_REQUIRED'],[{paused:true},'SALES_PAUSED']];
+for(const [patch,reason]of stops)assert.equal(sequenceReviewReason({...ok,...patch}),reason);
+assert.equal(sequenceReviewReason({...ok,allowed:false,suppressed:true,paused:true}),'SALES_EMAIL_SUPPRESSED');
+console.log('Prospect sequence review policy: binding, scope, reply change, evidence revision, stop precedence and fail-closed fixtures passed.');

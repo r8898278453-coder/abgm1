@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {approvalLifecycle,approvalControlReceipt,parseApprovalRevocation,APPROVAL_REVOKED} from '../server/prospectEmailApprovalControl';
+import {approvalRecordPayload,decodeApprovalRecord} from '../server/prospectEmailApprovalRecord';
+import {prospectEmailDraftReviewHash,type ApprovalReviewScope} from '../server/prospectEmailApprovalPolicy';
+const h=(x:string)=>x.repeat(64),now=1800000000000;
+const s:ApprovalReviewScope={companyId:'client1',actorId:'actor1',leadId:'lead1',taskId:'swt_'+'a'.repeat(32),enrollmentId:'swe_'+'b'.repeat(32),snapshotHash:h('c'),senderFingerprint:h('d'),taskVersion:'1',enrollmentVersion:'2',stepIndex:0};
+const draft={requestKey:h('e'),recipient:'contact@example.org',senderCheckedAtMs:now-1000,subject:'Private subject',text:'Private exact message.'},fingerprint=prospectEmailDraftReviewHash(s,draft),record=approvalRecordPayload(s,draft,fingerprint,now);
+const p=decodeApprovalRecord({company_id:s.companyId,task_id:s.taskId,enrollment_id:s.enrollmentId,actor_id:s.actorId,request_key:draft.requestKey,review_fingerprint:fingerprint,recorded_at_ms:now,expires_at_ms:record.expiresAtMs,payload_hash:record.payloadHash,payload_json:record.payload},s.companyId);
+const t={id:s.taskId,company_id:s.companyId,enrollment_id:s.enrollmentId,snapshot_hash:s.snapshotHash,step_index:0,version:'1',state:'PENDING'},e={id:s.enrollmentId,company_id:s.companyId,lead_id:s.leadId,snapshot_hash:s.snapshotHash,step_index:0,version:'2',state:'WAITING_REVIEW',exit_reason:null};
+assert.equal(approvalLifecycle(p,t,e,now),'PENDING_REVALIDATION');assert.equal(approvalLifecycle(p,t,e,p.expiresAtMs-1),'PENDING_REVALIDATION');assert.equal(approvalLifecycle(p,t,e,p.expiresAtMs),'EXPIRED');assert.throws(()=>approvalLifecycle(p,t,e,now-1),/CLOCK_INVALID/);
+for(const changed of [{...t,company_id:'foreign'},{...t,id:'wrong'},{...t,version:'2'},{...t,snapshot_hash:h('a')},{...t,step_index:1},{...t,step_index:null},{...t,state:'MESSAGE_APPROVED'}])assert.equal(approvalLifecycle(p,changed,e,now),'CHANGED');
+for(const changed of [{...e,company_id:'foreign'},{...e,id:'wrong'},{...e,lead_id:'other'},{...e,version:'3'},{...e,snapshot_hash:h('a')},{...e,step_index:1},{...e,step_index:null},{...e,state:'WAITING_SEND'},{...e,state:'EXITED',exit_reason:'CONTACT_REPLIED'}])assert.equal(approvalLifecycle(p,t,changed,now),'CHANGED');
+assert.equal(approvalLifecycle(p,{...t,state:'CANCELLED',version:'2'},{...e,state:'EXITED',version:'3',exit_reason:APPROVAL_REVOKED},now),'REVOKED');
+assert.equal(approvalLifecycle(p,t,{...e,state:'EXITED',exit_reason:APPROVAL_REVOKED},now),'CHANGED');
+assert.deepEqual(parseApprovalRevocation({reviewFingerprint:fingerprint}),{reviewFingerprint:fingerprint});for(const input of [null,{}, {reviewFingerprint:'invalid'},{reviewFingerprint:fingerprint,sendAuthorized:true}])assert.throws(()=>parseApprovalRevocation(input));
+const dto=approvalControlReceipt(p,'REVIEW_CURRENT',null);assert.equal(dto.sendAuthorized,false);assert.equal(dto.queueAdmitted,false);assert.equal(dto.quotaReserved,false);for(const secret of [draft.recipient,draft.subject,draft.text,s.senderFingerprint,s.actorId])assert.ok(!JSON.stringify(dto).includes(secret));
+assert.equal(approvalControlReceipt(p,'BLOCKED','raw recipient@example.org').reason,'PROSPECT_APPROVAL_CONTEXT_UNCONFIRMED');
+console.log('Approval control: exact lifecycle, expiry, clock rollback, terminal revocation, private metadata, no execution authority verified.');

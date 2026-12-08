@@ -1,4 +1,6 @@
 import {decryptCredentialsObject} from './db';
+import {prospectEvidenceEnabled} from './salesProspectEvidencePolicy';
+import {exitProspectEmailReviews} from './salesWorkflowLifecycle';
 import {contactHash,salesHash} from './salesWorkspace';
 import {canonicalJson} from '../shared/canonicalJson';
 import {contactAddress} from '../shared/salesWorkspace';
@@ -85,6 +87,7 @@ export async function recordSalesEmailReceipt(pool:Pool,company:string,eventId:s
   }
   await sql.query(`INSERT INTO sales_email_receipts(company_id,event_hash,input_hash,dispatch_key,contact_hash,event_type,occurred_at_ms,suppresses)
     VALUES (?,?,?,?,?,?,?,?)`,[company,eventHash,inputHash,match.request_key,receipt.contact,receipt.kind,receipt.occurredAtMs,Number(receipt.suppresses)]);
+  if(receipt.suppresses&&prospectEvidenceEnabled())await exitProspectEmailReviews(sql,company,receipt.contact,'SALES_EMAIL_SUPPRESSED');
   await sql.commit();
   return 'recorded';
  }catch(error){await sql.rollback();throw error;}

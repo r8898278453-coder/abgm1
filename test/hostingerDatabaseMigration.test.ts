@@ -1,3 +1,7 @@
+import {DISCOVERY_TABLES,DISCOVERY_CHECKS} from '../server/migrations/066_lead_discovery';
+import {PROSPECT_EVIDENCE_TABLES,PROSPECT_EVIDENCE_CHECKS} from '../server/migrations/067_sales_prospect_evidence';
+import {RESEND_QUOTA_TABLES,RESEND_QUOTA_CHECKS} from '../server/migrations/068_sales_resend_quota';
+import {EMAIL_APPROVAL_RECORD_TABLES,EMAIL_APPROVAL_RECORD_CHECKS} from '../server/migrations/069_sales_prospect_email_approvals';
 import {EMAIL_REPLY_INTAKE_COLUMNS,EMAIL_REPLY_INTAKE_TABLE} from '../server/migrations/064_sales_email_reply_intakes';
 import {EMAIL_RECEIPT_COLUMNS,EMAIL_RECEIPT_TABLE} from '../server/migrations/063_sales_email_receipts';
 import {appointmentOutcomeColumns} from '../server/migrations/062_appointment_outcomes';
@@ -70,6 +74,13 @@ class MockMySqlConnection {
     }
 
     const cleanSql = sql.trim();
+    // The mock models a compatible or absent table; native MariaDB tests own real shape validation.
+    const prospectiveTables={...DISCOVERY_TABLES,...PROSPECT_EVIDENCE_TABLES,...RESEND_QUOTA_TABLES,...EMAIL_APPROVAL_RECORD_TABLES};
+    const prospectiveChecks=[...DISCOVERY_CHECKS,...PROSPECT_EVIDENCE_CHECKS,...RESEND_QUOTA_CHECKS,...EMAIL_APPROVAL_RECORD_CHECKS];
+    if(prospectiveChecks.some(check=>check.sql.trim()===cleanSql))return [[],[]];
+    const prospectiveTable=String(params?.[0]);
+    if(cleanSql.startsWith('SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS')&&Object.hasOwn(prospectiveTables,prospectiveTable))return [Object.keys(prospectiveTables[prospectiveTable as keyof typeof prospectiveTables].columns).map(COLUMN_NAME=>({COLUMN_NAME})),[]];
+
 
     // SELECT VERSION()
     if (cleanSql.includes('SELECT VERSION()')) {

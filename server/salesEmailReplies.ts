@@ -1,4 +1,6 @@
 import type {Pool} from 'mysql2/promise';
+import {prospectEvidenceEnabled} from './salesProspectEvidencePolicy';
+import {exitProspectEmailReviews} from './salesWorkflowLifecycle';
 import {z} from 'zod';
 import {contactAddress} from '../shared/salesWorkspace';
 import {canonicalJson} from '../shared/canonicalJson';
@@ -146,6 +148,7 @@ export async function recordSalesEmailReply(pool:Pool,company:string,reply:Sales
     VALUES (?,'EMAIL',?,1,'OPTED_OUT','Explicit opt-out in a linked email reply','webhook')
     ON DUPLICATE KEY UPDATE revision=revision+1,state='OPTED_OUT',evidence=VALUES(evidence),actor_id=VALUES(actor_id)`,[company,hash]);
   }
+  if(prospectEvidenceEnabled())await exitProspectEmailReviews(sql,company,hash,message.optOut?'CONTACT_OPTED_OUT':'CONTACT_REPLIED');
   await sql.commit();
   return 'recorded';
  }catch(error){await sql.rollback();throw error;}

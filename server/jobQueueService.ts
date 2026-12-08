@@ -8,6 +8,9 @@ import {executeSalesWorkflowJob,recoverSalesWorkflows} from './salesWorkflows';
 import {executeReelJob} from './reelJobs';
 import {clientArchived} from './agencyPolicy';
 import {executeWebsiteImportJob} from './websiteImportJobs';
+import {executeDiscoveryJob,admitScheduledDiscoveryRuns} from './jsonFeedDiscoveryStore';
+import {discoverySchedulingEnabled} from './jsonFeedDiscoveryPolicy';
+import {executeProspectEmailPreparation,executeProspectEmailSingleSend} from './tenantSalesEmail';
 import {executeKnowledgeExtractionJob,recoverKnowledgeIngestion} from './knowledgeIngestion';
 import {publishingExecutionBlock} from './publishingExecutionControls';
 import type {PauseReason} from './queueSql';
@@ -51,6 +54,7 @@ export interface QueueTickSummary {
   jobs: JobExecutionResult[];
   timestamp: string;
   reportCapturesAdmitted?:number;reportCaptureAdmissionAvailable?:boolean;reportCaptureRecoveryFailed?:number;
+  discoverySchedule?:Awaited<ReturnType<typeof admitScheduledDiscoveryRuns>>;discoveryScheduleAvailable?:boolean;
 }
 
 /**
@@ -110,6 +114,9 @@ export async function executeJob(
       case 'sales_workflow_review': {const pool=await getDbPool();if(!pool)throw new Error('WORKFLOW_STORAGE_UNAVAILABLE');return await executeSalesWorkflowJob(pool,job);}
       case 'reel_render': {const pool=await getDbPool();if(!pool)throw new Error('REEL_STORAGE_UNAVAILABLE');return await executeReelJob(pool,job);}
       case 'website_import': {const pool=await getDbPool();if(!pool)throw new Error('KNOWLEDGE_STORAGE_UNAVAILABLE');return await executeWebsiteImportJob(pool,job);}
+      case 'sales_prospect_email_send': {const pool=await getDbPool();if(!pool)throw new Error('PROSPECT_SEND_STORAGE_UNAVAILABLE');return await executeProspectEmailSingleSend(pool,job);}
+      case 'sales_prospect_email_prepare': {const pool=await getDbPool();if(!pool)throw new Error('PROSPECT_PREPARATION_STORAGE_UNAVAILABLE');return await executeProspectEmailPreparation(pool,job);}
+      case 'json_feed_discovery': {const pool=await getDbPool();if(!pool)throw new Error('DISCOVERY_STORAGE_UNAVAILABLE');return await executeDiscoveryJob(pool,job);}
       case 'knowledge_extract': {const pool=await getDbPool();if(!pool)throw new Error('KNOWLEDGE_STORAGE_UNAVAILABLE');return await executeKnowledgeExtractionJob(pool,job);}
       case 'publishing': {
         const postId = payload?.postId;
@@ -341,6 +348,7 @@ export async function tickJobQueue(
   if(canStart())try{const pool=await getDbPool();if(pool)await recoverWhatsAppIntakes(pool,canStart);}catch{console.warn('[JobQueue] Intake recovery unavailable');}
   if(canStart()&&!isGlobalEmergencyStopActive())try{const pool=await getDbPool();if(pool){await recoverKnowledgeIngestion(pool,canStart);if(canStart())await recoverSalesInquiries(pool,canStart);if(canStart())await recoverApprovedSalesMessages(pool,canStart);if(canStart())await recoverSalesWorkflows(pool,canStart);}}catch{console.warn('[JobQueue] Admission/reconciliation unavailable');}
   if(canStart()&&!isGlobalEmergencyStopActive())try{const pool=await getDbPool();if(!pool)throw new Error('REPORT_CAPTURE_STORAGE_UNAVAILABLE');const recovered=await recoverReportCaptures(pool,canStart);summary.reportCaptureRecoveryFailed=recovered.failed;const admission=await admitReportCaptures(pool,canStart);summary.reportCapturesAdmitted=admission.admitted;summary.reportCaptureAdmissionAvailable=recovered.failed===0;}catch{summary.reportCaptureAdmissionAvailable=false;console.warn('[JobQueue] Report capture admission unavailable');}
+  if(canStart()&&!isGlobalEmergencyStopActive()&&discoverySchedulingEnabled())try{const pool=await getDbPool();if(!pool)throw new Error('DISCOVERY_STORAGE_UNAVAILABLE');summary.discoverySchedule=await admitScheduledDiscoveryRuns(pool,canStart);summary.discoveryScheduleAvailable=summary.discoverySchedule.failed===0;}catch{summary.discoveryScheduleAvailable=false;console.warn('[JobQueue] Discovery schedule admission unavailable');}
   for (let i = 0; i < batchSize; i++) {
     if (!canStart()) break;
     const job = await claimNextJob(workerId);

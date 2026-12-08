@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import {prospectEmailDraftReviewHash,type ApprovalReviewScope} from '../server/prospectEmailApprovalPolicy';
+import {approvalRecordPayload,approvalRecordReplay,approvalReceipt,decodeApprovalRecord,parseApprovalRecordCommand,prospectEmailApprovalRecordEnabled,APPROVAL_RECORD_TTL_MS} from '../server/prospectEmailApprovalRecord';
+const h=(x:string)=>x.repeat(64);
+const scope:ApprovalReviewScope={companyId:'client1',actorId:'actor1',leadId:'lead1',taskId:'swt_'+'a'.repeat(32),enrollmentId:'swe_'+'b'.repeat(32),snapshotHash:h('c'),senderFingerprint:h('d'),taskVersion:'1',enrollmentVersion:'2',stepIndex:0};
+const now=1800000000000,draft={requestKey:h('e'),recipient:'contact@example.org',senderCheckedAtMs:now-1000,subject:'Approved subject',text:'Approved exact content.'};
+const fingerprint=prospectEmailDraftReviewHash(scope,draft),command=parseApprovalRecordCommand({taskVersion:scope.taskVersion,enrollmentVersion:scope.enrollmentVersion,draft,reviewFingerprint:fingerprint});
+const data=approvalRecordPayload(scope,draft,fingerprint,now);
+assert.equal(data.expiresAtMs,now+APPROVAL_RECORD_TTL_MS);
+const row={company_id:scope.companyId,task_id:scope.taskId,enrollment_id:scope.enrollmentId,actor_id:scope.actorId,request_key:draft.requestKey,review_fingerprint:fingerprint,recorded_at_ms:String(now),expires_at_ms:String(data.expiresAtMs),payload_hash:data.payloadHash,payload_json:data.payload};
+const receipt=approvalReceipt(approvalRecordReplay(row,scope.companyId,scope.actorId,scope.taskId,command),true);
+assert.equal(receipt.approvalRecorded,true);assert.equal(receipt.sendAuthorized,false);assert.equal(receipt.queueAdmitted,false);assert.equal(receipt.currentValidity,'NOT_ASSERTED');assert.equal(receipt.reused,true);
+for(const privateText of [draft.recipient,draft.subject,draft.text,scope.actorId,scope.senderFingerprint])assert.equal(JSON.stringify(receipt).includes(privateText),false);
+for(const altered of [{...command,taskVersion:'2'},{...command,enrollmentVersion:'3'},{...command,reviewFingerprint:h('a')},{...command,draft:{...draft,text:'Changed.'}},{...command,draft:{...draft,requestKey:h('f')}}])assert.throws(()=>approvalRecordReplay(row,scope.companyId,scope.actorId,scope.taskId,altered),/REQUEST_CONFLICT/);
+assert.throws(()=>approvalRecordReplay(row,'client2',scope.actorId,scope.taskId,command),/INTEGRITY/);
+assert.throws(()=>approvalRecordReplay(row,scope.companyId,'actor2',scope.taskId,command),/REQUEST_CONFLICT/);
+assert.throws(()=>approvalRecordReplay(row,scope.companyId,scope.actorId,'swt_'+'c'.repeat(32),command),/REQUEST_CONFLICT/);
+for(const altered of [{...row,payload_json:row.payload_json.replace('Approved exact','Altered exact')},{...row,payload_hash:h('a')},{...row,expires_at_ms:now},{...row,request_key:h('f')},{...row,actor_id:'actor2'}])assert.throws(()=>decodeApprovalRecord(altered,scope.companyId),/INTEGRITY/);
+assert.throws(()=>approvalRecordPayload(scope,{...draft,text:'Changed.'},fingerprint,now),/REVIEW_CHANGED/);
+assert.throws(()=>parseApprovalRecordCommand({...command,sendAuthorized:true}));assert.throws(()=>parseApprovalRecordCommand({...command,reviewFingerprint:'invalid'}));
+const old=process.env.ENABLE_PROSPECT_EMAIL_APPROVAL_RECORD;try{delete process.env.ENABLE_PROSPECT_EMAIL_APPROVAL_RECORD;assert.equal(prospectEmailApprovalRecordEnabled(),false);process.env.ENABLE_PROSPECT_EMAIL_APPROVAL_RECORD='true';assert.equal(prospectEmailApprovalRecordEnabled(),true);}finally{if(old===undefined)delete process.env.ENABLE_PROSPECT_EMAIL_APPROVAL_RECORD;else process.env.ENABLE_PROSPECT_EMAIL_APPROVAL_RECORD=old;}
+console.log('Durable email approval receipt: scope, replay conflicts, exact draft integrity, expiration and no send authority verified.');

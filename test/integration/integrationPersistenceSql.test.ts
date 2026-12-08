@@ -131,7 +131,12 @@ try{
  const lead=prefix+'_email_lead',recipient='customer@example.invalid';
  await pool.query("INSERT INTO leads(id,company_id,name,phone,email,service,stage,source) VALUES (?,?,'Email fixture','',?,'Services','new','Referral')",[lead,a,recipient]);
  const command={requestKey:crypto.randomBytes(32).toString('hex'),recipient,senderCheckedAtMs:verified.checkedAtMs,subject:'Private fixture subject',text:'Private fixture plain text'};
- const dispatch=(c=command,send=transport)=>sendApprovedSalesEmail(pool,owner,a,lead,c,send);
+ const quotaUsage=(daily=0)=>json({object:'usage',emails:{daily:{used:daily,sent:daily,received:0,limit:100},monthly:{used:daily,sent:daily,received:0,limit:3000}}});
+ let usageReads=0;
+ const dispatch=(c=command,send=transport)=>sendApprovedSalesEmail(pool,owner,a,lead,c,async(url,options)=>{
+  if(String(url)==='https://api.resend.com/usage'){assert.equal(options?.method,'GET');assert.equal(options?.redirect,'error');usageReads++;return quotaUsage();}
+  assert.equal(String(url),'https://api.resend.com/emails');return send(url,options);
+ });
  let sends=0,providerKey='',providerId='';
  const transport:typeof fetch=async(url,options)=>{
   sends++;
@@ -150,6 +155,10 @@ try{
  process.env.ENABLE_TENANT_EMAIL_WEBHOOKS='true';
  process.env.ENABLE_TENANT_EMAIL_REPLIES='true';
  await saveSalesPolicy(pool,owner,a,{expectedVersion:'0',policy:{...DEFAULT_SALES_POLICY,quietStart:null,quietEnd:null,dailyMessageCap:1}});
+ delete process.env.RESEND_FREE_QUOTA_CONFIRMED;
+ await assert.rejects(dispatch(),{code:'RESEND_FREE_QUOTA_NOT_CONFIRMED'});
+ assert.equal(usageReads,0);
+ process.env.RESEND_FREE_QUOTA_CONFIRMED='true';
  await assert.rejects(dispatch(),{code:'CONTACT_PERMISSION_REQUIRED'});
  await saveContactPermission(pool,owner,a,{expectedVersion:'0',channel:'EMAIL',address:recipient,state:'ALLOWED',evidence:'Explicit customer fixture consent'});
  assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,null);
@@ -157,7 +166,7 @@ try{
  await assert.rejects(dispatch({...command,senderCheckedAtMs:verified.checkedAtMs-1}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
  assert.equal(sends,0);
  const results=await Promise.allSettled(Array.from({length:8},()=>dispatch()));
- assert.equal(sends,1);
+ assert.equal(sends,1,JSON.stringify({usageReads,results:results.map(r=>r.status==='fulfilled'?r.value.status:'REJECTED'),blocked:(await pool.query("SELECT JSON_UNQUOTE(JSON_EXTRACT(metadata_json,'$.blockedReason')) reason FROM sales_inbox_messages WHERE company_id=? AND lead_id=?",[a,lead]) as any)[0].map((r:any)=>r.reason)}));
  assert.ok(results.some(result=>result.status==='fulfilled'&&result.value.status==='API_ACCEPTED'));
  const acknowledged=await dispatch();
  assert.deepEqual(acknowledged,{status:'API_ACCEPTED',requestKey:command.requestKey,reused:true});
@@ -173,8 +182,14 @@ try{
  assert.equal((await dispatch(uncertain,ambiguous)).status,'UNKNOWN');
  assert.deepEqual(await dispatch(uncertain,ambiguous),{status:'UNKNOWN',requestKey:uncertain.requestKey,reused:true});
  assert.equal(sends,2);
+ assert.equal(usageReads,2);
+ const [reserved]:any=await pool.query('SELECT dispatch_key FROM sales_resend_quota_reservations WHERE company_id=?',[a]);
+ assert.equal(reserved.length,2);
+ assert.ok(reserved.some((row:any)=>row.dispatch_key===providerKey));
+ await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_SEND_RECONCILIATION_REQUIRED'});
  await saveContactPermission(pool,owner,a,{expectedVersion:'1',channel:'EMAIL',address:recipient,state:'OPTED_OUT',evidence:'Customer withdrew fixture consent'});
- await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'CONTACT_PERMISSION_REQUIRED'});
+ await assert.rejects(dispatch({...command,requestKey:crypto.randomBytes(32).toString('hex')}),{code:'SALES_SEND_RECONCILIATION_REQUIRED'});
+ assert.equal(usageReads,2);
  assert.equal(sends,2);
  stage='tenant-sales-email-receipts';
  assert.equal(await readEmailWebhookSecret(pool,a),webhookSecret);
@@ -216,7 +231,7 @@ try{
 
  await saveContactPermission(pool,owner,a,{expectedVersion:'2',channel:'EMAIL',address:recipient,state:'ALLOWED',evidence:'Explicit fixture consent restored'});
  await observe('msg_transient',receipt('email.bounced',{bounce:{type:'Transient',message:'PRIVATE_REASON'}},now+1000));
- assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,null);
+ assert.equal((await readSalesEmailReadiness(pool,owner,a,lead)).blocked,'SALES_SEND_RECONCILIATION_REQUIRED');
  assert.equal((await findEmail()).emailDelivery.state,'BOUNCED');
  assert.equal((await findEmail()).emailDelivery.suppressed,false);
  await observe('msg_delivered_after_transient',receipt('email.delivered',{},now+1500));
@@ -444,12 +459,13 @@ try{
  console.log('Integration SQL: confirmed transactional save returns actual stable ID, genuine empty/missing reads, encrypted SMTP/login/API fields, null untested timestamp, tenant isolation, missing workspace refusal and affected-row deletion passed.');
 }catch(error:any){console.log(JSON.stringify({fixture:'integration-persistence',stage,code:error?.code||'ASSERTION',line:error?.stack?.match(/integrationPersistenceSql.test.ts:(\d+)/)?.[1]}));process.exitCode=1;}
 finally{
+ delete process.env.RESEND_FREE_QUOTA_CONFIRMED;
  delete process.env.ENABLE_TENANT_SALES_EMAIL;
  delete process.env.ENABLE_TENANT_EMAIL_WEBHOOKS;
  delete process.env.ENABLE_TENANT_EMAIL_REPLIES;
  delete process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY;
  for(const id of [a,b]){
-  for(const table of ['sales_email_reply_intakes','sales_email_receipts','message_dispatch_intents','sales_inbox_messages','sales_contact_permissions','sales_client_policies','leads','company_integrations','autonomous_audit_logs','company_profiles_data','client_operations','agency_clients']){
+  for(const table of ['sales_resend_quota_reservations','sales_email_reply_intakes','sales_email_receipts','message_dispatch_intents','sales_inbox_messages','sales_contact_permissions','sales_client_policies','leads','company_integrations','autonomous_audit_logs','company_profiles_data','client_operations','agency_clients']){
    await pool.query(`DELETE FROM ${table} WHERE company_id=?`,[id]);
   }
   await pool.query('DELETE FROM companies WHERE id=?',[id]);
