@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-12-09 IST. Do not edit counts manually; run np
 
 Schema target: 069_sales_prospect_email_approvals; 114 canonical tables. Registered default regression programs: 175 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 70 / 10 / 1 / 12.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 72 / 8 / 1 / 12.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -13,7 +13,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | Phase | Validated locally | In progress | Blocked | Planned |
 | --- | ---: | ---: | ---: | ---: |
 | P00 | 5 | 0 | 1 | 0 |
-| P01 | 8 | 2 | 0 | 0 |
+| P01 | 10 | 0 | 0 | 0 |
 | P02 | 4 | 3 | 0 | 1 |
 | P03 | 6 | 1 | 0 | 0 |
 | P04 | 8 | 1 | 0 | 0 |
@@ -63,10 +63,10 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P01-03 | validated | Validate queue payloads and bind every resource to job tenant | — |
 | P01-04 | validated | Implement real SQL claim leases fencing and bounded retries | — |
 | P01-05 | validated | Make provider and persistence outcomes truthful | — |
-| P01-06 | in_progress | Introduce transactional action ledger outbox and replayable event intake | — |
-| P01-07 | validated | Unify cron dispatcher and overdue-work catch-up | P01-06 |
-| P01-08 | in_progress | Persist scoped stops usage reservations and execution policy | — |
-| P01-09 | validated | Remove confirmed simulated success and unsupported capability badges | P01-08 |
+| P01-06 | validated | Introduce transactional action ledger outbox and replayable event intake | — |
+| P01-07 | validated | Unify cron dispatcher and overdue-work catch-up | — |
+| P01-08 | validated | Persist scoped stops usage reservations and execution policy | — |
+| P01-09 | validated | Remove confirmed simulated success and unsupported capability badges | — |
 | P01-10 | validated | Reliability and isolation gate | — |
 | P02-01 | validated | Freeze shared contracts and route compatibility map | — |
 | P02-02 | in_progress | Extract route modules and database seams mechanically | — |

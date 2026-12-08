@@ -40,6 +40,18 @@ await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',topic:'Sh
 const termsDraft=await generateKnowledgeDraft({...input,kind:'marketing',topic:'Show annual price',
  generate:async()=>JSON.stringify({caption:'Plan: ₹25,000 per year excluding GST'})},pricedTerms);
 assert.match(JSON.parse(termsDraft.text).caption,/per year excluding GST/);
+// Search's five visible citations must not silently omit approved pricing facts in generated drafts.
+const multiplePrices=Array.from({length:6},(_,i):KnowledgeFact=>({...fact,id:'kf_'+(i+1).toString(16).padStart(32,'0'),key:'pricing.annual.plan'+(i+1),value:'INR '+(10000+i*1000)+' per year for plan '+(i+1)}));
+const multipleDeps={...deps,read:async()=>multiplePrices};
+const fullPrice=await generateKnowledgeDraft({...input,kind:'chat',topic:'Show annual pricing'},multipleDeps);
+for(const item of multiplePrices)assert.ok(fullPrice.text.includes(item.value));
+await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',topic:'Show annual pricing',generate:async()=>JSON.stringify({caption:multiplePrices.slice(0,5).map(f=>f.value).join('; ')})},multipleDeps),{code:'AI_DRAFT_APPROVED_PRICE_OMITTED'});
+const fullMarketing=await generateKnowledgeDraft({...input,kind:'marketing',topic:'Show annual pricing',generate:async()=>JSON.stringify({caption:multiplePrices.map(f=>f.value).join('; ')})},multipleDeps);
+assert.ok(JSON.parse(fullMarketing.text).caption.includes(multiplePrices[5].value));
+let mixedCalls=0;
+await assert.rejects(generateKnowledgeDraft({...input,kind:'chat',topic:'Show annual pricing',generate:async()=>{mixedCalls++;return 'Unsafe';}},{...deps,read:async()=>[multiplePrices[0],{...multiplePrices[1],status:'DRAFT'}]}),{code:'KNOWLEDGE_REVIEW_REQUIRED'});
+assert.equal(mixedCalls,0);assert.equal(records.at(-1).event,'BLOCKED');
+console.log('Knowledge draft completeness: six approved price facts retained beyond search projection; mixed approved and pending context blocks generation.');
 const empty=buildKnowledgeDraftContext('A',[]);assert.equal(empty.approvedCount,0);assert.equal(JSON.parse(empty.prompt).approvedFacts.length,0);assert.throws(()=>buildKnowledgeDraftContext('A',Array.from({length:200},(_,i)=>({...fact,id:String(i),key:'claim.'+i,value:'x'.repeat(4000)}))),{code:'KNOWLEDGE_CONTEXT_TOO_LARGE'});
 const app=express();app.use(express.json());let downstream=0;app.post(['/api/ai/chat','/api/ai/reply-review','/api/ai/generate-content'],requireAiWorkspace({auth:async req=>req.headers.authorization?{id:'actor'} as any:null,resolve:async(_,id)=>({status:id==='B'?403:200,companyId:id==='B'?null:'A'}),company:async()=>({id:'A',name:'Saved business',category:'Services'}),prepare:knowledgeDraftInput}),(_,res)=>{downstream++;res.json({ok:true});});const server=app.listen(0,'127.0.0.1');await new Promise<void>(r=>server.once('listening',r));
 try{const origin=`http://127.0.0.1:${(server.address() as any).port}`;const post=async(path:string,body:any,status:number,auth=true)=>{const response=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'fixture'}:{})},body:JSON.stringify(body)});assert.equal(response.status,status);};

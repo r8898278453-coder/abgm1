@@ -14,12 +14,18 @@ function matchingExcerpt(text:string,terms:Set<string>){
  if(end<text.length&&/[\uDC00-\uDFFF]/.test(text[end]))end--;
  return {excerpt:text.slice(start,end),excerptStart:start,excerptEnd:end};
 }
+/** Full governed match set for downstream draft validation. The public search
+ * projection remains bounded to five citations, but that display limit is not an authority limit. */
+export function matchingGovernedFactGroups(query:string,facts:KnowledgeFact[]){
+ const terms=tokens(query);
+ return governedFactGroups(facts).filter(group=>[...terms].some(term=>tokens(group.key.replace(/[._-]/g,' ')).has(term)||facts.some(fact=>fact.key===group.key&&tokens(fact.value).has(term))));
+}
 /** Extractive search only: quotes are stored text, never model-authored assertions. */
 function retrieveKnowledgeInternal(company:string,query:string,profile:any,version:string,sources:{rows:any[];truncated:boolean},facts:KnowledgeFact[]=[]){
  const terms=tokens(query),candidates:any[]=[];
  const add=(title:string,text:string,citation:any,searchText=text)=>{if(typeof text!=='string'||!text.trim())return;const words=tokens(searchText),score=[...terms].filter(term=>words.has(term)).length;if(score)candidates.push({score,title,...matchingExcerpt(text,terms),...citation});};
  if(facts.some(fact=>fact.companyId!==company))throw new Error('KNOWLEDGE_FACT_SCOPE_MISMATCH');
- const governance=governedFactGroups(facts),matching=governance.filter(group=>[...terms].some(term=>tokens(group.key.replace(/[._-]/g,' ')).has(term)||facts.some(fact=>fact.key===group.key&&tokens(fact.value).has(term))));
+ const matching=matchingGovernedFactGroups(query,facts);
  if(matching.some(group=>group.conflict))return{success:true,companyId:company,status:'CONFLICT_REVIEW_REQUIRED',mode:'GOVERNED_FACTS',isGrounded:false,answer:'Conflicting saved facts need review before this question can be answered.',citations:[],profileVersion:version,sourceWindowTruncated:sources.truncated,faqWindowTruncated:false};
  const governed=matching.flatMap(group=>group.approved);
  if(governed.length){const citations=governed.slice(0,5).map((fact,index)=>({label:'S'+(index+1),title:fact.key,type:fact.origin==='MANUAL'?'APPROVED_MANUAL_FACT':'APPROVED_SOURCE_FACT',sourceId:fact.sourceId||fact.id,sourceVersion:fact.sourceVersion||fact.version,factId:fact.id,factVersion:fact.version,chunkIndex:fact.chunkIndex,page:fact.page,excerpt:fact.value,excerptStart:fact.excerptStart,excerptEnd:fact.excerptEnd,contentSha:fact.contentSha}));return{success:true,companyId:company,status:'MATCHES',mode:'GOVERNED_FACTS',isGrounded:true,answer:citations.map(row=>`[${row.label}] ${row.excerpt}`).join('\n\n'),citations,profileVersion:version,sourceWindowTruncated:sources.truncated,faqWindowTruncated:false};}
