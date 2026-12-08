@@ -5,17 +5,24 @@ import {prepareSalesOutbound,salesSendEligibility,recordSalesBlock} from './sale
 import {admitClientAction} from './clientPolicy';
 import {canonicalJson} from '../shared/canonicalJson';
 import {createHash,randomUUID} from 'node:crypto';
-import type {Pool} from 'mysql2/promise';
+import type {Pool,PoolConnection,RowDataPacket} from 'mysql2/promise';
 export class DispatchIntentError extends Error{constructor(public status:number,message:string){super(message);}}
 export interface DispatchResult{success:boolean;status?:string;messageId?:string;error?:string}
 /** No timeout takeover: a crashed/in-flight request is uncertain until separately reconciled. */
-export async function dispatchMessageIntent(pool:Pool,company:string,key:string,input:unknown,send:(correlation?:{opaqueCallbackData:string})=>Promise<DispatchResult>,actor='system',workflowPermit?:SalesSendPermit):Promise<DispatchResult&{reused:boolean;requestKey:string}>{
+export async function dispatchMessageIntent(pool:Pool,company:string,key:string,input:unknown,send:(correlation?:{opaqueCallbackData:string})=>Promise<DispatchResult>,actor='system',workflowPermit?:SalesSendPermit,claimGuard?:(connection:PoolConnection)=>Promise<void>):Promise<DispatchResult&{reused:boolean;requestKey:string}>{
  if(!actor||actor.length>64||!company||company.length>64||!/^[a-f0-9]{64}$/.test(key))throw new DispatchIntentError(400,'Invalid message request key');
  const sender=typeof (input as any)?.sender==='string'&&/^\d{1,64}$/.test((input as any).sender)?(input as any).sender:null;
  const hash=createHash('sha256').update(canonicalJson(input)).digest('hex'),token=randomUUID();
  const connection=await pool.getConnection();
  try{
   await connection.beginTransaction();
+  // Optional guarded claims serialize against the same company lock as approval writers.
+  // A failed guard rolls back before any intent, quota admission or transport is possible.
+  if(claimGuard){
+   const [clients]=await connection.query<RowDataPacket[]>('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
+   if(clients.length!==1||clients[0].id!==company)throw new DispatchIntentError(404,'Client not found');
+   await claimGuard(connection);
+  }
   await connection.query(`INSERT INTO message_dispatch_intents(company_id,request_key,input_hash,status,claim_token,actor_id,sender_id) VALUES (?,?,?,'IN_PROGRESS',?,?,?) ON DUPLICATE KEY UPDATE request_key=VALUES(request_key)`,[company,key,hash,token,actor,sender]);
   const [rows]:any=await connection.query('SELECT input_hash,status,claim_token,provider_id FROM message_dispatch_intents WHERE company_id=? AND request_key=? FOR UPDATE',[company,key]);
   const row=rows[0];if(row.input_hash!==hash)throw new DispatchIntentError(409,'Request key belongs to different message or sender');

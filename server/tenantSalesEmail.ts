@@ -423,7 +423,9 @@ export async function sendApprovedSalesEmail(pool:Pool,user:Actor,company:string
     return {success:false,status:'PAUSED'};
    }
    return sendResend(ready,command,digest,transport);
-  },user.id);
+  },user.id,undefined,async sql=>{
+   if(!await manualProspectKeyUnused(sql,company,command.requestKey))throw new SalesError(409,'PROSPECT_EMAIL_APPROVAL_KEY_RESERVED');
+  });
   const status=result.status==='API_ACCEPTED'||result.status==='PAUSED'?result.status:'UNKNOWN';
   return {status,requestKey:command.requestKey,reused:result.reused};
  }catch(error){

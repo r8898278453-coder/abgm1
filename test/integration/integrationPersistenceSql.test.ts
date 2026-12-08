@@ -1,3 +1,5 @@
+import {approvalRecordPayload} from '../../server/prospectEmailApprovalRecord';
+import {prospectEmailDraftReviewHash,type ApprovalReviewScope} from '../../server/prospectEmailApprovalPolicy';
 import {admitSalesEmailReply,recoverSalesEmailReplies,readSalesEmailIntakes} from '../../server/salesEmailReplyIntakes';
 import express from 'express';
 import {registerSalesEmailWebhook,salesEmailWebhookBodyParser} from '../../server/salesEmailWebhook';
@@ -165,6 +167,39 @@ try{
  await assert.rejects(dispatch({...command,recipient:'wrong@example.invalid'}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
  await assert.rejects(dispatch({...command,senderCheckedAtMs:verified.checkedAtMs-1}),{code:'SALES_EMAIL_REVIEW_CHANGED'});
  assert.equal(sends,0);
+
+ // Force an approval to commit AFTER the manual preflight but BEFORE its dispatch claim.
+ // Every query still goes to the disposable native MariaDB pool; no production provider is called.
+ stage='manual-approval-key-claim-race';
+ const raceDraft={...command,requestKey:crypto.randomBytes(32).toString('hex')};
+ const raceKey=crypto.createHash('sha256').update('tenant-sales-email:'+a+':'+raceDraft.requestKey).digest('hex');
+ const reviewScope:ApprovalReviewScope={companyId:a,actorId:owner.id,leadId:lead,taskId:'swt_'+crypto.randomBytes(16).toString('hex'),enrollmentId:'swe_'+crypto.randomBytes(16).toString('hex'),snapshotHash:crypto.randomBytes(32).toString('hex'),senderFingerprint:crypto.randomBytes(32).toString('hex'),taskVersion:'1',enrollmentVersion:'1',stepIndex:0};
+ const fingerprint=prospectEmailDraftReviewHash(reviewScope,raceDraft),recordedAt=Date.now(),approval=approvalRecordPayload(reviewScope,raceDraft,fingerprint,recordedAt);
+ let acquired=0,releaseClaim!:()=>void,claimWaiting!:()=>void;
+ const claimGate=new Promise<void>(resolve=>{releaseClaim=resolve;}),claimReached=new Promise<void>(resolve=>{claimWaiting=resolve;});
+ const racePool=new Proxy(pool,{get(target,property){
+  if(property==='getConnection')return async()=>{if(++acquired===2){claimWaiting();await claimGate;}return target.getConnection();};
+  const value=Reflect.get(target,property);return typeof value==='function'?value.bind(target):value;
+ }});
+ const raced=sendApprovedSalesEmail(racePool,owner,a,lead,raceDraft,async()=>{throw Error('Unexpected provider request');});
+ const rejection=assert.rejects(raced,{code:'PROSPECT_EMAIL_APPROVAL_KEY_RESERVED'});
+ try{
+  await Promise.race([claimReached,raced.then(()=>{throw Error('Manual claim completed before barrier');},()=>{throw Error('Manual preflight failed before barrier');})]);
+  const writer=await pool.getConnection();
+  try{
+   await writer.beginTransaction();
+   await writer.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[a]);
+   await writer.query('INSERT INTO sales_prospect_email_approvals(company_id,task_id,enrollment_id,actor_id,request_key,review_fingerprint,recorded_at_ms,expires_at_ms,payload_hash,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?)',[a,reviewScope.taskId,reviewScope.enrollmentId,owner.id,raceDraft.requestKey,fingerprint,recordedAt,approval.expiresAtMs,approval.payloadHash,approval.payload]);
+   await writer.commit();
+  }catch(e){await writer.rollback();throw e;}finally{writer.release();}
+ }finally{releaseClaim();}
+ await rejection;
+ const [raceIntents]:any=await pool.query('SELECT request_key FROM message_dispatch_intents WHERE company_id=? AND request_key=?',[a,raceKey]);
+ const [raceSlots]:any=await pool.query('SELECT dispatch_key FROM sales_resend_quota_reservations WHERE company_id=? AND dispatch_key=?',[a,raceKey]);
+ assert.equal(raceIntents.length,0);assert.equal(raceSlots.length,0);
+ await pool.query('DELETE FROM sales_prospect_email_approvals WHERE company_id=? AND task_id=?',[a,reviewScope.taskId]);
+ console.log('Manual approval key race SQL: an approval committed after preflight prevents the dispatch intent and quota reservation.');
+ stage='tenant-sales-email';
  const results=await Promise.allSettled(Array.from({length:8},()=>dispatch()));
  assert.equal(sends,1,JSON.stringify({usageReads,results:results.map(r=>r.status==='fulfilled'?r.value.status:'REJECTED'),blocked:(await pool.query("SELECT JSON_UNQUOTE(JSON_EXTRACT(metadata_json,'$.blockedReason')) reason FROM sales_inbox_messages WHERE company_id=? AND lead_id=?",[a,lead]) as any)[0].map((r:any)=>r.reason)}));
  assert.ok(results.some(result=>result.status==='fulfilled'&&result.value.status==='API_ACCEPTED'));
@@ -465,7 +500,7 @@ finally{
  delete process.env.ENABLE_TENANT_EMAIL_REPLIES;
  delete process.env.ENABLE_TENANT_EMAIL_REPLY_RECOVERY;
  for(const id of [a,b]){
-  for(const table of ['sales_resend_quota_reservations','sales_email_reply_intakes','sales_email_receipts','message_dispatch_intents','sales_inbox_messages','sales_contact_permissions','sales_client_policies','leads','company_integrations','autonomous_audit_logs','company_profiles_data','client_operations','agency_clients']){
+  for(const table of ['sales_prospect_email_approvals','sales_resend_quota_reservations','sales_email_reply_intakes','sales_email_receipts','message_dispatch_intents','sales_inbox_messages','sales_contact_permissions','sales_client_policies','leads','company_integrations','autonomous_audit_logs','company_profiles_data','client_operations','agency_clients']){
    await pool.query(`DELETE FROM ${table} WHERE company_id=?`,[id]);
   }
   await pool.query('DELETE FROM companies WHERE id=?',[id]);
