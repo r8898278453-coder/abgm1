@@ -54,9 +54,9 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
   draftScope.current={companyId,leadId:selectedLead?.id};
   const [draftBusy,setDraftBusy]=useState(false);
   const [draftReview,setDraftReview]=useState<{companyId:string;leadId:string;approvedCount:number}|null>(null);
-  useEffect(()=>{setDraftBusy(false);setDraftReview(null);return()=>draftRequest.current?.abort();},[companyId,selectedLead?.id]);
+  useEffect(()=>{setDraftBusy(false);setDraftReview(null);setReplyDraft(selectedLead?.aiSuggestedReply||'');setManualWhatsAppLink(null);setDispatchKey(null);return()=>draftRequest.current?.abort();},[companyId,selectedLead?.id]);
   const generateGroundedReply=async()=>{
-    if(!companyId||!selectedLead?.id)return;
+    if(!companyId||!selectedLead?.id||!leads.some(lead=>lead.id===selectedLead.id))return;
     draftRequest.current?.abort();
     const controller=new AbortController();draftRequest.current=controller;
     const leadId=selectedLead.id;
