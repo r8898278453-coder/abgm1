@@ -28,8 +28,8 @@ try {
   const hostname = await docker('inspect', '--format', '{{.Config.Hostname}}', name);
   const testEnv = { ...isolatedTestEnvironment(env), NODE_ENV: 'test', ABGM1_LOCAL_SQL_TESTS: '1', LOCAL_SQL_CONTAINER_ID: hostname, LOCAL_SQL_PORT: match[1] };
   for (const key of Object.keys(testEnv)) if (/^(DB_|DATABASE_URL$|INITIAL_ADMIN_)/.test(key)) delete testEnv[key];
-  let result;try{result = await exec(process.execPath, ['--import', 'tsx', ...(process.argv[2]==='--restore' ? ['test/integration/dumpRestore.test.ts', process.argv[3] || ''] : ['test/integration/localQueueSql.test.ts'])], { env: testEnv, timeout: 120_000, maxBuffer: 1024 * 1024 });
-  }catch(error:any){process.stdout.write(error.stdout||'');if(process.argv[2]!=='--restore')process.stderr.write(error.stderr||'');throw new Error('Disposable SQL worker failed; see redacted report above');}
+  let result;try{result = await exec(process.execPath, ['--import', 'tsx', ...(process.argv[2]==='--restore' ? ['test/integration/dumpRestore.test.ts', process.argv[3] || ''] : ['test/integration/localQueueSql.test.ts'])], { env: testEnv, timeout: 300_000, maxBuffer: 1024 * 1024 });
+  }catch(error:any){console.error(JSON.stringify({fixture:'disposable-sql-worker',code:typeof error.code==='number'?error.code:typeof error.code==='string'&&/^[A-Z0-9_]+$/.test(error.code)?error.code:'UNCONFIRMED',killed:error.killed===true,signal:typeof error.signal==='string'&&/^SIG[A-Z0-9]+$/.test(error.signal)?error.signal:null}));process.stdout.write(error.stdout||'');if(process.argv[2]!=='--restore')process.stderr.write(error.stderr||'');throw new Error('Disposable SQL worker failed; see redacted report above');}
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
 } finally {

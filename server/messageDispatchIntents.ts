@@ -1,3 +1,4 @@
+import {isGlobalEmergencyStopActive} from './executionStop';
 import {dispatchCallback} from './dispatchCorrelation';
 import type {SalesSendPermit} from '../shared/approvedSalesMessages';
 import {validateApprovedSalesPermit} from './salesSendAuthorization';
@@ -8,6 +9,11 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {Pool,PoolConnection,RowDataPacket} from 'mysql2/promise';
 export class DispatchIntentError extends Error{constructor(public status:number,message:string){super(message);}}
 export interface DispatchResult{success:boolean;status?:string;messageId?:string;error?:string}
+/** Shared audit record: no message text, credentials, claim token or raw provider identity. */
+export async function appendDispatchAudit(sql:Pick<PoolConnection,'query'>,company:string,key:string,actor:string,token:string,state:'CLAIMED'|'API_ACCEPTED'|'PAUSED'|'REJECTED'|'UNKNOWN'|'RECONCILED',providerId:string|null=null){
+ const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
+ await sql.query('INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',[randomUUID(),company,key,actor,'MESSAGE_DISPATCH_'+state,JSON.stringify({requestKey:key,attemptFingerprint:digest(token),state,providerIdHash:providerId===null?null:digest(providerId)})]);
+}
 /** No timeout takeover: a crashed/in-flight request is uncertain until separately reconciled. */
 export async function dispatchMessageIntent(pool:Pool,company:string,key:string,input:unknown,send:(correlation?:{opaqueCallbackData:string})=>Promise<DispatchResult>,actor='system',workflowPermit?:SalesSendPermit,claimGuard?:(connection:PoolConnection)=>Promise<void>):Promise<DispatchResult&{reused:boolean;requestKey:string}>{
  if(!actor||actor.length>64||!company||company.length>64||!/^[a-f0-9]{64}$/.test(key))throw new DispatchIntentError(400,'Invalid message request key');
@@ -34,14 +40,21 @@ export async function dispatchMessageIntent(pool:Pool,company:string,key:string,
     return {success:false,status:row.status==='REJECTED'?'REJECTED':'UNKNOWN',error:'Existing dispatch is terminal or unconfirmed. Review before creating another request.',reused:true,requestKey:key};
    }
   }
+  await appendDispatchAudit(connection,company,key,actor,token,'CLAIMED');
   await connection.commit();
  }catch(error){await connection.rollback();throw error;}finally{connection.release();}
- let result:DispatchResult|undefined;try{if(typeof (input as any)?.to==='string'){await prepareSalesOutbound(pool,company,key,input);const permitReason=workflowPermit?await validateApprovedSalesPermit(pool,company,key,input,workflowPermit):null;const reason=permitReason||await salesSendEligibility(pool,company,(input as any).to,Boolean((input as any).templateName),(input as any).mode==='automatic'&&!workflowPermit);if(reason){await recordSalesBlock(pool,company,key,reason,actor);result={success:false,status:'PAUSED'};}}}catch{result={success:false,status:'PAUSED'};}try{if(!result)await admitClientAction(pool,company,'MESSAGE',key);}catch{result={success:false,status:'PAUSED'};}if(!result){try{const opaque=dispatchCallback(key,hash,token,(input as any)?.to);result=await send(opaque?{opaqueCallbackData:opaque}:undefined);}catch{result={success:false,status:'UNKNOWN'};}}
+ let result:DispatchResult|undefined;if(isGlobalEmergencyStopActive())result={success:false,status:'PAUSED'};try{if(!result&&typeof (input as any)?.to==='string'){await prepareSalesOutbound(pool,company,key,input);const permitReason=workflowPermit?await validateApprovedSalesPermit(pool,company,key,input,workflowPermit):null;const reason=permitReason||await salesSendEligibility(pool,company,(input as any).to,Boolean((input as any).templateName),(input as any).mode==='automatic'&&!workflowPermit);if(reason){await recordSalesBlock(pool,company,key,reason,actor);result={success:false,status:'PAUSED'};}}}catch{result={success:false,status:'PAUSED'};}try{if(!result)await admitClientAction(pool,company,'MESSAGE',key);}catch{result={success:false,status:'PAUSED'};}if(!result&&isGlobalEmergencyStopActive())result={success:false,status:'PAUSED'};if(!result){try{const opaque=dispatchCallback(key,hash,token,(input as any)?.to);result=await send(opaque?{opaqueCallbackData:opaque}:undefined);}catch{result={success:false,status:'UNKNOWN'};}}
  const accepted=result.success===true&&typeof result.messageId==='string'&&!!result.messageId.trim()&&result.messageId.length<=255;
  const status=accepted?'API_ACCEPTED':result.status==='PAUSED'?'PAUSED':result.status==='REJECTED'?'REJECTED':'UNKNOWN';
  try{
-  const [saved]:any=await pool.query("UPDATE message_dispatch_intents SET status=?,provider_id=? WHERE company_id=? AND request_key=? AND claim_token=? AND status='IN_PROGRESS'",[status,accepted?result.messageId:null,company,key,token]);
-  if(saved.affectedRows!==1)throw new Error('Settlement unconfirmed');
+  const settlement=await pool.getConnection();
+  try{
+   await settlement.beginTransaction();
+   const [saved]:any=await settlement.query("UPDATE message_dispatch_intents SET status=?,provider_id=? WHERE company_id=? AND request_key=? AND claim_token=? AND status='IN_PROGRESS'",[status,accepted?result.messageId:null,company,key,token]);
+   if(saved.affectedRows!==1)throw new Error('Settlement unconfirmed');
+   await appendDispatchAudit(settlement,company,key,actor,token,status,accepted?result.messageId!:null);
+   await settlement.commit();
+  }catch(error){await settlement.rollback();throw error;}finally{settlement.release();}
  }catch{try{const[known]:any=await pool.query("SELECT input_hash,status,provider_id FROM message_dispatch_intents WHERE company_id=? AND request_key=? AND claim_token=?",[company,key,token]);if(known.length===1&&known[0].input_hash===hash&&known[0].status==='API_ACCEPTED'&&typeof known[0].provider_id==='string'&&known[0].provider_id.trim())return{success:true,status:'API_ACCEPTED',messageId:known[0].provider_id,reused:false,requestKey:key};}catch{}return {success:false,status:'UNKNOWN',error:'Dispatch settlement unconfirmed. Do not resend blindly.',reused:false,requestKey:key};}
  return {success:accepted,status,...(accepted?{messageId:result.messageId}:{}),...(!accepted?{error:status==='PAUSED'?'Execution paused by client or global policy':'Dispatch not confirmed. Review the stored request.'}:{}),reused:false,requestKey:key};
 }
