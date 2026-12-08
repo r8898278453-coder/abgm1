@@ -1,3 +1,5 @@
+import {reserveClientActionLocked} from './clientPolicy';
+import {AgencyError} from './agencyPolicy';
 import {scopedExecutionBlock} from './scopedExecutionStop';
 import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
@@ -32,6 +34,7 @@ export async function deliverDeveloperWebhook(pool:Pool,user:any,company:string,
  const actor=await agencyClientAccess(c,{id:r.actor_id},company,'manage');const[exists]:any=await c.query('SELECT id FROM users WHERE id=?',[r.actor_id]);
  if(!actor.authorized||exists.length!==1||r.subscription_state!=='ACTIVE'||String(r.current_revision)!==String(r.subscription_revision)||!DEVELOPER_EVENT_TYPES.has(r.event_type)||now-Number(r.created_at_ms)>7*86400000||Number(r.attempts)>=MAX_ATTEMPTS){await c.query("UPDATE developer_deliveries SET state='DEAD',claim_token=NULL,result_code='DELIVERY_GATE_CLOSED',updated_at_ms=? WHERE company_id=? AND id=?",[now,company,id]);return{terminal:true,id,state:'DEAD'};}
  let decoded:any;try{if(!String(r.secret_cipher).startsWith('enc:v1:'))throw Error('encrypted secret required');decoded=JSON.parse(decryptCredential(r.secret_cipher));}catch{}if(decoded?.company!==company||decoded?.id!==r.subscription_id||!/^[a-f0-9]{64}$/.test(decoded?.secret||''))throw new CrmError(503,'DEVELOPER_SECRET_UNAVAILABLE');
+ try{await reserveClientActionLocked(c,company,'MESSAGE','developer-delivery:'+id+':'+(Number(r.attempts)+1),['webhook']);}catch(error){if(error instanceof AgencyError)throw new CrmError(error.status,error.code);throw error;}
  const token=crypto.randomBytes(32).toString('hex');await c.query("UPDATE developer_deliveries SET state='SENDING',attempts=attempts+1,claim_token=?,claim_started_at_ms=?,updated_at_ms=?,http_status=NULL,result_code=NULL WHERE company_id=? AND id=?",[token,now,now,company,id]);
  await agencyAudit(c,company,user.id,'DEVELOPER_DELIVERY_CLAIMED',{deliveryId:id,attempt:Number(r.attempts)+1});return{...r,terminal:false,token,secret:decoded.secret,attempt:Number(r.attempts)+1};
  });
@@ -54,6 +57,6 @@ export async function runDeveloperWebhookBatch(pool:Pool,canStart:()=>boolean=()
  WHERE (d.state IN ('PENDING','RETRY') AND d.next_at_ms<=UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000) OR (d.state='SENDING' AND d.claim_started_at_ms<=UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000-120000) GROUP BY d.company_id,c.user_id ORDER BY due,d.company_id LIMIT 5`);
  for(const client of clients){if(!canStart()||!enabled()){summary.webhooksDeferred+=clients.length-summary.webhooksChecked;break;}const[r]:any=await pool.query("SELECT id FROM developer_deliveries WHERE company_id=? AND ((state IN ('PENDING','RETRY') AND next_at_ms<=UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000) OR (state='SENDING' AND claim_started_at_ms<=UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000-120000)) ORDER BY next_at_ms,id LIMIT 1",[client.company_id]);if(!r.length)continue;summary.webhooksChecked++;
  try{const result=await deliverDeveloperWebhook(pool,{id:client.user_id},client.company_id,r[0].id,deps);if(result.state==='ACKNOWLEDGED')summary.webhooksAcknowledged++;else if(['CANCELLED','CHANGED'].includes(result.state))summary.webhooksDeferred++;else summary.webhooksFailed++;}
- catch(e){if(e instanceof CrmError&&[403,409].includes(e.status))summary.webhooksDeferred++;else summary.webhooksFailed++;}
+ catch(e){if(e instanceof CrmError&&[403,409,429].includes(e.status))summary.webhooksDeferred++;else summary.webhooksFailed++;}
  }return summary;
 }

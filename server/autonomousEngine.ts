@@ -1,3 +1,4 @@
+import {admitClientAction} from './clientPolicy';
 import {readAutonomousPublicationAcceptance} from './publishingClaims';
 import {createHash} from 'node:crypto';
 import {platformDateKey} from '../shared/platformTime';
@@ -674,6 +675,9 @@ export async function executeAutonomousAction(
         const latestClaim = latestReview && autonomousReviewClaim(action.company_id,latestReview,replyText,current);
         if (!providerResponse || latestClaim?.fingerprint !== providerResponse.fingerprint ||
             isGlobalEmergencyStopActive()) return false;
+        const budgetPool=await getDbPool();if(!budgetPool)return false;
+        try{await admitClientAction(budgetPool,action.company_id,'PUBLISH','review-reply:'+actionId,['google']);}catch{return false;}
+        if(!await clientActiveForExecution(action.company_id)||isGlobalEmergencyStopActive())return false;
         providerExecutionStarted = true;
         return Boolean(await updateAutonomousAction(actionId,{provider_response:providerResponse},claimed));
       });
