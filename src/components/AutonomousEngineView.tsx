@@ -560,8 +560,15 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                       </div>
 
                       <div className="font-bold text-slate-900 text-sm">
-                        {act.action || act.details || (act.payload ? JSON.stringify(act.payload) : 'Automated Action')}
+                        {act.action || act.details || (act.payload ? JSON.stringify(Object.fromEntries(Object.entries(act.payload).filter(([key])=>key!=='knowledge'))) : 'Automated Action')}
                       </div>
+
+                      {act.payload?.knowledge?.mode==='APPROVED_FACTS_ONLY'&&<details className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs">
+                        <summary className="font-semibold">Saved business knowledge for draft review</summary>
+                        <p>Approved statements at draft creation, not a live verification or permission to send. The public draft stays neutral. Execution rechecks the saved fact revision context.</p>
+                        {act.payload.knowledge.relatedBlocked>0&&<p className="text-amber-700">Related facts need approval or conflict review. No unsupported statement has been inserted into the draft.</p>}
+                        {Array.isArray(act.payload.knowledge.reviewFacts)&&act.payload.knowledge.reviewFacts.length>0?<dl className="space-y-2">{act.payload.knowledge.reviewFacts.map((f:any)=><div key={f.id}><dt className="font-semibold break-words">{f.key} — revision {f.version}</dt><dd className="whitespace-pre-wrap break-words">{f.value}</dd><dd className="text-slate-500">{f.origin==='SOURCE'?'Approved source fact':'Approved manual fact'}</dd></div>)}</dl>:<p>No matching approved statement was saved for this draft.</p>}
+                      </details>}
 
                       {act.source_evidence && (
                         <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-[11px] space-y-1">
