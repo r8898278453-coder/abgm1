@@ -115,3 +115,20 @@ await assert.rejects(generateSalesLeadDraft({...salesInput,generate:async()=>{le
 await assert.rejects(generateSalesLeadDraft({...salesInput,generate:async()=> 'x'.repeat(4097)},salesDeps),{code:'AI_DRAFT_RESPONSE_INVALID'});
 await assert.rejects(generateSalesLeadDraft({...salesInput,sessionCurrent:async()=>false},salesDeps),{code:'KNOWLEDGE_DRAFT_ACCESS_CHANGED'});
 console.log('Sales reply: saved lead scope, exact approved quote, no invented contact authority, stale lead and oversized output fences.');
+
+ // Pricing retrieval and omission checks must agree in all supported user languages.
+ for(const topic of ['Annual fee','Annual keemat','Kitna daam','वार्षिक शुल्क कितना है?','कीमत क्या है?']){
+  const quote=await generateKnowledgeDraft({...input,kind:'chat',topic,generate:async()=>{throw Error('Exact quote must bypass provider');}},pricedTerms);
+  assert.equal(quote.text,'INR 25000 per year excluding GST');
+ }
+ const hindiSales=await generateKnowledgeDraft({...input,kind:'sales',topic:'दाम कितना है?',generate:async()=>{throw Error('Exact quote must bypass provider');}},pricedTerms);
+ assert.equal(hindiSales.text,'INR 25000 per year excluding GST');
+ for(const caption of ['Annual fee 90000','वार्षिक शुल्क ९००००','90000/-','90,000 रुपये','९०००० रु.','90000 INR','90,000 rupees']){
+  await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',topic:'General update',generate:async()=>JSON.stringify({caption})},pricedTerms),{code:'AI_DRAFT_UNSUPPORTED_PRICE'});
+ }
+ const plainQuoteDeps={...deps,read:async()=>[{...fact,value:'25000 per year excluding GST'}]};
+ await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',topic:'Annual keemat',generate:async()=>JSON.stringify({caption:'Ask for a quote'})},plainQuoteDeps),{code:'AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED'});
+ const exactPlain=await generateKnowledgeDraft({...input,kind:'marketing',topic:'Annual keemat',generate:async()=>JSON.stringify({caption:'25000 per year excluding GST'})},plainQuoteDeps);
+ assert.equal(JSON.parse(exactPlain.text).caption,'25000 per year excluding GST');
+ await assert.rejects(generateKnowledgeDraft({...input,kind:'chat',topic:'दाम कितना है?'},{...deps,read:async()=>[{...fact,status:'DRAFT'}]}),{code:'KNOWLEDGE_REVIEW_REQUIRED'});
+ console.log('Pricing language and brochure notation: Hindi/Hinglish exact quotes, unmarked approved terms, numeric suffixes and pending facts verified.');
