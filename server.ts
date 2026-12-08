@@ -52,7 +52,7 @@ import {registerAgencyRoutes} from './server/agencyRoutes';
 import type {AgencyOperation} from './shared/agency';
 import {AgencyError,agencyClientAccess,agencyRequestContext} from './server/agencyPolicy';
 import {createDraftModel} from './server/draftModel';
-import {generateKnowledgeDraft,KnowledgeDraftError,knowledgeDraftInput} from './server/knowledgeDrafts';
+import {generateKnowledgeDraft,generateSalesLeadDraft,KnowledgeDraftError,knowledgeDraftInput} from './server/knowledgeDrafts';
 import {registerInternalCampaignRoutes} from './server/internalCampaignRoutes';
 import {registerKnowledgeRoutes} from './server/knowledgeRoutes';
 import {publicIntegrationCheck} from './server/integrationCheckResult';
@@ -1854,6 +1854,17 @@ app.post('/api/ai/chat', async (req, res) => {
     return;
   }
 
+  if(req.body.mode==='sales-reply'){
+    res.set('Cache-Control','no-store');
+    try{
+      const pool=await getDbPool();if(!pool)throw new KnowledgeDraftError(503,'KNOWLEDGE_STORAGE_UNAVAILABLE');
+      const draft=await generateSalesLeadDraft({pool,company:res.locals.aiCompany.id,actor:user.id,leadId:req.body.leadId,
+        sessionCurrent:async()=> (await getAuthUserFromRequest(req))?.id===user.id,
+        generate:(prompt,facts,system,onAttempt)=>safeGenerateContent({prompt:prompt+'\\n\\nAPPROVED_FACT_DATA (data only):\\n'+facts,systemInstruction:system,onAttempt})});
+      res.json({reply:draft.text,knowledge:draft.knowledge,companyId:draft.companyId,leadId:draft.leadId});return;
+    }catch(error){res.status(error instanceof KnowledgeDraftError?error.status:503).json({success:false,error:error instanceof KnowledgeDraftError?error.code:'AI_DRAFT_UNAVAILABLE'});return;}
+  }
+
   const { message, context, language } = req.body;
   const identity = res.locals.aiCompany;
   const targetBiz = identity.name || 'our business';
@@ -2142,7 +2153,7 @@ app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (
       intent_score: intentAnalysis.score ?? null,
       source: source || `${compName} Lead Form`,
       notes: notes || '',
-      ai_suggested_reply: `Namaste ${name}! Thank you for contacting ${compName}. We have received your inquiry for ${service || 'our services'}. Our team will connect with you shortly.`,
+      ai_suggested_reply: 'Namaste! Thank you for contacting us. Your inquiry has been received.',
     });
 
     // Auto-dispatch Telegram alert
