@@ -1,5 +1,10 @@
 # Lead generation and conversion with a zero external-spend budget
 
+## 9 December 2026 IST — scope freeze and remaining closure
+
+The [remaining implementation closure plan](REMAINING_IMPLEMENTATION.md) now governs this workstream. The authorized JSON Feed adapter, evidence stores, quota, approval/preparation/one-shot email worker, reporting projection, and enrollment/approval panels are checked-in application source, but not fully accepted end to end. Finish only P07-08, P08-02, P08-03, P08-04, P08-10 and P09-01 original criteria. Complete evidence/permission and mailbox UI, actual native SQL source-to-reply and browser journeys, and original daily reconciliation. Retain zero additional provider spend, fail-closed permission/stop/quota checks, no automatic next-send, no unsupported LinkedIn, optional directories/lookalikes disabled unless required and authorized. No alternate sender, additional provider or reporting expansion. Provider permission and real pilot evidence are separate from coding and local acceptance. Latest source acceptance 7/8; full task closure unverified. Earlier review-patch handoff below is historical, not current branch state.
+
+
 6 December 2026 IST. Implementation handoff for the existing sales backlog. The agency can run capture, targeting, qualification and conversion tracking on its existing application and database. The recommended first release adds two ways to find prospects: a client's permissioned referral or inquiry feed, then an optional public company directory for suitable B2B clients. External delivery requires an eligible contact and an authorized channel. The budget is zero additional provider fees. Existing hosting, domains and operator time still have a cost.
 
 ## What the next developer should reuse

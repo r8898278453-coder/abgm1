@@ -1,5 +1,25 @@
 # Encrypted intake recovery — 14 November2026 IST
 
+## 9 December 2026 IST — completion directive and documentation-only reconciliation
+
+## Mandatory completion directive — 9 December 2026 IST
+
+The user's five priorities govern every subsequent `continue` request:
+1. Complete remaining implementation for the original 24 open tasks, not a new backlog.
+2. Finish frontend, backend and database integration end to end, including actual persisted outcomes and applicable UI flows.
+3. Freeze optional features and unrelated enhancements. Add only code needed for an original acceptance criterion or a demonstrated blocker.
+4. Close original tasks only when their acceptance criteria and applicable dependencies are supported by real evidence. Passing a test, a patch, a commit, or a subtask alone is not original-task completion.
+5. Track application coding/local acceptance separately from hosting, staging, live provider permissions, canary and release prerequisites; work on independent code while outside evidence is unavailable.
+
+**Continue = actual application coding and original-task closure.** Complete coherent work packages, reuse existing owners and contracts, and consolidate acceptance at module boundaries. No repeated planning, installation instructions, deployment preparation, arbitrary 50–100 item quotas, isolated hardening loops, or progress claims based on commits, lines or invented percentages. A defect fix or regression test is in scope only when needed for the original acceptance. Do not repeatedly ask the user to continue for tiny slices. Use the available repository tools to perform actual work in the current turn; state any access or execution limitation truthfully. Never promise background work or claim unexecuted tests.
+
+The original 93-row tracker, dependency graph, acceptance criteria, historical evidence, explicit scope decisions (billing/pricing deferral, zero extra provider spend, optional features default off) and safety controls remain authoritative. No status promotion without evidence. Full development completion is not production readiness, and no live provider action, credential activation, main-branch merge or production rollout is authorized by this document. Record code-complete separately when its application criteria are implemented and locally accepted but external evidence or dependencies remain.
+
+See [remaining implementation closure plan](REMAINING_IMPLEMENTATION.md) for all 24 exact IDs, original acceptance text, workstreams and external prerequisites.
+
+No task status changed. All 24 original open IDs reconciled to the plan. Last full pass `05ee8df`; latest `cb4dffc` run 48154383143 passed 7/8 (SQL failed). Browser and full prospect native SQL journey remain open. Acceptance branch retained, no deployment or provider action. Historical records below remain intact.
+
+
 21 November 2026 IST. P08-05 meets local source-to-outcome acceptance. Verified inbound occurrence time is used for recovered WhatsApp and email evidence. Declared cost totals reconcile to a private revision-bound export. Verified finance and ROI stay unavailable. Tracker totals are 63 validated, 15 in progress, 14 planned and one blocked. P07-08 and P08-04 remain open. [Source attribution acceptance](SOURCE_ATTRIBUTION_ACCEPTANCE.md)
 
 21 November 2026 IST. P09-01 advances through 99 critical alert reporting and verification items. The dashboard and CSV add 72 reservation outcome metrics and 18 current incident metrics across six signals. Manual and scheduled captures write V19. Tracker totals remain 62 validated, 16 in progress, 14 planned and one blocked. [Daily critical alert outcomes](CRITICAL_ALERT_DAILY_REPORT.md)

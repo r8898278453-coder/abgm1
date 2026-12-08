@@ -1,8 +1,8 @@
 # Current implementation and acceptance status
 
-Generated from TASKS.csv — 2026-11-27 IST. Do not edit counts manually; run npm run docs:status.
+Generated from TASKS.csv — 2026-12-09 IST. Do not edit counts manually; run npm run docs:status.
 
-Schema target: 065_render_license_expiry; 108 canonical tables. Registered default regression programs: 159 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
+Schema target: 069_sales_prospect_email_approvals; 114 canonical tables. Registered default regression programs: 175 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
 Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 69 / 10 / 1 / 13.
 

@@ -1,5 +1,8 @@
 # Open milestone acceptance checklist
 
+9 December 2026 IST — [controlling closure plan](REMAINING_IMPLEMENTATION.md) maps every one of the 24 open rows to original acceptance, coding/local acceptance and external evidence. Use that plan and TASKS.csv for the current sequence and decisions. The November checklist and local evidence below are historical and retained. The latest source has 7/8 acceptance gates passing; SQL requires diagnosis. Do not mark any original row complete based on a historical passing checkpoint.
+
+
 28 November 2026 IST. This checklist collects the remaining original acceptance criteria from [TASKS.csv](TASKS.csv). The original tracker remains authoritative. Open dependencies below come directly from the tracker.
 
 The configured Hostinger MySQL endpoint returned `ECONNREFUSED` before authentication on the read-only status check. The deployed artifact, live migration ledger and current backup remain unverified. An authenticated Hostinger connector was unavailable in this session.
