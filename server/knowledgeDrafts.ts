@@ -1,4 +1,5 @@
-import {AgencyError} from './agencyPolicy';
+import {AgencyError,agencyClientAccess} from './agencyPolicy';
+import {withReadOnlySqlDeadline} from './readOnlySqlDeadline';
 import {admitClientAction} from './clientPolicy';
 import {contentSchema,executiveSummarySchema,generatedText} from '../shared/aiGeneration';
 import crypto from 'node:crypto';
@@ -42,14 +43,21 @@ export async function recordKnowledgeDraft(pool:Pool,company:string,actor:string
  // No prompt, generated text, fact values, review bodies, keys, browser context or provider errors in audit.
  await pool.query('INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',[crypto.randomUUID(),company,requestId,actor,'AI_DRAFT_'+event,JSON.stringify(details)]);
 }
-export async function generateKnowledgeDraft(input:{pool:Pool;company:string;actor:string;kind:DraftKind;topic:string;generate:(context:string,system:string,attempt:(event:ModelAttempt)=>Promise<void>)=>Promise<string|null>},deps:{read?:typeof readKnowledgeFacts;record?:typeof recordKnowledgeDraft;admit?:typeof admitClientAction}={}){
+/** Read the current actor and canonical write permission, never a cached admin flag. */
+export async function knowledgeDraftActorAllowed(pool:Pool,company:string,actor:string){
+ try{return await withReadOnlySqlDeadline(pool,async sql=>{const [[row]]=await sql.query('SELECT id,is_platform_admin FROM users WHERE id=?',[actor]);return row?.id===actor&&(await agencyClientAccess(sql,{id:actor,is_platform_admin:Number(row.is_platform_admin)===1},company,'write')).authorized;});}catch{return false;}
+}
+export async function generateKnowledgeDraft(input:{pool:Pool;company:string;actor:string;kind:DraftKind;topic:string;sessionCurrent?:()=>Promise<boolean>;generate:(context:string,system:string,attempt:(event:ModelAttempt)=>Promise<void>)=>Promise<string|null>},deps:{read?:typeof readKnowledgeFacts;record?:typeof recordKnowledgeDraft;admit?:typeof admitClientAction;authorize?:typeof knowledgeDraftActorAllowed}={}){
  const read=deps.read||readKnowledgeFacts,record=deps.record||recordKnowledgeDraft,id='aid_'+crypto.randomUUID().replaceAll('-','');
+ const authorize=async()=>{try{return await (deps.authorize||knowledgeDraftActorAllowed)(input.pool,input.company,input.actor)&&(!input.sessionCurrent||await input.sessionCurrent());}catch{return false;}};
+ if(!await authorize())throw new KnowledgeDraftError(403,'KNOWLEDGE_DRAFT_ACCESS_CHANGED');
  const facts=await read(input.pool,input.company),context=buildKnowledgeDraftContext(input.company,facts);
  const basic={kind:input.kind,fingerprint:context.fingerprint,factRefs:context.refs,approvedCount:context.approvedCount,blockedCount:context.blockedKeys.length};
  const matching=matchingGovernedFactGroups(input.topic,facts);
  // A related unapproved group cannot be hidden by another approved group in a bounded search result.
  if(matching.some(group=>group.conflict||group.approved.length===0)){await record(input.pool,input.company,input.actor,id,'BLOCKED',{...basic,reason:'KNOWLEDGE_REVIEW_REQUIRED'});throw new KnowledgeDraftError(409,'KNOWLEDGE_REVIEW_REQUIRED');}
  try{await(deps.admit||admitClientAction)(input.pool,input.company,'AI_DRAFT',id);}catch(error){const code=error instanceof AgencyError?error.code:'CLIENT_POLICY_UNAVAILABLE';await record(input.pool,input.company,input.actor,id,'BLOCKED',{...basic,reason:code});throw new KnowledgeDraftError(error instanceof AgencyError?error.status:503,code);}
+ if(!await authorize()){await record(input.pool,input.company,input.actor,id,'BLOCKED',{...basic,reason:'KNOWLEDGE_DRAFT_ACCESS_CHANGED'});throw new KnowledgeDraftError(403,'KNOWLEDGE_DRAFT_ACCESS_CHANGED');}
  await record(input.pool,input.company,input.actor,id,'REQUESTED',basic);
  const pricingFacts = (input.kind === 'chat' || input.kind === 'marketing') && /\b(pric(?:e|es|ing)|cost|fees?|rate|kitna|kitne|daam)\b/i.test(input.topic)
   ? matching.filter(group => /(?:^|[._ -])(?:pricing|price|cost|fee|rate)(?:$|[._ -])/i.test(group.key)).flatMap(group=>group.approved.slice(0,1).map(fact=>({excerpt:fact.value})))
@@ -57,11 +65,13 @@ export async function generateKnowledgeDraft(input:{pool:Pool;company:string;act
  const exactPricing = input.kind === 'chat' && pricingFacts.length > 0;
  let text:string|null;
  try{text=exactPricing ? pricingFacts.map(fact=>fact.excerpt).join('\n\n') : await input.generate(context.prompt,KNOWLEDGE_DRAFT_SYSTEM,async event=>{
+  if(event.state==='STARTED'&&!await authorize())throw new KnowledgeDraftError(403,'KNOWLEDGE_DRAFT_ACCESS_CHANGED');
   if(!/^[a-zA-Z0-9._-]{1,100}$/.test(event.model)||!['STARTED','SUCCEEDED','FAILED'].includes(event.state))throw new Error('MODEL_EVIDENCE_INVALID');
   const tokens:Record<string,number>={};for(const field of ['promptTokens','outputTokens','totalTokens'] as const)if(event[field]!==undefined){if(!Number.isSafeInteger(event[field])||event[field]!<0)throw new Error('MODEL_EVIDENCE_INVALID');tokens[field]=event[field]!;}
   if(event.responseModel!==undefined&&!/^[a-zA-Z0-9._:/-]{1,200}$/.test(event.responseModel))throw new Error('MODEL_EVIDENCE_INVALID');
   await record(input.pool,input.company,input.actor,id,'MODEL_ATTEMPT',{kind:input.kind,provider:'google-genai',model:event.model,state:event.state,...(event.responseModel?{responseModel:event.responseModel}:{}),...tokens});
  });}catch{await record(input.pool,input.company,input.actor,id,'UNAVAILABLE',{...basic,reason:'GENERATION_UNCONFIRMED'});throw new KnowledgeDraftError(503,'AI_DRAFT_UNAVAILABLE');}
+ if(!await authorize()){await record(input.pool,input.company,input.actor,id,'DISCARDED',{...basic,reason:'KNOWLEDGE_DRAFT_ACCESS_CHANGED'});throw new KnowledgeDraftError(403,'KNOWLEDGE_DRAFT_ACCESS_CHANGED');}
  if(typeof text!=='string'||!text.trim()){await record(input.pool,input.company,input.actor,id,'UNAVAILABLE',{...basic,reason:'GENERATION_UNAVAILABLE'});throw new KnowledgeDraftError(503,'AI_DRAFT_UNAVAILABLE');}
  let valid=false;try{valid=text.length<=128000&&(input.kind==='marketing'?contentSchema.safeParse(JSON.parse(text)).success:input.kind==='executive-summary'?executiveSummarySchema.safeParse(JSON.parse(text)).success:generatedText.safeParse(text).success);}catch{}
  if(!valid){await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'GENERATED_RESPONSE_INVALID'});throw new KnowledgeDraftError(502,'AI_DRAFT_RESPONSE_INVALID');}
@@ -71,6 +81,21 @@ export async function generateKnowledgeDraft(input:{pool:Pool;company:string;act
   if (statedAmounts(text).some(amount => !approved.has(amount))) {
    await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'UNSUPPORTED_PRICE'});
    throw new KnowledgeDraftError(502,'AI_DRAFT_UNSUPPORTED_PRICE');
+  }
+ }
+ // Price references in any prompt must retain a complete approved statement in the
+ // same public text field, rather than borrow a number from an unrelated offer.
+ // Explicit marketing price prompts keep their existing omission/terms error ordering.
+ if(!exactPricing&&input.kind!=='executive-summary'&&!(input.kind==='marketing'&&pricingFacts.length)){
+  const approvedFacts=governedFactGroups(facts).flatMap(group=>group.approved.slice(0,1)).filter(fact=>statedAmounts(fact.value).length);
+  const parsed=input.kind==='marketing'?JSON.parse(text):null;
+  const fields:string[]=parsed?Object.values(parsed).flatMap(value=>typeof value==='string'?[value]:Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'):[]):[text];
+  for(const field of fields){
+   const normalized=priceTerms(field);
+   if(statedAmounts(field).some(amount=>!approvedFacts.some(fact=>statedAmounts(fact.value).includes(amount)&&normalized.includes(priceTerms(fact.value))))){
+    await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'APPROVED_PRICE_TERMS_CHANGED'});
+    throw new KnowledgeDraftError(502,'AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED');
+   }
   }
  }
  if (input.kind === 'marketing' && pricingFacts.length) {
@@ -88,6 +113,7 @@ export async function generateKnowledgeDraft(input:{pool:Pool;company:string;act
  }
  const latest=buildKnowledgeDraftContext(input.company,await read(input.pool,input.company));
  if(latest.fingerprint!==context.fingerprint){await record(input.pool,input.company,input.actor,id,'DISCARDED',{...basic,reason:'KNOWLEDGE_CHANGED'});throw new KnowledgeDraftError(409,'KNOWLEDGE_CHANGED');}
+ if(!await authorize()){await record(input.pool,input.company,input.actor,id,'DISCARDED',{...basic,reason:'KNOWLEDGE_DRAFT_ACCESS_CHANGED'});throw new KnowledgeDraftError(403,'KNOWLEDGE_DRAFT_ACCESS_CHANGED');}
  await record(input.pool,input.company,input.actor,id,'GENERATED',exactPricing?{...basic,source:'EXACT_APPROVED_PRICE'}:basic);
  return{text,knowledge:{requestId:id,mode:'APPROVED_FACTS_ONLY' as const,fingerprint:context.fingerprint,approvedCount:context.approvedCount,blockedCount:context.blockedKeys.length,factRefs:context.refs,requiresReview:true as const,outputVerified:false as const}};
 }

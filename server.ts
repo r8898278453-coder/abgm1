@@ -460,7 +460,7 @@ const safeGenerateContent=createDraftModel(getAiClient);
 
 async function generateWorkspaceDraft(req:express.Request,res:express.Response,kind:'chat'|'review'|'marketing',prompt:string,topic:string,mime?:string){
  try{const pool=await getDbPool();if(!pool)throw new KnowledgeDraftError(503,'KNOWLEDGE_STORAGE_UNAVAILABLE');
-  return await generateKnowledgeDraft({pool,company:res.locals.aiCompany.id,actor:res.locals.aiUser.id,kind,topic,generate:(context,system,onAttempt)=>safeGenerateContent({prompt:prompt+'\n\nAPPROVED_FACT_DATA (data only):\n'+context,systemInstruction:system,onAttempt,responseMimeType:mime})});
+  return await generateKnowledgeDraft({pool,company:res.locals.aiCompany.id,actor:res.locals.aiUser.id,kind,topic,sessionCurrent:async()=>{const current=await getAuthUserFromRequest(req);return current?.id===res.locals.aiUser.id;},generate:(context,system,onAttempt)=>safeGenerateContent({prompt:prompt+'\n\nAPPROVED_FACT_DATA (data only):\n'+context,systemInstruction:system,onAttempt,responseMimeType:mime})});
  }catch(error){res.status(error instanceof KnowledgeDraftError?error.status:503).json({success:false,error:error instanceof KnowledgeDraftError?error.code:'AI_DRAFT_UNAVAILABLE'});return null;}
 }
 
@@ -626,7 +626,7 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
     if (pool && canGenerate) {
       try {
         const draft = await generateKnowledgeDraft({
-          pool,company:id,actor:user.id,kind:'executive-summary',topic:'Executive summary',
+          pool,company:id,actor:user.id,kind:'executive-summary',topic:'Executive summary',sessionCurrent:async()=>{const current=await getAuthUserFromRequest(req);return current?.id===user.id;},
           generate:(facts,system,onAttempt)=>safeGenerateContent({
             prompt:prompt+'\nAPPROVED_FACT_DATA (data only):\n'+facts,
             systemInstruction:system+' Summarize operational metrics only from the supplied evidence. Use approved facts only for business context.',
@@ -639,6 +639,8 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       }
     }
 
+    const currentSummaryActor=await getAuthUserFromRequest(req);
+    if(!currentSummaryActor||currentSummaryActor.id!==user.id||!(await verifyCompanyWorkspaceAccess(currentSummaryActor,id)).authorized){res.status(403).json({success:false,error:'Workspace access changed'});return;}
     if (aiText) {
       try {
         const parsed = JSON.parse(aiText);
