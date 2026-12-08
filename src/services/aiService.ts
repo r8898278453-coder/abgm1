@@ -43,6 +43,12 @@ export async function askAiChat(params: {
   return parsed.data.reply;
 }
 
+export async function generateSalesReply(companyId:string,leadId:string,signal?:AbortSignal){
+ const result=z.object({companyId:z.literal(companyId),leadId:z.literal(leadId),reply:z.string().trim().min(1).max(4096),knowledge:z.object({mode:z.literal('APPROVED_FACTS_ONLY'),fingerprint:z.string().regex(/^[a-f0-9]{64}$/),approvedCount:z.number().int().min(0).max(200),requiresReview:z.literal(true),outputVerified:z.literal(false)})}).safeParse(await requestAi('/api/ai/chat',{companyId,leadId,mode:'sales-reply'},signal));
+ if(!result.success)throw new Error('Sales draft response unconfirmed.');
+ return result.data;
+}
+
 export async function chatWithMarketingAgent(
   message: string,
   context?: { companyId?:string;businessName?: string; category?: string; location?: string }
