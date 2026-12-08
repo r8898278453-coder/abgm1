@@ -1,3 +1,4 @@
+import {runtimeExecutionAllowed} from './scopedExecutionStop';
 import { createHash } from 'node:crypto';
 import { isGlobalEmergencyStopActive } from './executionStop';
 import { googleBusinessBinding } from './googleBusinessAccess';
@@ -85,7 +86,7 @@ export async function dispatchAutonomousReviewReply(
   const verified: AutonomousReviewOutcome = { replyStatus: 'GOOGLE_VERIFIED', publication: 'VERIFIED', verified: true };
   if (prior.reviewReply?.comment === reply) return verified;
   if (prior.reviewReply != null) return { ...localOnly(), publication: 'CONFLICT' };
-  if (!await canWrite() || !googleBusinessBinding(integration.credentials || {}) || isGlobalEmergencyStopActive()) {
+  if (!await canWrite() || !googleBusinessBinding(integration.credentials || {}) || isGlobalEmergencyStopActive() || !await runtimeExecutionAllowed(company,['google'])) {
     return localOnly();
   }
 

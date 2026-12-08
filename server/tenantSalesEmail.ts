@@ -1,3 +1,4 @@
+import {scopedExecutionBlock} from './scopedExecutionStop';
 import {tenantEmailRepliesEnabled} from './salesEmailReplies';
 import {hasSalesEmailSuppression} from './salesEmailReceipts';
 import type {Pool} from 'mysql2/promise';
@@ -332,6 +333,7 @@ async function context(sql:ReadOnlySql,user:Actor,company:string,lead:string,cla
  if(!(await agencyClientAccess(sql,current,company,'execute')).authorized||
     !(await agencyClientAccess(sql,current,company,'approve')).authorized)return {...result,blocked:'SALES_EMAIL_ACCESS_DENIED'};
  if(isGlobalEmergencyStopActive())return {...result,blocked:'GLOBAL_EMERGENCY_STOP'};
+ const executionBlock=await scopedExecutionBlock(sql,company,['email']);if(executionBlock)return {...result,blocked:executionBlock};
  if(!resendFreeQuotaConfirmed())return {...result,blocked:'RESEND_FREE_QUOTA_NOT_CONFIRMED'};
  if(!recipient)return {...result,recipient:null,blocked:'SALES_EMAIL_RECIPIENT_REQUIRED'};
 

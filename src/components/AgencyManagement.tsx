@@ -1,3 +1,4 @@
+import {ScopedExecutionStopPanel} from './ScopedExecutionStopPanel';
 import React, {useEffect, useRef, useState} from 'react';
 import {apiRequest} from '../services/authService';
 import {clientRoleWithin} from '../../shared/agency';
@@ -40,6 +41,7 @@ export const AgencyManagement:React.FC<{companyId:string;agencyId:string}>=({com
   <button disabled={busy} onClick={()=>void load()}>Reload team access</button>{error&&<p role="alert">{error}</p>}
   {agency&&!agency.canManage&&<p>Agency management requires owner or admin access.</p>}
   {agency?.canManage&&<>
+   <ScopedExecutionStopPanel key={JSON.stringify([agencyId,companyId])} agencyId={agencyId} companyId={companyId}/>
    <form onSubmit={e=>{e.preventDefault();void mutate(root,'PUT',{expectedName:agency.name,name},'agency');}}>
     <label>Agency name<input aria-label="Agency name" required maxLength={160} value={name} onChange={e=>setName(e.target.value)}/></label><button disabled={disabled}>Save agency name</button>
    </form>
