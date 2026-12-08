@@ -1,4 +1,4 @@
-import {generateKnowledgeDraft} from '../../server/knowledgeDrafts';
+import {generateKnowledgeDraft,generateSalesLeadDraft} from '../../server/knowledgeDrafts';
 import assert from 'node:assert/strict';import crypto from 'node:crypto';import express from 'express';
 import {registerKnowledgeRoutes} from '../../server/knowledgeRoutes';import {storeKnowledgeSource,claimKnowledgeExtraction,settleKnowledgeExtraction,approveKnowledgeSource,listKnowledgeSources,withdrawKnowledgeApproval,deleteKnowledgeSource} from '../../server/knowledgeStore';import {extractKnowledge} from '../../server/knowledgeExtraction';import {changeKnowledgeFact,readKnowledgeFacts} from '../../server/knowledgeFacts';
 if(process.env.ABGM1_LOCAL_SQL_TESTS!=='1'||process.env.DB_HOST!=='127.0.0.1'||!process.env.DB_NAME?.startsWith('abgm1_test_')||!process.env.LOCAL_SQL_CONTAINER_ID)throw new Error('Disposable SQL identity required');
@@ -27,6 +27,20 @@ try{
  await pool.query("UPDATE client_operations SET status='ACTIVE' WHERE company_id=?",[a]);
  let forbiddenModelCalls=0;await assert.rejects(generateKnowledgeDraft({pool,company:a,actor:'missing-fixture-actor',kind:'review',topic:'annual price',generate:async()=>{forbiddenModelCalls++;return 'Forbidden';}}),{code:'KNOWLEDGE_DRAFT_ACCESS_CHANGED'});assert.equal(forbiddenModelCalls,0);
  console.log('Knowledge draft access SQL: canonical actor, archived during response discarded, nonexistent actor rejected before generation.');
+ stage='crm-sales-draft';
+ const savedLead=await db.createLead({company_id:a,name:'Fixture prospect',phone:'9999999999',email:'private@example.invalid',service:'Annual price',stage:'new',intent_score:0,source:'fixture',notes:'Please quote the annual fee'});
+ let salesCalls=0;
+ const salesInput={pool,company:a,actor:draftOwner,leadId:savedLead.id,sessionCurrent:async()=>true,generate:async()=>{salesCalls++;return 'Unexpected model reply';}};
+ const salesQuote=await generateSalesLeadDraft(salesInput);
+ assert.equal(salesQuote.text,'Reviewed annual INR 49000');assert.equal(salesQuote.leadId,savedLead.id);assert.equal(salesCalls,0);
+ await assert.rejects(generateSalesLeadDraft({...salesInput,company:b}),{code:'SALES_DRAFT_LEAD_NOT_FOUND'});
+ await pool.query('UPDATE leads SET service=?,notes=? WHERE company_id=? AND id=?',['Consultation','General information',a,savedLead.id]);
+ await assert.rejects(generateSalesLeadDraft({...salesInput,generate:async(prompt,context)=>{
+  assert.match(prompt,/Consultation/);assert.ok(!prompt.includes('private@example.invalid'));assert.ok(!prompt.includes('9999999999'));
+  assert.match(context,/49000/);
+  await pool.query('UPDATE leads SET notes=? WHERE company_id=? AND id=?',['Changed inquiry',a,savedLead.id]);return 'Stale draft';
+ }}),{code:'KNOWLEDGE_DRAFT_ACCESS_CHANGED'});
+ await pool.query('DELETE FROM leads WHERE company_id=? AND id=?',[a,savedLead.id]);
  stage='autonomous-knowledge-draft';
  const autonomous=await import('../../server/autonomousEngine');
  await pool.query('UPDATE companies SET autopilot_enabled=1 WHERE id=?',[a]);
@@ -51,4 +65,4 @@ try{
  await call(base+'/'+manual+'/delete',200,{expectedVersion:'2'});assert.equal((await fact(manual)),undefined);const [audit]:any=await pool.query("SELECT details FROM autonomous_audit_logs WHERE company_id=? AND event_type LIKE 'KNOWLEDGE_FACT_%'",[a]);assert.ok(audit.length>0);assert.ok(!JSON.stringify(audit).includes('49000'));assert.ok(!JSON.stringify(audit).includes('35000'));
  console.log('Knowledge facts SQL/HTTP: exact source/version/quote provenance, immutable dedupe, eight-way approval owner, manual precedence, conflict review/stale replacement, atomic audit rollback, source withdrawal/deletion invalidation, tenant isolation and minimal deletion audit passed.');
 }catch(error:any){console.log(JSON.stringify({fixture:'knowledge-facts',stage,code:error?.code||'ASSERTION',line:error?.stack?.match(/knowledgeFactsSql.test.ts:(\d+)/)?.[1]}));process.exitCode=1;}
-finally{await new Promise<void>(r=>server.close(()=>r()));for(const company of[a,b])for(const table of['autonomous_audit_logs','autonomous_actions','autonomous_recommendations','reviews','knowledge_facts','knowledge_sources','company_profiles_data','client_operations','agency_clients','companies'])await pool.query(`DELETE FROM ${table} WHERE ${table==='companies'?'id':'company_id'}=?`,[company]);await pool.query('DELETE FROM agency_memberships WHERE user_id=?',[draftOwner]);await pool.query('DELETE FROM agencies WHERE owner_user_id=?',[draftOwner]);await pool.query('DELETE FROM users WHERE id=?',[draftOwner]);await pool.end();}
+finally{await new Promise<void>(r=>server.close(()=>r()));for(const company of[a,b])for(const table of['autonomous_audit_logs','autonomous_actions','autonomous_recommendations','reviews','leads','knowledge_facts','knowledge_sources','company_profiles_data','client_operations','agency_clients','companies'])await pool.query(`DELETE FROM ${table} WHERE ${table==='companies'?'id':'company_id'}=?`,[company]);await pool.query('DELETE FROM agency_memberships WHERE user_id=?',[draftOwner]);await pool.query('DELETE FROM agencies WHERE owner_user_id=?',[draftOwner]);await pool.query('DELETE FROM users WHERE id=?',[draftOwner]);await pool.end();}
