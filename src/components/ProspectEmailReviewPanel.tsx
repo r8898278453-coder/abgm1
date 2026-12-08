@@ -14,7 +14,7 @@ const reasonLabel=(reason:unknown)=>typeof reason==='string'&&/^[A-Z][A-Z0-9_]{0
 const missing=(e:unknown,code:string)=>e instanceof ApiRequestError&&e.status===404&&e.message===code;
 
 /** Only explicit operator actions admit work. All receipts remain historical, not delivery confirmation. */
-export function ProspectEmailReviewPanel(p:Props){
+export const ProspectEmailReviewPanel:React.FC<Props>=(p)=>{
  const {companyId,leadId,taskId,enrollmentId,taskVersion,enrollmentVersion}=p;
  const base='/api/companies/'+encodeURIComponent(companyId)+'/sales',path=base+'/discovery/workflow-tasks/'+encodeURIComponent(taskId),record=path+'/email-approval-record';
  const [ready,setReady]=useState<ReturnType<typeof salesEmailReadiness.parse>|null>(null);
