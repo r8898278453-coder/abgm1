@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 const original=process.cwd(),dir=fs.mkdtempSync(path.join(os.tmpdir(),'meta-ads-'));process.chdir(dir);
 try{
- const {tenantMetaAdsCredentials,changeMetaCampaignStatus}=await import('../server/metaAdsControl');
+ const {tenantMetaAdsCredentials,changeMetaCampaignStatus,metaCampaignClaim,verifyMetaCampaignClaim}=await import('../server/metaAdsControl');
  const {syncMetaAdCampaigns,metaAdMetrics}=await import('../server/metaAdsSync');
  const legacy={action_type:'send_whatsapp',verification_state:'verified',provider_response:{verified:true}};assert.equal(hasAutonomousProviderVerification(legacy),false);assert.equal(hasAutonomousProviderVerification({...legacy,action_type:'review_reply',provider_response:{verified:true,replyStatus:'LOCAL_ONLY'}}),false);assert.equal(hasAutonomousProviderVerification({...legacy,action_type:'adjust_campaign',provider_response:{provider:'meta_marketing_api',verified:true,status:'VERIFIED',code:'CAMPAIGN_STATUS_VERIFIED',targetId:'456',configuredStatus:'PAUSED'}}),true);
  const stop=await import('../server/executionStop');stop.setGlobalEmergencyStop(false);
@@ -25,6 +25,13 @@ try{
  for(const [state,expected] of [['foreign','BLOCKED'],['paused','PAUSED'],['network','UNKNOWN'],['bad-ack','UNKNOWN'],['server-error','UNKNOWN'],['rejected','REJECTED'],['mismatch','API_ACCEPTED']]){
   mode=state;const before=posts;const outcome=await changeMetaCampaignStatus('A',command,integration,transport);assert.equal(outcome.status,expected);assert.ok(!JSON.stringify(outcome).includes('private-'));if(['foreign','paused'].includes(state))assert.equal(posts,before);stop.setGlobalEmergencyStop(false);
  }
+ mode='valid';const beforeRecovery=posts,claim=metaCampaignClaim('A','fixture-action',command,integration);assert.ok(claim);assert.ok(!JSON.stringify(claim).includes('private-token'));
+ assert.equal((await changeMetaCampaignStatus('A',command,integration,transport,undefined,async()=>false)).status,'PAUSED');assert.equal(posts,beforeRecovery);
+ assert.equal((await verifyMetaCampaignClaim('A','fixture-action',command,integration,claim,transport))?.verified,true);assert.equal(posts,beforeRecovery);
+ assert.equal(await verifyMetaCampaignClaim('A','different-action',command,integration,claim,transport),null);
+ mode='foreign';assert.equal(await verifyMetaCampaignClaim('A','fixture-action',command,integration,claim,transport),null);
+ mode='mismatch';assert.equal(await verifyMetaCampaignClaim('A','fixture-action',command,integration,claim,transport),null);assert.equal(posts,beforeRecovery);
+ console.log('Meta campaign claim recovery: denied admission prevents POST, exact bound status read-back only, foreign/mismatched evidence rejected.');
  const metrics=metaAdMetrics({spend:'100',impressions:'12bad',clicks:-1,actions:[{action_type:'lead',value:'99'},{action_type:'purchase',value:'2'}],action_values:[{action_type:'purchase',value:'250'}]});assert.equal(metrics.conversions,2);assert.equal(metrics.roas,2.5);assert.equal(metrics.clicks,null);assert.equal(metrics.impressions,null);
  assert.equal(metaAdMetrics({spend:'0',actions:[{action_type:'lead',value:'0'}]}).conversions,0);assert.equal(metaAdMetrics({spend:'0',revenue:'100'}).roas,null);
  assert.equal(metaAdMetrics({spend:'1e3'}).spend,null);assert.equal(metaAdMetrics({actions:[{action_type:'purchase',value:'2'},{action_type:'purchase',value:'3'}]}).conversions,null);

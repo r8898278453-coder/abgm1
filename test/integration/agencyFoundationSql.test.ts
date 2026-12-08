@@ -1,3 +1,4 @@
+import {claimMetaCampaignWrite,verifyMetaCampaignClaim} from '../../server/metaAdsControl';
 import {dispatchManualTelegram} from '../../server/telegramManualIntents';
 import {scopedExecutionBlockFromPool} from '../../server/scopedExecutionStop';
 import {dispatchMessageIntent} from '../../server/messageDispatchIntents';
@@ -42,6 +43,22 @@ try{
  await call('owner',clientStopPath,200,{expectedVersion:'2',paused:false,channels:[]},'PUT');await call('owner',stopPath,200,{expectedVersion:'2',paused:false,channels:[]},'PUT');assert.equal(await scopedExecutionBlockFromPool(pool,a,['email']),null);
  const [privateStops]:any=await pool.query("SELECT is_public,setting_type FROM system_settings WHERE setting_key IN (?,?)",['execution-stop:v1:agency:'+agency,'execution-stop:v1:client:'+a]);assert.equal(privateStops.length,2);assert.ok(privateStops.every((r:any)=>Number(r.is_public)===0&&r.setting_type==='json'));
  console.log('Scoped stops SQL/HTTP: agency and client/channel isolation, role checks, version conflict, dispatch suppression, atomic rollback and private storage passed.');
+ stage='campaign-write-ledger';
+ const campaignCommand={externalCampaignId:'456',status:'PAUSED',adjustmentType:'status_change'};
+ const campaignIntegration={company_id:a,provider:'meta_ads',status:'connected',credentials:{accessToken:'private-fixture-token',adAccountId:'act_123'}};
+ const action=await db.createAutonomousAction({company_id:a,action_type:'adjust_campaign',payload:campaignCommand} as any);
+ const [[oldAutopilot]]:any=await pool.query('SELECT autopilot_enabled FROM companies WHERE id=?',[a]);
+ await pool.query('UPDATE companies SET autopilot_enabled=1 WHERE id=?',[a]);
+ try{
+  await db.updateAutonomousAction(action.id,{approval_status:'approved',execution_state:'executing'});
+  const contenders=await Promise.all(Array.from({length:8},()=>claimMetaCampaignWrite(pool,a,action.id,campaignCommand,campaignIntegration,users.owner.id)));
+  assert.equal(contenders.filter(Boolean).length,1);
+  const saved=await db.getAutonomousActionById(action.id);assert.equal(saved?.provider_response.kind,'AUTONOMOUS_META_CAMPAIGN_STATUS');
+  const [audit]:any=await pool.query("SELECT details FROM autonomous_audit_logs WHERE company_id=? AND action_id=? AND event_type='CAMPAIGN_STATUS_WRITE_CLAIMED'",[a,action.id]);assert.equal(audit.length,1);assert.deepEqual(JSON.parse(audit[0].details),saved?.provider_response);assert.ok(!JSON.stringify(audit).includes('private-fixture-token'));
+  let reads=0;const observed=await verifyMetaCampaignClaim(a,action.id,campaignCommand,campaignIntegration,saved?.provider_response,async(_url,init)=>{reads++;assert.notEqual(init?.method,'POST');return Response.json({id:'456',account_id:'123',configured_status:'PAUSED'});});assert.equal(observed?.verified,true);assert.equal(reads,1);
+  assert.equal(await claimMetaCampaignWrite(pool,a,action.id,campaignCommand,campaignIntegration,users.owner.id),false);
+ }finally{await pool.query('DELETE FROM autonomous_audit_logs WHERE company_id=? AND action_id=?',[a,action.id]);await pool.query('DELETE FROM autonomous_actions WHERE id=?',[action.id]);await pool.query('UPDATE companies SET autopilot_enabled=? WHERE id=?',[oldAutopilot.autopilot_enabled,a]);}
+ console.log('Campaign ledger SQL: eight contenders one write marker, exact redacted audit, read-only recovery and no second admission.');
  stage='owner-backfill';const replay=await pool.getConnection();try{await replay.beginTransaction();await attachOwnerAgency(replay,a,users.owner.id);await attachOwnerAgency(replay,a,users.owner.id);await replay.commit();}finally{replay.release();}assert.equal((await call('owner','/api/agencies',200)).agencies.length,1);assert.equal((await db.getUserCompanies(users.owner.id)).length,2);
  stage='parallel-owner-map';const extra=await Promise.all(Array.from({length:8},(_,i)=>db.createCompany({id:prefix+'_parallel_'+i,user_id:users.owner.id,name:'Parallel client',category:'Fixture',city:'Pune'})));companies.push(...extra.map(row=>row.id));assert.equal((await call('owner','/api/agencies',200)).agencies.length,1);
  stage='membership';for(const [name,role]of [['staff','STAFF'],['approver','APPROVER'],['viewer','VIEWER']])await call('owner',`/api/agencies/${agency}/members`,200,{userId:users[name].id,role},'PUT');await call('foreign',`/api/agencies/${agency}/members`,403,{userId:users.foreign.id,role:'ADMIN'},'PUT');await call('owner',`/api/agencies/${agency}/members`,400,{userId:users.staff.id,role:'OWNER'},'PUT');await call('owner',`/api/agencies/${agency}/members`,409,{userId:users.owner.id.toUpperCase(),role:'VIEWER'},'PUT');await call('owner',`/api/agencies/${agency}/members/${users.owner.id.toUpperCase()}`,409,undefined,'DELETE');

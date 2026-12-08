@@ -5,7 +5,7 @@ import {platformDateKey} from '../shared/platformTime';
 import {readAutomaticPublishingControls} from './publishingExecutionControls';
 import {clientActiveForExecution} from './clientActivity';
 import {googleBusinessBinding} from './googleBusinessAccess';
-import {changeMetaCampaignStatus} from './metaAdsControl';
+import {changeMetaCampaignStatus,claimMetaCampaignWrite,verifyMetaCampaignClaim,tenantMetaAdsCredentials} from './metaAdsControl';
 import {autonomousReviewClaim,dispatchAutonomousReviewReply,reviewNeedsHumanReview,verifyAutonomousReviewClaim} from './autonomousReviewReply';
 import {dispatchAutonomousMessage,readAutonomousMessageAcceptance} from './autonomousMessageDispatch';
 import {
@@ -492,6 +492,16 @@ export async function executeAutonomousAction(
   }
 
   if (action.execution_state === 'executing') {
+    if(action.action_type==='adjust_campaign'&&action.provider_response?.kind==='AUTONOMOUS_META_CAMPAIGN_STATUS'&&['approved','auto_approved'].includes(action.approval_status)){
+      try{
+        const pool=await getDbPool(),integration=await getCompanyIntegration(action.company_id,'meta_ads');
+        if(!pool)return executionUnconfirmed();
+        const providerResponse=await verifyMetaCampaignClaim(action.company_id,actionId,action.payload,integration,action.provider_response);
+        if(!providerResponse)return executionUnconfirmed();
+        await settleAutonomousExecution(action,{execution_state:'executed',verification_state:'verified',provider_response:providerResponse,executed_at:new Date().toISOString(),error:null},{actor:context?.actor||context?.userId||'system',event_type:'CAMPAIGN_STATUS_RECOVERED',details:providerResponse},pool);
+        return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',status:'EXECUTED',verificationState:'verified',code:'CAMPAIGN_STATUS_RECOVERED',message:'Recovered current campaign status by read-back without repeating the provider write.',providerResponse};
+      }catch{return executionUnconfirmed();}
+    }
     if (action.action_type === 'review_reply' && action.provider_response?.kind === 'AUTONOMOUS_REVIEW_REPLY' &&
         ['approved','auto_approved'].includes(action.approval_status)) {
       try {
@@ -929,7 +939,15 @@ export async function executeAutonomousAction(
       }
     } else if (action.action_type === 'adjust_campaign') {
       const integration=await getCompanyIntegration(action.company_id,'meta_ads');
-      const outcome=await changeMetaCampaignStatus(action.company_id,action.payload,integration);
+      const binding=tenantMetaAdsCredentials(action.company_id,integration);
+      const outcome=await changeMetaCampaignStatus(action.company_id,action.payload,integration,fetch,undefined,async()=>{
+        const pool=await getDbPool(),current=await getCompanyIntegration(action.company_id,'meta_ads'),fresh=tenantMetaAdsCredentials(action.company_id,current);
+        if(!pool||!binding||!fresh||fresh.account!==binding.account||fresh.token!==binding.token)return false;
+        // A failed acknowledgement might have committed the marker. Do not overwrite it.
+        providerExecutionStarted=true;
+        return claimMetaCampaignWrite(pool,action.company_id,actionId,action.payload,current,context?.actor||context?.userId||'system');
+      });
+      if(providerExecutionStarted&&['UNKNOWN','PAUSED'].includes(outcome.status))return settlementUnconfirmed();
       const accepted=['VERIFIED','API_ACCEPTED'].includes(outcome.status);
       const providerResp={provider:'meta_marketing_api',...outcome};
       await settle({execution_state:accepted?'executed':'blocked',verification_state:outcome.verified?'verified':'unverified',provider_response:providerResp,...(accepted?{executed_at:nowIso}:{}),error:accepted?null:outcome.code}, {event_type:outcome.verified?'CAMPAIGN_STATUS_VERIFIED':'CAMPAIGN_STATUS_OBSERVED',details:{providerResponse:providerResp}});
