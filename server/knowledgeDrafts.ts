@@ -39,6 +39,32 @@ function priceTerms(text: string): string {
  return currencyText(text).replace(statedAmountPattern, amountKey).toLowerCase().replace(/\s+/g,' ').trim();
 }
 
+/** Traverse decoded JSON iteratively so deeply nested untrusted fields cannot overflow the stack. */
+function draftTextFields(value:unknown):string[]{
+ const pending:unknown[]=[value],fields:string[]=[];
+ while(pending.length){
+  const item=pending.pop();
+  if(typeof item==='string')fields.push(item);
+  else if(item!==null&&typeof item==='object'){
+   for(const child of Object.values(item))pending.push(child);
+  }
+ }
+ return fields;
+}
+
+/** Each currency occurrence must sit inside a complete approved statement in its own field. */
+function allPriceOccurrencesGrounded(field:string,statements:string[]):boolean{
+ const normalized=priceTerms(field);
+ for(const match of normalized.matchAll(statedAmountPattern)){
+  const start=match.index!,end=start+match[0].length;
+  if(!statements.some(statement=>{
+   const offset=normalized.lastIndexOf(statement,start);
+   return offset>=0&&offset+statement.length>=end;
+  }))return false;
+ }
+ return true;
+}
+
 export async function recordKnowledgeDraft(pool:Pool,company:string,actor:string,requestId:string,event:string,details:Record<string,unknown>){
  // No prompt, generated text, fact values, review bodies, keys, browser context or provider errors in audit.
  await pool.query('INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',[crypto.randomUUID(),company,requestId,actor,'AI_DRAFT_'+event,JSON.stringify(details)]);
@@ -77,38 +103,33 @@ export async function generateKnowledgeDraft(input:{pool:Pool;company:string;act
  if(!valid){await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'GENERATED_RESPONSE_INVALID'});throw new KnowledgeDraftError(502,'AI_DRAFT_RESPONSE_INVALID');}
  // Executive summaries use recorded operational metrics, which have their own evidence source.
  if (!exactPricing && input.kind !== 'executive-summary') {
-  const approved = new Set(statedAmounts(context.prompt));
-  if (statedAmounts(text).some(amount => !approved.has(amount))) {
-   await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'UNSUPPORTED_PRICE'});
-   throw new KnowledgeDraftError(502,'AI_DRAFT_UNSUPPORTED_PRICE');
-  }
- }
- // Price references in any prompt must retain a complete approved statement in the
- // same public text field, rather than borrow a number from an unrelated offer.
- // Explicit marketing price prompts keep their existing omission/terms error ordering.
- if(!exactPricing&&input.kind!=='executive-summary'&&!(input.kind==='marketing'&&pricingFacts.length)){
-  const approvedFacts=governedFactGroups(facts).flatMap(group=>group.approved.slice(0,1)).filter(fact=>statedAmounts(fact.value).length);
+  // Validate decoded text fields, including nested reel scenes, rather than raw JSON escapes.
   const parsed=input.kind==='marketing'?JSON.parse(text):null;
-  const fields:string[]=parsed?Object.values(parsed).flatMap(value=>typeof value==='string'?[value]:Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'):[]):[text];
-  for(const field of fields){
-   const normalized=priceTerms(field);
-   if(statedAmounts(field).some(amount=>!approvedFacts.some(fact=>statedAmounts(fact.value).includes(amount)&&normalized.includes(priceTerms(fact.value))))){
-    await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'APPROVED_PRICE_TERMS_CHANGED'});
-    throw new KnowledgeDraftError(502,'AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED');
+  const fields=parsed?draftTextFields(parsed):[text];
+  const approvedFacts=governedFactGroups(facts).flatMap(group=>group.conflict?[]:group.approved.slice(0,1));
+  const approved=new Set(approvedFacts.flatMap(fact=>statedAmounts(fact.value)));
+  const rejectPrice=async(reason:string,code:string)=>{
+   await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason});
+   throw new KnowledgeDraftError(502,code);
+  };
+  if(fields.some(field=>statedAmounts(field).some(amount=>!approved.has(amount)))){
+   await rejectPrice('UNSUPPORTED_PRICE','AI_DRAFT_UNSUPPORTED_PRICE');
+  }
+  // Preserve explicit caption omission/terms checks before the general field validation.
+  if(input.kind==='marketing'&&pricingFacts.length){
+   const expected=pricingFacts.flatMap(fact=>statedAmounts(fact.excerpt));
+   const caption=new Set(statedAmounts(parsed.caption));
+   if(expected.some(amount=>!caption.has(amount))){
+    await rejectPrice('APPROVED_PRICE_OMITTED','AI_DRAFT_APPROVED_PRICE_OMITTED');
+   }
+   const captionTerms=priceTerms(parsed.caption);
+   if(pricingFacts.some(fact=>statedAmounts(fact.excerpt).length>0&&!captionTerms.includes(priceTerms(fact.excerpt)))){
+    await rejectPrice('APPROVED_PRICE_TERMS_CHANGED','AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED');
    }
   }
- }
- if (input.kind === 'marketing' && pricingFacts.length) {
-  const expected = pricingFacts.flatMap(fact => statedAmounts(fact.excerpt));
-  const caption = new Set(statedAmounts(JSON.parse(text).caption));
-  if (expected.some(amount => !caption.has(amount))) {
-   await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'APPROVED_PRICE_OMITTED'});
-   throw new KnowledgeDraftError(502,'AI_DRAFT_APPROVED_PRICE_OMITTED');
-  }
-  const captionTerms = priceTerms(JSON.parse(text).caption);
-  if (pricingFacts.some(fact => statedAmounts(fact.excerpt).length > 0 && !captionTerms.includes(priceTerms(fact.excerpt)))) {
-   await record(input.pool,input.company,input.actor,id,'REJECTED',{...basic,reason:'APPROVED_PRICE_TERMS_CHANGED'});
-   throw new KnowledgeDraftError(502,'AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED');
+  const statements=approvedFacts.filter(fact=>statedAmounts(fact.value).length).map(fact=>priceTerms(fact.value));
+  if(fields.some(field=>!allPriceOccurrencesGrounded(field,statements))){
+   await rejectPrice('APPROVED_PRICE_TERMS_CHANGED','AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED');
   }
  }
  const latest=buildKnowledgeDraftContext(input.company,await read(input.pool,input.company));
