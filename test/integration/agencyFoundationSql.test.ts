@@ -27,6 +27,7 @@ try{
  await call('foreign',stopPath,403);await call('foreign',clientStopPath,403);
  await call('owner',stopPath,200,{expectedVersion:'0',paused:true,channels:[]},'PUT');
  assert.equal(await scopedExecutionBlockFromPool(pool,a,['email']),'AGENCY_EXECUTION_PAUSED');assert.equal(await scopedExecutionBlockFromPool(pool,b,['telegram']),'AGENCY_EXECUTION_PAUSED');assert.equal(await scopedExecutionBlockFromPool(pool,c,['email']),null);
+ let blockedAds=0;const blockedAdsResult=await changeMetaCampaignStatus(a,{externalCampaignId:'456',status:'ACTIVE',adjustmentType:'status_change'},{company_id:a,provider:'meta_ads',status:'connected',credentials:{accessToken:'synthetic',adAccountId:'act_123'}},async()=>{blockedAds++;return new Response('{}');},async()=>true);assert.equal(blockedAdsResult.status,'PAUSED');assert.equal(blockedAds,0);
  let stoppedSends=0;
  const stopped=await dispatchMessageIntent(pool,a,crypto.randomBytes(32).toString('hex'),{kind:'tenant-sales-email'},async()=>{stoppedSends++;return{success:true,messageId:'forbidden'};},users.owner.id);assert.equal(stopped.status,'PAUSED');assert.equal(stoppedSends,0);
  let stoppedBudget=0,stoppedTelegram=0;

@@ -1,3 +1,4 @@
+import {scopedExecutionBlock} from './scopedExecutionStop';
 import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import {crmLocked} from './crmIdentity';
@@ -26,6 +27,7 @@ export async function deliverDeveloperWebhook(pool:Pool,user:any,company:string,
  const[rows]:any=await c.query(`SELECT d.*,s.endpoint_url,s.secret_cipher,s.actor_id,s.state subscription_state,s.revision current_revision,e.event_type,e.created_at_ms event_time,UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 db_now
  FROM developer_deliveries d JOIN developer_subscriptions s ON s.id=d.subscription_id AND s.company_id=d.company_id JOIN developer_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.company_id=? AND d.id=? FOR UPDATE`,[company,id]);const r=rows[0];if(!r)throw new CrmError(404,'DEVELOPER_DELIVERY_MISSING');
  if(['ACKNOWLEDGED','CANCELLED','DEAD'].includes(r.state))return{terminal:true,id,state:r.state};
+ const stop=await scopedExecutionBlock(c,company,['webhook']);if(stop)throw new CrmError(409,stop);
  const now=Math.floor(Number(r.db_now));if(r.state==='SENDING'&&Number(r.claim_started_at_ms)>now-LEASE)throw new CrmError(409,'DEVELOPER_DELIVERY_BUSY');if(Number(r.next_at_ms)>now)throw new CrmError(409,'DEVELOPER_RETRY_NOT_DUE');
  const actor=await agencyClientAccess(c,{id:r.actor_id},company,'manage');const[exists]:any=await c.query('SELECT id FROM users WHERE id=?',[r.actor_id]);
  if(!actor.authorized||exists.length!==1||r.subscription_state!=='ACTIVE'||String(r.current_revision)!==String(r.subscription_revision)||!DEVELOPER_EVENT_TYPES.has(r.event_type)||now-Number(r.created_at_ms)>7*86400000||Number(r.attempts)>=MAX_ATTEMPTS){await c.query("UPDATE developer_deliveries SET state='DEAD',claim_token=NULL,result_code='DELIVERY_GATE_CLOSED',updated_at_ms=? WHERE company_id=? AND id=?",[now,company,id]);return{terminal:true,id,state:'DEAD'};}
@@ -36,7 +38,7 @@ export async function deliverDeveloperWebhook(pool:Pool,user:any,company:string,
  if(claim.terminal)return claim;
  const c:any=claim;
  // Fresh permit immediately before transport; an already admitted HTTPS request cannot be recalled.
- await crmLocked(pool,user,company,'manage',async(sql,company)=>{const[r]:any=await sql.query("SELECT d.id,s.actor_id FROM developer_deliveries d JOIN developer_subscriptions s ON s.id=d.subscription_id AND s.company_id=d.company_id WHERE d.company_id=? AND d.id=? AND d.state='SENDING' AND d.claim_token=? AND d.claim_started_at_ms>UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000-? AND s.state='ACTIVE' AND s.revision=d.subscription_revision",[company,id,c.token,LEASE]);if(r.length!==1||!enabled()||!(await agencyClientAccess(sql,{id:r[0].actor_id},company,'manage')).authorized)throw new CrmError(409,'DEVELOPER_DELIVERY_CHANGED');});
+ await crmLocked(pool,user,company,'manage',async(sql,company)=>{const[r]:any=await sql.query("SELECT d.id,s.actor_id FROM developer_deliveries d JOIN developer_subscriptions s ON s.id=d.subscription_id AND s.company_id=d.company_id WHERE d.company_id=? AND d.id=? AND d.state='SENDING' AND d.claim_token=? AND d.claim_started_at_ms>UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000-? AND s.state='ACTIVE' AND s.revision=d.subscription_revision",[company,id,c.token,LEASE]);if(r.length!==1||!enabled()||await scopedExecutionBlock(sql,company,['webhook'])||!(await agencyClientAccess(sql,{id:r[0].actor_id},company,'manage')).authorized)throw new CrmError(409,'DEVELOPER_DELIVERY_CHANGED');});
  const timestamp=String(Date.now()),body=canonicalJson({version:1,topic:'crm.activity',companyId:company,event:{id:c.event_id,type:c.event_type,occurredAtMs:Number(c.event_time)}}),headers={'X-ABGM-Timestamp':timestamp,'X-ABGM-Delivery':id,'X-ABGM-Signature':signDeveloperWebhook(c.secret,timestamp,id,body),'X-ABGM-Event':c.event_id};
  let status:number|null=null;try{status=await(deps.send||postDeveloperWebhook)(c.endpoint_url,headers,body);}catch{/* Ambiguous HTTP result retries the same event; consumer MUST deduplicate. */}
  const accepted=status!==null&&status>=200&&status<300;

@@ -35,27 +35,32 @@ export async function readPublicLeadReceipt(pool:Pool,company:string,token:strin
 /** The intake receipt is the notification intent. Only a recent, exact submitted inquiry
  * can claim an unstarted alert. STARTED is a permanent no-replay boundary even after a crash.
  * A provider acknowledgement is not recipient delivery. */
-export async function notifyPublicLeadOnce(pool:Pool,company:string,id:string,send:()=>Promise<TelegramAttempt>){
- const key=requestKey(id);
- if(isGlobalEmergencyStopActive())return;
- const claim=await pool.getConnection();let lead:string;
+export type PublicInquiryAlert={id:string;name:string;phone:string;service:string};
+export const publicInquiryAlertMessage=(lead:PublicInquiryAlert)=>`New website inquiry\nName: ${lead.name}\nPhone: ${lead.phone}\nService: ${lead.service||'Inquiry'}`;
+export async function notifyPublicLeadOnce(pool:Pool,company:string,id:string,send:(lead:PublicInquiryAlert)=>Promise<TelegramAttempt>){
+ await dispatchPublicInquiryAlert(pool,company,requestKey(id),send,()=>true);
+}
+async function dispatchPublicInquiryAlert(pool:Pool,company:string,key:string,send:(lead:PublicInquiryAlert)=>Promise<TelegramAttempt>,canStart:()=>boolean):Promise<'ACCEPTED'|'UNCONFIRMED'|'SKIPPED'>{
+ if(!canStart()||isGlobalEmergencyStopActive())return 'SKIPPED';
+ const claim=await pool.getConnection();let lead:PublicInquiryAlert;
  try{
   await claim.beginTransaction();
   const [owners]:any=await claim.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
-  if(owners.length!==1||owners[0].id!==company||await scopedExecutionBlock(claim,company,['telegram'])){await claim.commit();return;}
-  const [rows]:any=await claim.query(`SELECT i.lead_id FROM public_lead_intakes i JOIN leads l ON l.id=i.lead_id AND l.company_id=i.company_id WHERE i.company_id=? AND i.request_key=? AND i.notification_state='NOT_ATTEMPTED' AND i.${recent} FOR UPDATE`,[company,key]);
-  if(rows.length!==1||isGlobalEmergencyStopActive()){await claim.commit();return;}
-  lead=rows[0].lead_id;
+  if(owners.length!==1||owners[0].id!==company||await scopedExecutionBlock(claim,company,['telegram'])){await claim.commit();return 'SKIPPED';}
+  const [operations]:any=await claim.query('SELECT status FROM client_operations WHERE company_id=?',[company]);if(operations.length!==1||operations[0].status!=='ACTIVE'){await claim.commit();return 'SKIPPED';}
+  const [rows]:any=await claim.query(`SELECT l.id,l.name,l.phone,l.service FROM public_lead_intakes i JOIN leads l ON l.id=i.lead_id AND l.company_id=i.company_id WHERE i.company_id=? AND i.request_key=? AND i.notification_state='NOT_ATTEMPTED' AND i.${recent} FOR UPDATE`,[company,key]);
+  if(rows.length!==1||!canStart()||isGlobalEmergencyStopActive()){await claim.commit();return 'SKIPPED';}
+  lead=rows[0];
   const [changed]:any=await claim.query("UPDATE public_lead_intakes SET notification_state='STARTED' WHERE company_id=? AND request_key=? AND notification_state='NOT_ATTEMPTED'",[company,key]);
   if(changed.affectedRows!==1)throw Error('PUBLIC_ALERT_CLAIM_UNCONFIRMED');
-  await audit(claim,company,lead,key,'PUBLIC_INQUIRY_ALERT_STARTED');
+  await audit(claim,company,lead.id,key,'PUBLIC_INQUIRY_ALERT_STARTED');
   await claim.commit();
  }catch(error){await claim.rollback();throw error;}finally{claim.release();}
  let providerId:string|null=null;
  try{
   await admitClientAction(pool,company,'MESSAGE','public-inquiry-alert:'+key,['telegram']);
-  if(!isGlobalEmergencyStopActive()&&!await scopedExecutionBlockFromPool(pool,company,['telegram'])){
-   const result=await send();
+  if(canStart()&&!isGlobalEmergencyStopActive()&&!await scopedExecutionBlockFromPool(pool,company,['telegram'])){
+   const result=await send(lead!);
    if(result?.state==='API_ACCEPTED'&&typeof result.providerId==='string'&&/^[1-9][0-9]{0,31}$/.test(result.providerId)&&result.reason===null)providerId=result.providerId;
   }
  }catch{/* Fail closed; an unconfirmed alert is not repeated. */}
@@ -63,9 +68,42 @@ export async function notifyPublicLeadOnce(pool:Pool,company:string,id:string,se
  const settle=await pool.getConnection();
  try{
   await settle.beginTransaction();
-  const [changed]:any=await settle.query("UPDATE public_lead_intakes SET notification_state=? WHERE company_id=? AND request_key=? AND lead_id=? AND notification_state='STARTED'",[state,company,key,lead!]);
+  const [changed]:any=await settle.query("UPDATE public_lead_intakes SET notification_state=? WHERE company_id=? AND request_key=? AND lead_id=? AND notification_state='STARTED'",[state,company,key,lead!.id]);
   if(changed.affectedRows!==1)throw Error('PUBLIC_ALERT_SETTLEMENT_UNCONFIRMED');
-  await audit(settle,company,lead!,key,'PUBLIC_INQUIRY_ALERT_'+state,providerId);
-  await settle.commit();
+  await audit(settle,company,lead!.id,key,'PUBLIC_INQUIRY_ALERT_'+state,providerId);
+  await settle.commit();return providerId===null?'UNCONFIRMED':'ACCEPTED';
  }catch(error){await settle.rollback();throw error;}finally{settle.release();}
+}
+
+/** Bounded recovery of only fresh unstarted inquiry alerts. The original receipt is the
+ * durable outbox; no copy of contact data or new queue/transport is persisted. Rotation
+ * advances the head only so a deferred tail gets a turn. */
+export async function runPublicInquiryAlertBatch(pool:Pool,canStart:()=>boolean,send:(company:string,lead:PublicInquiryAlert)=>Promise<TelegramAttempt>,limit=3){
+ if(!Number.isInteger(limit)||limit<1||limit>5)throw Error('PUBLIC_ALERT_BATCH_LIMIT');
+ const summary={publicAlertsChecked:0,publicAlertsAccepted:0,publicAlertsDeferred:0,publicAlertsFailed:0};
+ if(!canStart()||isGlobalEmergencyStopActive())return summary;
+ const cursor=await pool.getConnection();let clients:{company_id:string}[]=[];
+ try{
+  await cursor.beginTransaction();
+  await cursor.query("INSERT INTO notification_dispatch_cursors(notification_kind) VALUES ('public_inquiry_alert') ON DUPLICATE KEY UPDATE notification_kind=VALUES(notification_kind)");
+  const [r]:any=await cursor.query("SELECT last_company_id FROM notification_dispatch_cursors WHERE notification_kind='public_inquiry_alert' FOR UPDATE");
+  const last=r[0]?.last_company_id;
+  const eligible="i.notification_state='NOT_ATTEMPTED' AND i.created_at>=DATE_SUB(NOW(),INTERVAL 10 MINUTE)";
+  const base="SELECT DISTINCT i.company_id FROM public_lead_intakes i JOIN leads l ON l.id=i.lead_id AND l.company_id=i.company_id JOIN client_operations o ON o.company_id=i.company_id AND o.status='ACTIVE' WHERE "+eligible;
+  const [ahead]:any=await cursor.query(base+(last?' AND i.company_id>?':'')+' ORDER BY i.company_id LIMIT ?',last?[last,limit]:[limit]);clients=ahead;
+  if(last&&clients.length<limit){const [wrapped]:any=await cursor.query(base+' AND i.company_id<=? ORDER BY i.company_id LIMIT ?',[last,limit-clients.length]);clients.push(...wrapped);}
+  if(clients.length)await cursor.query("UPDATE notification_dispatch_cursors SET last_company_id=? WHERE notification_kind='public_inquiry_alert'",[clients[0].company_id]);
+  await cursor.commit();
+ }catch(error){await cursor.rollback();throw error;}finally{cursor.release();}
+ for(const client of clients){
+  if(!canStart()||isGlobalEmergencyStopActive()){summary.publicAlertsDeferred+=clients.length-summary.publicAlertsChecked;break;}
+  summary.publicAlertsChecked++;
+  try{
+   const [rows]:any=await pool.query("SELECT i.request_key FROM public_lead_intakes i JOIN leads l ON l.id=i.lead_id AND l.company_id=i.company_id WHERE i.company_id=? AND i.notification_state='NOT_ATTEMPTED' AND i.created_at>=DATE_SUB(NOW(),INTERVAL 10 MINUTE) ORDER BY i.created_at,i.request_key LIMIT 1",[client.company_id]);
+   if(!rows.length){summary.publicAlertsDeferred++;continue;}
+   const result=await dispatchPublicInquiryAlert(pool,client.company_id,rows[0].request_key,lead=>send(client.company_id,lead),canStart);
+   if(result==='ACCEPTED')summary.publicAlertsAccepted++;else if(result==='SKIPPED')summary.publicAlertsDeferred++;else summary.publicAlertsFailed++;
+  }catch{summary.publicAlertsFailed++;}
+ }
+ return summary;
 }

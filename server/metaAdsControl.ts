@@ -1,3 +1,4 @@
+import {runtimeExecutionAllowed} from './scopedExecutionStop';
 import {clientActiveForExecution} from './clientActivity';
 import {z} from 'zod';
 import {isGlobalEmergencyStopActive} from './executionStop';
@@ -16,7 +17,7 @@ export async function changeMetaCampaignStatus(company:string,input:unknown,inte
  if(!credentials)return {status:'BLOCKED',code:'PROVIDER_NOT_CONFIGURED',verified:false};
  const target=parsed.data.externalCampaignId,url=`https://graph.facebook.com/v21.0/${target}`;
  const read=async()=>{const response=await transport(`${url}?fields=id,account_id,configured_status`,{headers:{Authorization:`Bearer ${credentials.token}`},signal:AbortSignal.timeout(5000)});if(!response.ok)throw new Error('Campaign inspection unavailable');const value=await response.json();if(value.id!==target||String(value.account_id)!==credentials.account)throw new Error('Campaign account mismatch');return value;};
- const allowed=async()=>{try{return await(canExecute?canExecute():clientActiveForExecution(company));}catch{return false;}};if(!await allowed())return{status:'PAUSED',code:'CLIENT_EXECUTION_PAUSED',verified:false};
+ const allowed=async()=>{try{return await(canExecute?canExecute():clientActiveForExecution(company))&&await runtimeExecutionAllowed(company,['facebook']);}catch{return false;}};if(!await allowed())return{status:'PAUSED',code:'CLIENT_EXECUTION_PAUSED',verified:false};
  try{await read();}catch{return {status:'BLOCKED',code:'CAMPAIGN_SCOPE_UNCONFIRMED',verified:false};}
  if(!await allowed())return{status:'PAUSED',code:'CLIENT_EXECUTION_PAUSED',verified:false};
  if(isGlobalEmergencyStopActive())return {status:'PAUSED',code:'GLOBAL_STOP',verified:false};

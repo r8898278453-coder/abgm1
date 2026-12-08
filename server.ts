@@ -66,7 +66,7 @@ import {WorkspaceConflict} from './shared/workspaceRevision';
 import {mutateCompetitorSql} from './server/competitorCommands';
 import {registerObservationHistoryRoutes} from './server/observationHistoryRoutes';
 import {registerPublicLeadRoutes} from './server/publicLeadRoutes';
-import {resolvePublicLeadCompany,savePublicLeadIntake,readPublicLeadReceipt,notifyPublicLeadOnce} from './server/publicLeadStore';
+import {resolvePublicLeadCompany,savePublicLeadIntake,readPublicLeadReceipt,notifyPublicLeadOnce,publicInquiryAlertMessage} from './server/publicLeadStore';
 import {registerWebsiteRoutes} from './server/websiteRoutes';
 import {readDispatcherHistory} from './server/dispatcherStore';
 import {registerCompanyDataRoutes} from './server/companyDataRoutes';
@@ -2091,7 +2091,7 @@ app.get('/api/leads', async (req, res) => {
 // Public Lead Ingestion Endpoint (Strict Token Validation, Honeypot Anti-Spam & Rate Limiting)
 registerPublicLeadRoutes(app,{originAllowed:publicLeadOriginAllowed,rateLimit:leadsRateLimiter,pool:getDbPool,resolve:resolvePublicLeadCompany,save:savePublicLeadIntake,receipt:readPublicLeadReceipt,
  score:input=>calculateMessageIntent(input.notes||input.service||'',{service:input.service,budget:input.budget,phone:input.phone,email:input.email}).score??null,
- notify:(pool,company,id,input)=>notifyPublicLeadOnce(pool,company,id,()=>sendTenantTelegramAttempt(company,`New website inquiry\nName: ${input.name}\nPhone: ${input.phone}\nService: ${input.service||'Inquiry'}`,{getCompanyIntegration,fetch}))
+ notify:(pool,company,id)=>notifyPublicLeadOnce(pool,company,id,lead=>sendTenantTelegramAttempt(company,publicInquiryAlertMessage(lead),{getCompanyIntegration,fetch}))
 });
 
 // Authenticated Lead Ingestion & Internal CRM Lead Management
