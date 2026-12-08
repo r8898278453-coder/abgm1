@@ -1,6 +1,6 @@
 import {AgencyError} from '../server/agencyPolicy';
 import assert from 'node:assert/strict';import express from 'express';import fs from 'node:fs/promises';
-import {buildKnowledgeDraftContext,generateKnowledgeDraft,knowledgeDraftInput} from '../server/knowledgeDrafts';import {requireAiWorkspace} from '../server/aiWorkspace';import type {KnowledgeFact} from '../shared/knowledgeFacts';
+import {autonomousDraftKnowledge,autonomousDraftKnowledgeCurrent,buildKnowledgeDraftContext,generateKnowledgeDraft,knowledgeDraftInput} from '../server/knowledgeDrafts';import {requireAiWorkspace} from '../server/aiWorkspace';import type {KnowledgeFact} from '../shared/knowledgeFacts';
 const fact:KnowledgeFact={id:'kf_'+'a'.repeat(32),companyId:'A',key:'pricing.annual',value:'INR 25000',origin:'MANUAL',status:'APPROVED',version:'1',sourceId:null,sourceVersion:null,chunkIndex:null,page:null,excerptStart:0,excerptEnd:9,contentSha:null,eligible:true,createdAtMs:0};
 const records:any[]=[],pool={} as any;let facts=[fact],calls=0,changed=false,failRequested=false,failGenerated=false;
 const deps={authorize:async()=>true,admit:async()=>({reserved:false}),read:async()=>facts,record:async(_:any,company:string,actor:string,id:string,event:string,details:any)=>{if(event==='REQUESTED'&&failRequested||event==='GENERATED'&&failGenerated)throw new Error('private SQL detail');records.push({company,actor,id,event,details});}};
@@ -84,3 +84,20 @@ try{const origin=`http://127.0.0.1:${(server.address() as any).port}`;const post
 }finally{await new Promise<void>(r=>server.close(()=>r()));}
 
 facts=[fact];const beforeLimit=calls;await assert.rejects(generateKnowledgeDraft(input,{...deps,admit:async()=>{throw new AgencyError(429,'CLIENT_DAILY_LIMIT');}}),{status:429,code:'CLIENT_DAILY_LIMIT'});assert.equal(calls,beforeLimit);assert.equal(records.at(-1).event,'BLOCKED');
+
+const autonomousContext=autonomousDraftKnowledge('A',[fact],'annual price');
+assert.equal(autonomousContext.requiresReview,true);
+assert.equal(autonomousContext.reviewFacts[0].value,'INR 25000');
+assert.equal(autonomousContext.outputVerified,false);
+const unrelatedContext=autonomousDraftKnowledge('A',[fact],'customer feedback');
+assert.equal(unrelatedContext.requiresReview,false);
+assert.deepEqual(unrelatedContext.reviewFacts,[]);
+const pendingContext=autonomousDraftKnowledge('A',[{...fact,status:'DRAFT'}],'annual price');
+assert.equal(pendingContext.relatedBlocked,1);
+assert.equal(pendingContext.requiresReview,true);
+assert.deepEqual(pendingContext.reviewFacts,[]);
+assert.throws(()=>autonomousDraftKnowledge('B',[fact],'annual price'),{code:'KNOWLEDGE_CONTEXT_INVALID'});
+assert.equal(await autonomousDraftKnowledgeCurrent('A',autonomousContext,null),false);
+assert.equal(await autonomousDraftKnowledgeCurrent('A',null,null),false);
+assert.equal(await autonomousDraftKnowledgeCurrent('A',undefined,null),true);
+console.log('Autonomous draft grounding: matched exact approved values, pending review, cross-workspace refusal and missing SQL fences.');
