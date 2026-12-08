@@ -558,6 +558,23 @@ try{
  console.log('Calendar OAuth SQL/HTTP: manager scope, session-bound one-use PKCE, required scopes, exact calendar probe, sealed credentials, automatic refresh and sanitized callback passed.');
 
  stage='knowledge';const grounded=await enrollSalesWorkflow(pool,users.staff,company,enrollmentBody());const fact=await createKnowledgeFact(pool,company,{key:'service',value:'Consulting'},users.owner.id);await changeKnowledgeFact(pool,company,fact.id,'approve',{expectedVersion:'0'},users.owner.id);job=await claim();assert.equal((await executeSalesWorkflowJob(pool,job)).error,'KNOWLEDGE_CHANGED');assert.equal((await snapshot()).enrollments.find((e:any)=>e.id===grounded.id)?.state,'EXITED');
+ stage='knowledge-review-read';
+ const reviewEnrollment=await enrollSalesWorkflow(pool,users.staff,company,enrollmentBody());
+ job=await claim();assert.equal((await executeSalesWorkflowJob(pool,job)).status,'SUCCEEDED');
+ const currentReview=await snapshot();
+ const reviewTask=currentReview.tasks.find((t:any)=>t.enrollment_id===reviewEnrollment.id)!;
+ assert.equal(reviewTask.knowledgeState,'CURRENT');
+ assert.ok(currentReview.reviewKnowledge.facts?.some((f:any)=>f.id===fact.id&&f.value==='Consulting'&&f.version==='1'));
+ assert.ok(!(await readSalesWorkflows(pool,other)).reviewKnowledge.facts?.some((f:any)=>f.id===fact.id));
+ const extraFact=await createKnowledgeFact(pool,company,{key:'service.review-fixture',value:'Approved updated service'},users.owner.id);
+ await changeKnowledgeFact(pool,company,extraFact.id,'approve',{expectedVersion:'0'},users.owner.id);
+ const staleReview=await snapshot();
+ assert.equal(staleReview.tasks.find((t:any)=>t.id===reviewTask.id)?.knowledgeState,'CHANGED');
+ assert.deepEqual(staleReview.reviewKnowledge.facts,[]);
+ const stoppedReview=await completeSalesWorkflowTask(pool,users.approver,company,reviewTask.id,{expectedVersion:reviewTask.version,enrollmentVersion:reviewTask.enrollmentVersion,decision:'COMPLETE_REVIEW',note:'Review stale approved facts without sending'});
+ assert.equal(stoppedReview.state,'CANCELLED');
+ assert.equal((await snapshot()).tasks.find((t:any)=>t.id===reviewTask.id)?.knowledgeState,'HISTORICAL');
+ await changeKnowledgeFact(pool,company,extraFact.id,'withdraw',{expectedVersion:'1'},users.owner.id);
  stage='knowledge-conflict';
  const conflictedEnrollment=await enrollSalesWorkflow(pool,users.staff,company,enrollmentBody());
  const priceDraft=await createKnowledgeFact(pool,company,{key:'pricing.annual',value:'INR 25000'},users.owner.id);
