@@ -1,5 +1,9 @@
 # Encrypted intake recovery — 14 November2026 IST
 
+## 9 December 2026 IST — P01-10 local reliability acceptance
+
+Verified source `0c6acdfb5ead43f6671699a2867a085d041963d8`, [GitHub Actions run 48167797087](https://github.com/r8898278453-coder/abgm1/actions/runs/48167797087), job 147837283600: LINT, BUILD, TEST, MIGRATIONS, ROUTES, STATUS, CAPABILITIES and SQL all success. 9 December 2026 IST: original local reliability gate validated at source 0c6acdfb5ead43f6671699a2867a085d041963d8, GitHub Actions run 48167797087 job 147837283600, all eight acceptance gates success. Native MariaDB 10.11.19: 12 concurrent workers single claim, expired lease recovery, stale/reused attempt fencing, concurrent single settlement, rollback, bounded retry/dead letter, transactional enqueue/events/outbox and outbox fault rollback; 8-way enqueue tenant-key separation, publication and message claim/replay, public inquiry fresh-pool recovery, dispatcher rotation and foreign resource rejection. Confirmed provider acceptance vs delivery remains distinct; review/content/lead SQL missing/foreign/stale operations rejected, default regression passed. P00-06 and P01-09 are validated direct prerequisites. Scope is local reliability checkpoint only; P01-06 and P01-08 remain separately open, latest subsequent code must re-pass acceptance; no full phase or production acceptance. Tracker now 70 validated / 10 in progress / 1 blocked / 12 planned. Follow-on application change integrates verified email reply CRM write and intake settlement/audit in a single SQL transaction; its new acceptance is pending, not represented as verified. No production access or merge.
+
 ## 9 December 2026 IST — completion directive and documentation-only reconciliation
 
 ## Mandatory completion directive — 9 December 2026 IST

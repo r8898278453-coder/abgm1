@@ -1,5 +1,6 @@
+import {agencyAudit} from './agencyRoutes';
 import {randomBytes} from 'node:crypto';
-import type {Pool} from 'mysql2/promise';
+import type {Pool,PoolConnection} from 'mysql2/promise';
 import {decryptCredential,encryptCredential} from './db';
 import {salesHash} from './salesWorkspace';
 import {canonicalJson} from '../shared/canonicalJson';
@@ -46,6 +47,7 @@ export async function admitSalesEmailReply(pool:Pool,company:string,reply:SalesE
   await sql.query(`INSERT INTO sales_email_reply_intakes
    (id,company_id,input_hash,secret_hash,payload_cipher,state,attempts,due_at_ms,expires_at_ms,admitted_at_ms)
    VALUES (?,?,?,?,?,'PENDING',0,${clock},${clock}+?,${clock})`,[id,company,inputHash,salesHash(secret),payload,ttlMs]);
+  await agencyAudit(sql,company,'email-reply-worker','EMAIL_REPLY_INTAKE_ADMITTED',{intakeId:id,providerFingerprint:salesHash(reply.providerId)});
   await sql.commit();
   return 'queued';
  }catch(error){await sql.rollback();throw error;}
@@ -99,7 +101,7 @@ export async function recoverSalesEmailReplies(pool:Pool,canStart=()=>true,trans
     AND due_at_ms>${clock} AND expires_at_ms>${clock} FOR UPDATE`,[row.id,token]);
   if(!lease)throw new EmailReceiptError(503,'EMAIL_REPLY_RECOVERY_CLAIM_CHANGED');
  };
- let state='FAILED',reason:string|null=null;
+ let state='FAILED',reason:string|null=null,atomicRecorded=false;
  try{
   if(!allowed())throw new EmailReceiptError(503,'EMAIL_REPLY_RECOVERY_PAUSED');
   const reply=openPayload(row);
@@ -109,9 +111,23 @@ export async function recoverSalesEmailReplies(pool:Pool,canStart=()=>true,trans
   const boundedTransport:typeof fetch=attempts<=maxAttempts?transport:async()=>{
    throw new Error('EMAIL_REPLY_RECOVERY_EXHAUSTED');
   };
-  const result=await recordSalesEmailReply(pool,row.company_id,reply,secret,boundedTransport,verifyLease);
+  const finishRecorded=async(sql:PoolConnection,inboxId:string)=>{
+   // The inbox write, suppression, journal settlement and both audit records commit together.
+   const [changed]:any=await sql.query(`UPDATE sales_email_reply_intakes SET state='RECORDED',reason=NULL,claim_token=NULL,payload_cipher=NULL,settled_at_ms=${clock},due_at_ms=${clock}
+     WHERE id=? AND company_id=? AND state='RUNNING' AND claim_token=? AND due_at_ms>${clock} AND expires_at_ms>${clock}`,[row.id,row.company_id,token]);
+   if(changed.affectedRows!==1)throw new EmailReceiptError(503,'EMAIL_REPLY_RECOVERY_CLAIM_CHANGED');
+   await agencyAudit(sql,row.company_id,'email-reply-worker','EMAIL_REPLY_INTAKE_RECORDED',{intakeId:row.id,inboxId,attempt:attempts});
+   atomicRecorded=true;
+  };
+  const result=await recordSalesEmailReply(pool,row.company_id,reply,secret,boundedTransport,verifyLease,finishRecorded);
+  if(atomicRecorded)return {state:'RECORDED'};
   state=result==='ignored'?'IGNORED':'RECORDED';
  }catch(error){
+  if(atomicRecorded){
+   // A lost commit acknowledgement can only be recovered from the retained exact journal.
+   const [[known]]:any=await pool.query("SELECT state,payload_cipher,claim_token FROM sales_email_reply_intakes WHERE id=? AND company_id=?",[row.id,row.company_id]);
+   if(known?.state==='RECORDED'&&known.payload_cipher===null&&known.claim_token===null)return {state:'RECORDED'};
+  }
   const retry=error instanceof EmailReceiptError?error.status===503:true;
   const known:Record<string,string>={
    EMAIL_REPLY_PROVIDER_UNCONFIRMED:'PROVIDER_UNAVAILABLE',

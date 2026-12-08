@@ -473,6 +473,18 @@ try{
  assert.deepEqual(activity.backlog,{pending:0,running:0});
  assert.deepEqual((await readSalesReport(pool,b,platformDateKey(Date.now()))).emailReplyIntake.backlog,{pending:0,running:0});
  await assert.rejects(readSalesEmailIntakes(pool,b,queuedIntake.id),{code:'EMAIL_REPLY_CURSOR_CHANGED'});
+ // Settlement audit failure must roll back both CRM and intake; a later claim can recover.
+ const atomicId=crypto.randomUUID(),atomicIntake=intakeId(atomicId);
+ await admit(parseSalesEmailReply(envelope(atomicId),now)!);
+ const atomicFault=new Proxy(pool,{get(target,property){if(property==='getConnection')return async()=>{const c=await target.getConnection();return new Proxy(c,{get(t,k){if(k==='query')return async(q:string,v:any[])=>{if(q.startsWith('INSERT INTO autonomous_audit_logs')&&v[4]==='AGENCY_EMAIL_REPLY_INTAKE_RECORDED')throw Error('fixture atomic settlement audit fault');return t.query(q,v);};const value=Reflect.get(t,k);return typeof value==='function'?value.bind(t):value;}});};const value=Reflect.get(target,property);return typeof value==='function'?value.bind(target):value;}});
+ assert.equal((await recoverSalesEmailReplies(atomicFault,()=>true,receiver(atomicId,'Atomic recovery fixture.'))).state,'PENDING');
+ const [rolledBack]:any=await pool.query('SELECT id FROM sales_inbox_messages WHERE company_id=? AND provider_ref=?',[a,atomicId]);assert.equal(rolledBack.length,0);
+ await due(atomicIntake);
+ assert.equal((await worker(receiver(atomicId,'Atomic recovery fixture.'))).state,'RECORDED');
+ const [finalIntake]:any=await pool.query('SELECT state,payload_cipher,claim_token FROM sales_email_reply_intakes WHERE id=?',[atomicIntake]);assert.deepEqual(finalIntake,[{state:'RECORDED',payload_cipher:null,claim_token:null}]);
+ const [ledger]:any=await pool.query("SELECT event_type,details FROM autonomous_audit_logs WHERE company_id=? AND event_type IN ('AGENCY_EMAIL_REPLY_INTAKE_ADMITTED','AGENCY_EMAIL_REPLY_INTAKE_RECORDED') AND JSON_UNQUOTE(JSON_EXTRACT(details,'$.intakeId'))=? ORDER BY event_type",[a,atomicIntake]);
+ assert.deepEqual(ledger.map((r:any)=>r.event_type),['AGENCY_EMAIL_REPLY_INTAKE_ADMITTED','AGENCY_EMAIL_REPLY_INTAKE_RECORDED']);assert.ok(!JSON.stringify(ledger).includes(atomicId));assert.ok(!JSON.stringify(ledger).includes(recipient));assert.ok(!JSON.stringify(ledger).includes('Atomic recovery fixture.'));
+ console.log('Email reply atomic ledger SQL: intake admission and CRM settlement audit, rollback on audit failure, exact recovery and redacted event metadata passed.');
  const capacityValues:string[]=[],capacityArgs:any[]=[];
  for(let i=0;i<100;i++){
   capacityValues.push("(?,?,? ,?,?,'PENDING',0,?,?,?)");

@@ -1,4 +1,5 @@
-import type {Pool} from 'mysql2/promise';
+import {agencyAudit} from './agencyRoutes';
+import type {Pool,PoolConnection} from 'mysql2/promise';
 import {prospectEvidenceEnabled} from './salesProspectEvidencePolicy';
 import {exitProspectEmailReviews} from './salesWorkflowLifecycle';
 import {z} from 'zod';
@@ -100,7 +101,7 @@ async function fetchReply(reply:SalesEmailReply,key:string,transport:typeof fetc
  }catch{throw new EmailReceiptError(503,'EMAIL_REPLY_PROVIDER_UNCONFIRMED');}
 }
 
-export async function recordSalesEmailReply(pool:Pool,company:string,reply:SalesEmailReply,secret:string,transport:typeof fetch=fetch,beforeCommit?:(sql:ReadOnlySql)=>Promise<void>){
+export async function recordSalesEmailReply(pool:Pool,company:string,reply:SalesEmailReply,secret:string,transport:typeof fetch=fetch,beforeCommit?:(sql:ReadOnlySql)=>Promise<void>,afterRecord?:(sql:PoolConnection,inboxId:string)=>Promise<void>){
  if(!tenantEmailRepliesEnabled())return 'ignored';
  const id=salesHash('tenant-email-reply:'+company+':'+reply.providerId);
  // The provider message ID and addressing define retry identity even if the provider reissues a webhook at a new time.
@@ -149,6 +150,8 @@ export async function recordSalesEmailReply(pool:Pool,company:string,reply:Sales
     ON DUPLICATE KEY UPDATE revision=revision+1,state='OPTED_OUT',evidence=VALUES(evidence),actor_id=VALUES(actor_id)`,[company,hash]);
   }
   if(prospectEvidenceEnabled())await exitProspectEmailReviews(sql,company,hash,message.optOut?'CONTACT_OPTED_OUT':'CONTACT_REPLIED');
+  await agencyAudit(sql,company,'email-reply-worker','EMAIL_REPLY_RECORDED',{inboxId:id,providerFingerprint:salesHash(reply.providerId),optOut:message.optOut});
+  if(afterRecord)await afterRecord(sql,id);
   await sql.commit();
   return 'recorded';
  }catch(error){await sql.rollback();throw error;}

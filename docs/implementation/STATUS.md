@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-12-09 IST. Do not edit counts manually; run np
 
 Schema target: 069_sales_prospect_email_approvals; 114 canonical tables. Registered default regression programs: 175 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 69 / 10 / 1 / 13.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 70 / 10 / 1 / 12.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -13,7 +13,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | Phase | Validated locally | In progress | Blocked | Planned |
 | --- | ---: | ---: | ---: | ---: |
 | P00 | 5 | 0 | 1 | 0 |
-| P01 | 7 | 2 | 0 | 1 |
+| P01 | 8 | 2 | 0 | 0 |
 | P02 | 4 | 3 | 0 | 1 |
 | P03 | 6 | 1 | 0 | 0 |
 | P04 | 8 | 1 | 0 | 0 |
@@ -33,7 +33,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 A gate is accepted only when its own tracker status is validated and its required evidence is satisfied; later foundations do not close earlier gates. No unvalidated gate below is presented as complete.
 
 - P00-06: validated — Baseline and contract-decision gate.
-- P01-10: planned — Reliability and isolation gate.
+- P01-10: validated — Reliability and isolation gate.
 - P02-08: planned — Canonical architecture compatibility gate.
 - P03-07: validated — Agency and client isolation gate.
 - P04-03: validated — Implement PDF TXT Markdown DOCX extraction and OCR gate.
@@ -67,15 +67,15 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P01-07 | validated | Unify cron dispatcher and overdue-work catch-up | P01-06 |
 | P01-08 | in_progress | Persist scoped stops usage reservations and execution policy | — |
 | P01-09 | validated | Remove confirmed simulated success and unsupported capability badges | P01-08 |
-| P01-10 | planned | Reliability and isolation gate | — |
-| P02-01 | validated | Freeze shared contracts and route compatibility map | P01-10 |
-| P02-02 | in_progress | Extract route modules and database seams mechanically | P01-10 |
-| P02-03 | in_progress | Extract workspace state request transport and typed feature clients | P01-10, P02-02 |
-| P02-04 | validated | Make forward migrations the sole schema authority | P01-10, P02-03 |
-| P02-05 | validated | Implement session revocation CSRF and persistent limit policy | P01-10 |
-| P02-06 | validated | Create canonical integration registry and legacy alias mapping | P01-10 |
-| P02-07 | in_progress | Implement reusable OAuth lifecycle and safe network primitives | P01-10 |
-| P02-08 | planned | Canonical architecture compatibility gate | P01-10, P02-07 |
+| P01-10 | validated | Reliability and isolation gate | — |
+| P02-01 | validated | Freeze shared contracts and route compatibility map | — |
+| P02-02 | in_progress | Extract route modules and database seams mechanically | — |
+| P02-03 | in_progress | Extract workspace state request transport and typed feature clients | P02-02 |
+| P02-04 | validated | Make forward migrations the sole schema authority | P02-03 |
+| P02-05 | validated | Implement session revocation CSRF and persistent limit policy | — |
+| P02-06 | validated | Create canonical integration registry and legacy alias mapping | — |
+| P02-07 | in_progress | Implement reusable OAuth lifecycle and safe network primitives | — |
+| P02-08 | planned | Canonical architecture compatibility gate | P02-07 |
 | P03-01 | validated | Add agency memberships and backfill existing owners | P02-08 |
 | P03-02 | in_progress | Apply canonical RBAC to every tenant operation | P02-08 |
 | P03-03 | validated | Persist locations geography locale and client lifecycle under fixed IST policy | P02-08, P03-02 |
