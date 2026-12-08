@@ -44,7 +44,7 @@ export async function dispatchMessageIntent(pool:Pool,company:string,key:string,
   await appendDispatchAudit(connection,company,key,actor,token,'CLAIMED');
   await connection.commit();
  }catch(error){await connection.rollback();throw error;}finally{connection.release();}
- const channels=typeof (input as any)?.to==='string'?['whatsapp']:(input as any)?.kind==='tenant-sales-email'?['email']:[];
+ const channels=typeof (input as any)?.to==='string'?['whatsapp']:(input as any)?.kind==='tenant-sales-email'?['email']:(input as any)?.kind==='tenant-telegram-alert'?['telegram']:[];
  let result:DispatchResult|undefined;if(isGlobalEmergencyStopActive()||await scopedExecutionBlockFromPool(pool,company,channels))result={success:false,status:'PAUSED'};try{if(!result&&typeof (input as any)?.to==='string'){await prepareSalesOutbound(pool,company,key,input);const permitReason=workflowPermit?await validateApprovedSalesPermit(pool,company,key,input,workflowPermit):null;const reason=permitReason||await salesSendEligibility(pool,company,(input as any).to,Boolean((input as any).templateName),(input as any).mode==='automatic'&&!workflowPermit);if(reason){await recordSalesBlock(pool,company,key,reason,actor);result={success:false,status:'PAUSED'};}}}catch{result={success:false,status:'PAUSED'};}try{if(!result)await admitClientAction(pool,company,'MESSAGE',key,channels);}catch{result={success:false,status:'PAUSED'};}if(!result&&(isGlobalEmergencyStopActive()||await scopedExecutionBlockFromPool(pool,company,channels)))result={success:false,status:'PAUSED'};if(!result){try{const opaque=dispatchCallback(key,hash,token,(input as any)?.to);result=await send(opaque?{opaqueCallbackData:opaque}:undefined);}catch{result={success:false,status:'UNKNOWN'};}}
  const accepted=result.success===true&&typeof result.messageId==='string'&&!!result.messageId.trim()&&result.messageId.length<=255;
  const status=accepted?'API_ACCEPTED':result.status==='PAUSED'?'PAUSED':result.status==='REJECTED'?'REJECTED':'UNKNOWN';
@@ -59,4 +59,17 @@ export async function dispatchMessageIntent(pool:Pool,company:string,key:string,
   }catch(error){await settlement.rollback();throw error;}finally{settlement.release();}
  }catch{try{const[known]:any=await pool.query("SELECT input_hash,status,provider_id FROM message_dispatch_intents WHERE company_id=? AND request_key=? AND claim_token=?",[company,key,token]);if(known.length===1&&known[0].input_hash===hash&&known[0].status==='API_ACCEPTED'&&typeof known[0].provider_id==='string'&&known[0].provider_id.trim())return{success:true,status:'API_ACCEPTED',messageId:known[0].provider_id,reused:false,requestKey:key};}catch{}return {success:false,status:'UNKNOWN',error:'Dispatch settlement unconfirmed. Do not resend blindly.',reused:false,requestKey:key};}
  return {success:accepted,status,...(accepted?{messageId:result.messageId}:{}),...(!accepted?{error:status==='PAUSED'?'Execution paused by client or global policy':'Dispatch not confirmed. Review the stored request.'}:{}),reused:false,requestKey:key};
+}
+
+/** Existing internal lead and inbound-message alerts use the same durable claim and budget
+ * as outbound messages. A stable event identity is independent of provider message ID.
+ * The text is used only in the in-memory request fingerprint, never in audit metadata. */
+export async function dispatchTenantTelegramAlert(pool:Pool,company:string,source:'manual-lead'|'whatsapp-inbound',sourceId:string,message:string,actor:string,send:()=>Promise<import('./tenantNotifications').TelegramAttempt>){
+ if(!/^[A-Za-z0-9_-]{1,128}$/.test(sourceId)||!message.trim()||message.length>4096)throw new DispatchIntentError(400,'Invalid alert source or message');
+ const key=createHash('sha256').update(canonicalJson(['tenant-telegram-alert:v1',company,source,sourceId])).digest('hex');
+ const result=await dispatchMessageIntent(pool,company,key,{kind:'tenant-telegram-alert',source,sourceId,message},async()=>{
+  const receipt=await send();
+  return receipt.state==='API_ACCEPTED'?{success:true,messageId:receipt.providerId}:{success:false,status:receipt.state};
+ },actor);
+ return result.status==='API_ACCEPTED';
 }

@@ -24,6 +24,9 @@ const pool={getConnection:async():Promise<QuotaConnection>=>{
    if(q.includes('RELEASE_LOCK')){assert.ok(owns);lock=owns=false;return [[{released:1}]];}
    assert.ok(owns);
    if(q.startsWith('SELECT 1'))return [rows.has(`${params[0]}:${params[1]}`)?[{present:1}]:[]];
+   if(q.startsWith('SELECT c.id,ac.agency_id')){assert.deepEqual(params,[company]);return [[{id:company,mapped_agency:'fixture_agency',owner_agency:'fixture_agency',client_stop:null,agency_stop:null}]];}
+   if(q.startsWith('SELECT id FROM companies')){assert.ok(transaction);assert.deepEqual(params,[company]);return [[{id:company}]];}
+   if(q.startsWith('SELECT status FROM client_operations')){assert.ok(transaction);assert.deepEqual(params,[company]);return [[{status:'ACTIVE'}]];}
    if(q.includes('ownsLock'))return [[{nowMs:String(now),ownsLock:1}]];
    if(q.includes('COUNT(')){assert.ok(transaction);assert.deepEqual(params,[now-limits.dayMs,company,now-limits.dayMs,company,now-limits.monthMs]);const a=[...rows.values()];const m=a.filter(r=>r.time>=now-limits.monthMs),d=m.filter(r=>r.time>=now-limits.dayMs);return [[{globalDay:d.length,globalMonth:m.length,tenantDay:d.filter(r=>r.company===company).length,tenantMonth:m.filter(r=>r.company===company).length}]];}
    if(q.startsWith('INSERT')){assert.ok(transaction);assert.equal(params[0],company);assert.equal(params[2],now);const k=`${params[0]}:${params[1]}`;assert.ok(!rows.has(k));pending={key:k,company:params[0],time:params[2]};return [{affectedRows:1}];}

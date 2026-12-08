@@ -74,7 +74,7 @@ import {registerAdCampaignRoutes} from './server/adCampaignRoutes';
 import {inspectDatabaseStartup} from './server/databaseStartup';
 import {registerWhatsAppWebhook,whatsAppWebhookBodyParser} from './server/whatsAppWebhook';
 import {registerMessageDispatchStatus,readMessageDispatchStatus} from './server/messageDispatchStatus';
-import {dispatchMessageIntent,DispatchIntentError} from './server/messageDispatchIntents';
+import {dispatchMessageIntent,DispatchIntentError,dispatchTenantTelegramAlert} from './server/messageDispatchIntents';
 import {createHash} from 'node:crypto';
 import {runWhatsAppBroadcast} from './server/whatsAppBroadcast';
 import {registerAutonomousControlRoutes} from './server/autonomousControlRoutes';
@@ -104,7 +104,6 @@ import { registerMetaPublishing } from './server/metaPublishingRoutes';
 import { registerNotificationStatus } from './server/notificationStatusRoutes';
 import { getCompanyNotificationStatus } from './server/notificationStatusService';
 import { registerTenantNotificationRoutes } from './server/tenantNotificationRoutes';
-import { sendTenantTelegram } from './server/tenantNotifications';
 import { registerSchedulerRoutes } from './server/schedulerRoutes';
 import { registerActionFeed } from './server/actionFeedRoutes';
 import { getCompanyActionFeed } from './server/actionFeedService';
@@ -2150,7 +2149,8 @@ app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (
     try {
       const notificationAccess = await verifyCompanyWorkspaceAccess(authUser,targetCompanyId,'execute');
       if (notificationAccess.authorized) {
-        telegramAccepted = await sendTenantTelegram(targetCompanyId,alertMsg,{getCompanyIntegration,fetch});
+        const notificationPool=await getDbPool();
+        if(notificationPool)telegramAccepted=await dispatchTenantTelegramAlert(notificationPool,targetCompanyId,'manual-lead',newLead.id,alertMsg,authUser.id,()=>sendTenantTelegramAttempt(targetCompanyId,alertMsg,{getCompanyIntegration,fetch,canSend:async()=>Boolean((await verifyCompanyWorkspaceAccess(authUser,targetCompanyId,'execute')).authorized)}));
       }
     } catch {
       // A saved lead remains successful when notification authorization cannot be confirmed.
@@ -2381,7 +2381,7 @@ app.get('/api/whatsapp/webhook', (req, res) => {
   }
 });
 
-registerWhatsAppWebhook(app,{secret:()=>process.env.WHATSAPP_APP_SECRET||process.env.META_APP_SECRET,resolve:(phoneNumberId,wabaId)=>findCompanyByWhatsAppIdentifier({phoneNumberId,wabaId},true),intake:async(company,item)=>{const pool=await getDbPool();if(!pool)throw new Error('Durable intake storage unavailable');const result=await processWhatsAppIntake(pool,company,normalizeWhatsAppIntake(item));if(result.inserted)await sendTenantTelegram(company,'New WhatsApp inbound message recorded for this workspace.',{getCompanyIntegration,fetch});}});
+registerWhatsAppWebhook(app,{secret:()=>process.env.WHATSAPP_APP_SECRET||process.env.META_APP_SECRET,resolve:(phoneNumberId,wabaId)=>findCompanyByWhatsAppIdentifier({phoneNumberId,wabaId},true),intake:async(company,item)=>{const pool=await getDbPool();if(!pool)throw new Error('Durable intake storage unavailable');const result=await processWhatsAppIntake(pool,company,normalizeWhatsAppIntake(item));if(result.inserted)try{const message='New WhatsApp inbound message recorded for this workspace.';await dispatchTenantTelegramAlert(pool,company,'whatsapp-inbound',result.intakeId,message,'webhook',()=>sendTenantTelegramAttempt(company,message,{getCompanyIntegration,fetch}));}catch{/* A committed inbound event remains acknowledged; uncertain alerts are never blindly replayed. */}}});
 
 // ---------------- META SOCIAL DIRECT DISPATCH (FACEBOOK & INSTAGRAM) ---------------- //
 
