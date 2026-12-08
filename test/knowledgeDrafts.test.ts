@@ -40,6 +40,21 @@ await assert.rejects(generateKnowledgeDraft({...input,kind:'marketing',topic:'Sh
 const termsDraft=await generateKnowledgeDraft({...input,kind:'marketing',topic:'Show annual price',
  generate:async()=>JSON.stringify({caption:'Plan: ₹25,000 per year excluding GST'})},pricedTerms);
 assert.match(JSON.parse(termsDraft.text).caption,/per year excluding GST/);
+// Explicit price requests must not bypass secondary or nested public text fields.
+const validPriceStatement='₹25,000 per year excluding GST';
+const explicitPriceInput={...input,kind:'marketing' as const,topic:'Show annual price'};
+for(const fields of [
+ {headline:'₹25,000 per month including GST'},
+ {reelScript:[{scene:'Offer',visual:'₹25,000 per month',audio:'Ask us'}]},
+ {caption:validPriceStatement+'; another offer ₹25,000 per month'},
+]){
+ await assert.rejects(generateKnowledgeDraft({...explicitPriceInput,generate:async()=>JSON.stringify({caption:validPriceStatement,...fields})},pricedTerms),{code:'AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED'});
+}
+await assert.rejects(generateKnowledgeDraft({...explicitPriceInput,generate:async()=>JSON.stringify({caption:validPriceStatement,reelScript:[{scene:'Offer',visual:'₹12,000',audio:'Ask us'}]}).replace('₹12,000',String.fromCharCode(92)+'u20b912,000')},pricedTerms),{code:'AI_DRAFT_UNSUPPORTED_PRICE'});
+const groundedReel=await generateKnowledgeDraft({...explicitPriceInput,generate:async()=>JSON.stringify({caption:validPriceStatement,reelScript:[{scene:'Offer',visual:validPriceStatement,audio:'Ask us'}]})},pricedTerms);
+assert.equal(JSON.parse(groundedReel.text).reelScript[0].visual,validPriceStatement);
+await assert.rejects(generateKnowledgeDraft({...input,topic:'Thank the customer',generate:async()=>validPriceStatement+'; alternative ₹25,000 per month'},pricedTerms),{code:'AI_DRAFT_APPROVED_PRICE_TERMS_CHANGED'});
+console.log('Knowledge pricing: explicit marketing secondary fields, nested reel text, escaped currency, repeated unsupported terms and valid nested statements verified.');
 // Search's five visible citations must not silently omit approved pricing facts in generated drafts.
 const multiplePrices=Array.from({length:6},(_,i):KnowledgeFact=>({...fact,id:'kf_'+(i+1).toString(16).padStart(32,'0'),key:'pricing.annual.plan'+(i+1),value:'INR '+(10000+i*1000)+' per year for plan '+(i+1)}));
 const multipleDeps={...deps,read:async()=>multiplePrices};
