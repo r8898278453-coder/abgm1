@@ -1,3 +1,5 @@
+import {exitSalesWorkflows} from '../../server/salesWorkflowLifecycle';
+import {appendQueueEvent} from '../../server/queueEvents';
 import {WORKFLOW_REPORT_ACTIVITY} from '../../shared/salesWorkflowReporting';
 import {platformDayBounds} from '../../shared/dailyWorkReport';
 import {DEFAULT_BOOKING_POLICY} from '../../shared/bookingPolicy';
@@ -714,6 +716,35 @@ try{
  assert.equal(withdrawn.totals.noShow,0);
  console.log('Appointment outcomes SQL/HTTP: tenant fences, eligible historical versions, future/cancelled refusal, replay, 8-way CAS, IST boundaries, frozen source attribution, effective corrections and private notes passed.');
 
+
+ stage='prospect exit queue lifecycle';
+ const prospectEnrollment='swe_'+crypto.randomBytes(16).toString('hex'),unrelatedEnrollment='swe_'+crypto.randomBytes(16).toString('hex');
+ const prospectTask='swt_'+crypto.randomBytes(16).toString('hex'),prospectWorkflow=prefix+'_prospect_fixture';
+ const reviewFingerprint=key();
+ await pool.query("INSERT INTO sales_workflow_definitions(id,company_id,revision,state,definition_json,content_hash,created_by) VALUES (?,?,1,'APPROVED','{}',?,?)",[prospectWorkflow,company,key(),users.owner.id]);
+ for(const enrollment of [prospectEnrollment,unrelatedEnrollment])await pool.query(
+  "INSERT INTO sales_workflow_enrollments(id,company_id,workflow_id,lead_id,state,step_index,snapshot_json,snapshot_hash,request_key,intent_hash,actor_id,contact_hash,expires_at) VALUES (?,?,?,?,'WAITING_REVIEW',0,?,?,?,?,?,?,DATE_ADD(NOW(),INTERVAL 1 DAY))",
+  [enrollment,company,prospectWorkflow,leadId,JSON.stringify({prospectEmail:{fixture:true}}),key(),key(),key(),users.owner.id,key()]);
+ const prep='pep_'+crypto.randomBytes(16).toString('hex'),send='pes_'+crypto.randomBytes(16).toString('hex'),marked='pes_'+crypto.randomBytes(16).toString('hex'),unrelated='pep_'+crypto.randomBytes(16).toString('hex');
+ const marker={outcome:'SEND_BOUNDARY_RECORDED',jobId:marked,taskId:prospectTask,enrollmentId:prospectEnrollment,reviewFingerprint,deliveryConfirmed:false};
+ const conn=await pool.getConnection();
+ try{
+  await conn.beginTransaction();
+  for(const [id,kind,enrollment,status,result] of [[prep,'sales_prospect_email_prepare',prospectEnrollment,'QUEUED',null],[send,'sales_prospect_email_send',prospectEnrollment,'RUNNING',null],[marked,'sales_prospect_email_send',prospectEnrollment,'RUNNING',marker],[unrelated,'sales_prospect_email_prepare',unrelatedEnrollment,'QUEUED',null]] as const){
+   await conn.query("INSERT INTO job_queue(id,company_id,job_type,payload,status,attempts,max_attempts,idempotency_key,scheduled_for,result,locked_by,locked_at) VALUES (?,?,?,?,?,?,1,?,NOW(),?,?,IF(?='RUNNING',NOW(),NULL))",[id,company,kind,JSON.stringify({taskId:prospectTask,enrollmentId:enrollment,reviewFingerprint}),status,status==='RUNNING'?1:0,id,result?JSON.stringify(result):null,status==='RUNNING'?'prospect-fixture-worker':null,status]);
+   await appendQueueEvent(conn,id,'JOB_QUEUED',{userId:users.owner.id});
+  }
+  await conn.commit();
+  const exit=async()=>{await conn.beginTransaction();await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);assert.equal(await exitSalesWorkflows(conn,company,'CLIENT_ARCHIVED',users.owner.id,{enrollmentId:prospectEnrollment}),1);};
+  const states=async()=>{const [rows]:any=await pool.query('SELECT id,status,result FROM job_queue WHERE company_id=? AND id IN (?,?,?,?)',[company,prep,send,marked,unrelated]);return Object.fromEntries(rows.map((r:any)=>[r.id,r]));};
+  await exit();await conn.rollback();
+  let actual=await states();assert.equal(actual[prep].status,'QUEUED');assert.equal(actual[send].status,'RUNNING');
+  await exit();await conn.commit();
+  actual=await states();assert.equal(actual[prep].status,'CANCELLED');assert.equal(actual[send].status,'CANCELLED');assert.equal(actual[marked].status,'RUNNING');assert.deepEqual(typeof actual[marked].result==='string'?JSON.parse(actual[marked].result):actual[marked].result,marker);assert.equal(actual[unrelated].status,'QUEUED');
+  const [events]:any=await pool.query("SELECT job_id FROM job_action_events WHERE company_id=? AND job_id IN (?,?,?,?) AND event_type='JOB_CANCELLED' ORDER BY job_id",[company,prep,send,marked,unrelated]);
+  assert.deepEqual(events.map((e:any)=>e.job_id),[prep,send].sort());
+  console.log('Prospect lifecycle SQL: generic exit atomically cancels unstarted jobs and outbox events, rollback retains jobs, marked send and unrelated enrollment preserved.');
+ }catch(e){await conn.rollback();throw e;}finally{conn.release();}
  console.log('Sales workflows SQL:8-way draft replay/approval/enrollment/task CAS, immutable review snapshots, one successor, no provider intents, reply/STOP/outcome/edit exits, source/role invalidation, pause deferral, expiry/orphan recovery, outbox rollback, lost commit acknowledgement and scoped HTTP roles passed.');
 }catch(e:any){console.log(JSON.stringify({fixture:'sales-workflows',stage,code:e.code||'ASSERTION',message:String(e.message||'').slice(0,200),line:e.stack?.match(/salesWorkflowsSql.test.ts:(\d+)/)?.[1]}));process.exitCode=1;}
 finally{await new Promise<void>(r=>server.close(()=>r()));for(const client of [company,other]){for(const table of ['sales_appointment_outcomes','oauth_states','oauth_refresh_locks','calendar_push_jobs','calendar_push_channels','company_integrations','sales_calendar_intents','sales_booking_evidence','sales_workflow_tasks','sales_workflow_enrollments','sales_workflow_definitions','job_action_outbox','job_action_events','job_action_runs','job_queue','sales_inbox_messages','sales_contact_permissions','sales_opportunities','sales_qualifications','sales_client_policies','sales_prospect_imports','processed_webhook_events','message_dispatch_intents','knowledge_facts','autonomous_audit_logs','leads','client_assignments','company_profiles_data','client_operations','agency_clients'])await pool.query(`DELETE FROM ${table} WHERE company_id=?`,[client]);await pool.query('DELETE FROM companies WHERE id=?',[client]);}for(const user of Object.values(users) as any[])await pool.query('DELETE FROM agency_memberships WHERE user_id=?',[user.id]);for(const user of Object.values(users) as any[]){await pool.query('DELETE FROM agencies WHERE owner_user_id=?',[user.id]);await pool.query('DELETE FROM users WHERE id=?',[user.id]);}await pool.end();}

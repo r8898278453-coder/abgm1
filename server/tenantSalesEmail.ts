@@ -18,7 +18,7 @@ import {validSequenceBinding} from './salesProspectSequencePolicy';
 import {parseProspectEmailApprovalReview,prospectEmailDraftReviewHash,prospectEmailApprovalReviewEnabled,type ApprovalReviewScope} from './prospectEmailApprovalPolicy';
 import {approvalRecordPayload,approvalRecordReplay,approvalReceipt,decodeApprovalRecord,parseApprovalRecordCommand,prospectEmailApprovalRecordEnabled,APPROVAL_RECORD_CAP} from './prospectEmailApprovalRecord';
 import {agencyAudit} from './agencyRoutes';
-import {exitSalesWorkflows,cancelUnstartedProspectJobs} from './salesWorkflowLifecycle';
+import {exitSalesWorkflows} from './salesWorkflowLifecycle';
 import {approvalLifecycle,approvalControlReceipt,parseApprovalRevocation,APPROVAL_REVOKED} from './prospectEmailApprovalControl';
 import {prospectDispatchIdentity,approvalDispatchEvidence,approvalDispatchReason} from './prospectEmailDispatchEvidence';
 import type {DbJobQueue} from './db';
@@ -156,7 +156,6 @@ export async function revokeProspectEmailApproval(pool:Pool,user:Actor,company:s
   if(state!=='PENDING_REVALIDATION'&&state!=='EXPIRED')throw new SalesError(409,'PROSPECT_APPROVAL_CONTEXT_CHANGED');
   const exited=await exitSalesWorkflows(sql,company,APPROVAL_REVOKED,user.id,{enrollmentId:p.scope.enrollmentId});
   if(exited!==1)throw new SalesError(409,'PROSPECT_APPROVAL_CONTEXT_CHANGED');
-  await cancelUnstartedProspectJobs(sql,company,p.scope.enrollmentId,APPROVAL_REVOKED,user.id);
   await agencyAudit(sql,company,user.id,'PROSPECT_EMAIL_APPROVAL_REVOKED',{taskId,enrollmentId:p.scope.enrollmentId,reviewFingerprint:p.reviewFingerprint,dispatchState});
   return {...approvalControlReceipt(p,'REVOKED',APPROVAL_REVOKED),dispatchState,reused:false};
  });
