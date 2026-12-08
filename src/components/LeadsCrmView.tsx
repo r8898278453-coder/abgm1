@@ -1,3 +1,4 @@
+import {generateSalesReply} from '../services/aiService';
 import {SalesWorkspacePanel} from './SalesWorkspacePanel';
 import {MessageDispatchStatus} from './MessageDispatchStatus';
 import {LEAD_STAGES} from '../../shared/leadStages';
@@ -48,6 +49,25 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
   const [dispatchKey,setDispatchKey]=useState<string|null>(null);
   const [selectedLead, setSelectedLead] = useState<LeadItem | undefined>(leads[0]);
   const [replyDraft, setReplyDraft] = useState(leads[0]?.aiSuggestedReply || '');
+  const draftRequest=useRef<AbortController|null>(null);
+  const draftScope=useRef({companyId,leadId:selectedLead?.id});
+  draftScope.current={companyId,leadId:selectedLead?.id};
+  const [draftBusy,setDraftBusy]=useState(false);
+  const [draftReview,setDraftReview]=useState<{companyId:string;leadId:string;approvedCount:number}|null>(null);
+  useEffect(()=>{setDraftBusy(false);setDraftReview(null);return()=>draftRequest.current?.abort();},[companyId,selectedLead?.id]);
+  const generateGroundedReply=async()=>{
+    if(!companyId||!selectedLead?.id)return;
+    draftRequest.current?.abort();
+    const controller=new AbortController();draftRequest.current=controller;
+    const leadId=selectedLead.id;
+    const current=()=>mounted.current&&!controller.signal.aborted&&draftRequest.current===controller&&draftScope.current.companyId===companyId&&draftScope.current.leadId===leadId;
+    setDraftBusy(true);setDispatchError(null);
+    try{
+      const result=await generateSalesReply(companyId,leadId,controller.signal);
+      if(current()){setReplyDraft(result.reply);setDraftReview({companyId,leadId,approvedCount:result.knowledge.approvedCount});setManualWhatsAppLink(null);setDispatchKey(null);setDispatchNotice('Draft generated from saved inquiry and approved business knowledge. Review before any separate send action.');}
+    }catch(error){if(current())setDispatchError(error instanceof Error?error.message:'Sales draft unavailable.');}
+    finally{if(current())setDraftBusy(false);}
+  };
   const [filterStage, setFilterStage] = useState<string>('all');
   const [dispatchNotice, setDispatchNotice] = useState<string | null>(null);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
@@ -79,6 +99,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
   const stages=LEAD_STAGES;
 
   const handleSelectLead = (lead: LeadItem) => {
+    draftRequest.current?.abort();setDraftBusy(false);setDraftReview(null);
     setSelectedLead(lead);setManualWhatsAppLink(null);setDispatchKey(null);
     setReplyDraft(lead.aiSuggestedReply || '');
     setGeneratedPaymentLink(null);
@@ -381,15 +402,18 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                    AI Smart Sales Assistant (WhatsApp Instant Quote)
+                    AI Smart Sales Assistant (Review Draft)
                   </span>
-                  <span className="text-[10px] text-slate-500">Personalized with Warranty & Pricing</span>
+                  <span className="text-[10px] text-slate-500">Approved business knowledge</span>
                 </div>
 
+                <button type="button" disabled={!companyId||draftBusy||isSendingWhatsApp} onClick={()=>void generateGroundedReply()} className="border rounded-xl px-3 py-2 text-xs font-bold text-indigo-700">{draftBusy?'Generating reviewed-context draft…':'Generate reply from approved knowledge'}</button>
+                {draftReview&&draftReview.companyId===companyId&&draftReview.leadId===selectedLead.id&&<p className="text-xs text-slate-600">{draftReview.approvedCount} approved facts in context. This draft is not independently verified; check all commitments before sending.</p>}
                 <textarea
                   rows={4}
+                  aria-label="Sales reply draft"
                   value={replyDraft}
-                  onChange={(e) => setReplyDraft(e.target.value)}
+                  onChange={(e) => {draftRequest.current?.abort();setDraftBusy(false);setDraftReview(null);setReplyDraft(e.target.value);}}
                   className="w-full bg-white border border-indigo-200 rounded-xl p-3 text-xs text-slate-800 leading-relaxed focus:outline-none focus:border-indigo-500 shadow-2xs"
                 />
 
@@ -428,7 +452,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-emerald-600" /> Responding within 5 mins gives 8x higher close rate.
+                    <Clock className="w-3.5 h-3.5 text-emerald-600" /> Review the message before sending.
                   </span>
                   <div className="flex items-center gap-2">
                     <button
