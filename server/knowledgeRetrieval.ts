@@ -1,12 +1,15 @@
 import {governedFactGroups,type KnowledgeFact} from '../shared/knowledgeFacts';
 import crypto from 'node:crypto';
 const ignored=new Set('what which when where who how are the is a an of for and to in do does can i we you your our kya hai he ka ki ke ko se me mein aur please batao tell about'.split(' '));
-const termAliases:Record<string,string>={pricing:'price',prices:'price',cost:'price',costs:'price',rates:'price',rate:'price',keemat:'price',kimat:'price',yearly:'annual',annually:'annual'};
-const tokens=(value:string)=>new Set((value.toLocaleLowerCase().match(/[\p{L}\p{N}]{2,}/gu)||[]).filter(word=>!ignored.has(word)).map(word=>termAliases[word]||word));
+const termAliases:Record<string,string>={pricing:'price',prices:'price',cost:'price',costs:'price',rates:'price',rate:'price',fee:'price',fees:'price',quote:'price',quotation:'price',keemat:'price',kimat:'price',daam:'price',kitna:'price',kitne:'price',charge:'price',charges:'price','कीमत':'price','क़ीमत':'price','दाम':'price','शुल्क':'price','कितना':'price','कितने':'price','भाव':'price',yearly:'annual',annually:'annual','वार्षिक':'annual'};
+const tokens=(value:string)=>new Set((value.toLocaleLowerCase().match(/[\p{L}\p{M}\p{N}]{2,}/gu)||[]).filter(word=>!ignored.has(word)).map(word=>termAliases[word]||word));
+/** One lexical pricing vocabulary for retrieval and all draft consumers. */
+export const knowledgePricingIntent=(value:string)=>tokens(value).has('price');
+export const knowledgePricingKey=(key:string)=>knowledgePricingIntent(key.replace(/[._-]/g,' '));
 /** Preserve an exact source substring around the first answer-side query match. */
 function matchingExcerpt(text:string,terms:Set<string>){
  let offset=0;
- for(const match of text.matchAll(/[\p{L}\p{N}]{2,}/gu))if(terms.has(termAliases[match[0].toLocaleLowerCase()]||match[0].toLocaleLowerCase())){offset=match.index!;break;}
+ for(const match of text.matchAll(/[\p{L}\p{M}\p{N}]{2,}/gu))if(terms.has(termAliases[match[0].toLocaleLowerCase()]||match[0].toLocaleLowerCase())){offset=match.index!;break;}
  let start=Math.max(0,offset-200);
  // Do not split a UTF-16 surrogate pair at either quote boundary.
  if(start>0&&/[\uDC00-\uDFFF]/.test(text[start]))start--;
