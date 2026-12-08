@@ -1,3 +1,5 @@
+import {autonomousDraftKnowledge,autonomousDraftKnowledgeCurrent} from './knowledgeDrafts';
+import {readKnowledgeFactsSql} from './knowledgeFacts';
 import {admitClientAction} from './clientPolicy';
 import {readAutonomousPublicationAcceptance} from './publishingClaims';
 import {createHash} from 'node:crypto';
@@ -158,6 +160,8 @@ export async function runAutonomousCycle(companyId: string): Promise<RunCycleRes
   const approvalPolicy = (await getCompanyDataPayload(companyId))?.engine_settings?.approvalSettings;
 
   await writeAutonomousCycle(companyId,async connection => {
+    const facts=connection?await readKnowledgeFactsSql(connection,companyId):null;
+    const draftKnowledge=(topic:string)=>facts?autonomousDraftKnowledge(companyId,facts,topic):undefined;
     // 2. [DETECT] & 3. [ANALYZE] & 4. [RECOMMEND]
 
     // --- TRIGGER A: Unreplied Customer Reviews ---
@@ -172,7 +176,8 @@ export async function runAutonomousCycle(companyId: string): Promise<RunCycleRes
       const isCritical = reviewNeedsHumanReview(review);
       const risk: 'low' | 'medium' | 'high' = isCritical ? 'medium' : 'low';
       const policy = approvalPolicy?.reviewReplies;
-      const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' ? 'auto' : 'required';
+      const knowledge=draftKnowledge(review.content||'');
+      const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' && !knowledge?.requiresReview ? 'auto' : 'required';
 
       const ratingLabel = review.rating === null ? 'rating unavailable' : review.rating + '★';
       const suggestedReply = isCritical
@@ -192,6 +197,7 @@ export async function runAutonomousCycle(companyId: string): Promise<RunCycleRes
           replyText: suggestedReply,
           author: review.author,
           rating: review.rating,
+          ...(knowledge?{knowledge}:{}),
         },
         affected_metric: 'Reputation & Google Local Review Response Rate',
         confidence: 96,
@@ -233,6 +239,7 @@ export async function runAutonomousCycle(companyId: string): Promise<RunCycleRes
       const risk: 'low' | 'medium' | 'high' = 'medium'; // Outbound messaging is medium risk
       const approvalReq: 'auto' | 'required' = 'required';
 
+      const knowledge=draftKnowledge(lead.service||'');
       const followUpMsg = `Namaste! Thank you for contacting ${company.name}. How can we assist you today?`;
 
       const rec = await createAutonomousRecommendation({
@@ -247,6 +254,7 @@ export async function runAutonomousCycle(companyId: string): Promise<RunCycleRes
           leadId: lead.id,
           recipientPhone: lead.phone,
           message: followUpMsg,
+          ...(knowledge?{knowledge}:{}),
         },
         affected_metric: 'Lead Conversion Speed & CRM Win Rate',
         confidence: 90,
@@ -284,7 +292,8 @@ export async function runAutonomousCycle(companyId: string): Promise<RunCycleRes
       if (await hasAutonomousRecommendationEvidence(companyId,'local_seo','publish_post',kw.id,connection)) continue;
       const risk: 'low' | 'medium' | 'high' = 'low';
       const policy = approvalPolicy?.googlePosts;
-      const approvalReq: 'auto' | 'required' = policy === 'auto' ? 'auto' : 'required';
+      const knowledge=draftKnowledge(kw.keyword);
+      const approvalReq: 'auto' | 'required' = policy === 'auto' && !knowledge?.requiresReview ? 'auto' : 'required';
 
       const postCaption = `Contact ${company.name} to learn more about our services.`;
 
@@ -301,6 +310,7 @@ export async function runAutonomousCycle(companyId: string): Promise<RunCycleRes
           platforms: ['google'],
           caption: postCaption,
           title: 'Local business update',
+          ...(knowledge?{knowledge}:{}),
         },
         affected_metric: 'Google Maps Local 3-Pack Rank Position',
         confidence: 88,
@@ -612,6 +622,14 @@ export async function executeAutonomousAction(
     }
   }
 
+  // Only new claims are checked here; terminal/in-flight recovery above never resends.
+  const knowledgeCurrent=async()=>autonomousDraftKnowledgeCurrent(action.company_id,action.payload?.knowledge,await getDbPool());
+  if(!await knowledgeCurrent()||(action.approval_status==='auto_approved'&&action.payload?.knowledge?.requiresReview===true)){
+    const message='Saved business knowledge changed, is unavailable, or requires explicit review. Do not execute this draft.';
+    await updateAutonomousAction(actionId,{execution_state:'blocked',error:message},expectedState);
+    return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',status:'BLOCKED',verificationState:'unverified',code:'KNOWLEDGE_REVIEW_REQUIRED',message};
+  }
+
   // Gate 5: Rate Limiting
   if (!checkActionRateLimit(action.company_id)) {
     await updateAutonomousAction(actionId, {
@@ -661,6 +679,11 @@ export async function executeAutonomousAction(
 
   // Gate 7: Provider Availability & Real Outbound Execution
   try {
+    if(!await knowledgeCurrent()){
+      const message='Saved business knowledge changed before execution.';
+      await settle({execution_state:'blocked',verification_state:'unverified',error:message},{event_type:'ACTION_KNOWLEDGE_CHANGED'});
+      return {actionId,companyId:action.company_id,lifecycleStage:'APPROVE_EXECUTE_VERIFY_MEASURE',status:'BLOCKED',verificationState:'unverified',code:'KNOWLEDGE_REVIEW_REQUIRED',message};
+    }
     if (action.action_type === 'review_reply') {
       const { reviewId, replyText } = action.payload || {};
       if (!reviewId || !replyText) {
@@ -687,7 +710,7 @@ export async function executeAutonomousAction(
             isGlobalEmergencyStopActive()) return false;
         const budgetPool=await getDbPool();if(!budgetPool)return false;
         try{await admitClientAction(budgetPool,action.company_id,'PUBLISH','review-reply:'+actionId,['google']);}catch{return false;}
-        if(!await clientActiveForExecution(action.company_id)||isGlobalEmergencyStopActive())return false;
+        if(!await clientActiveForExecution(action.company_id)||isGlobalEmergencyStopActive()||!await knowledgeCurrent())return false;
         providerExecutionStarted = true;
         return Boolean(await updateAutonomousAction(actionId,{provider_response:providerResponse},claimed));
       });
@@ -757,7 +780,7 @@ export async function executeAutonomousAction(
 
       const messagePool=await getDbPool();if(!messagePool)throw new Error('Durable message dispatch storage unavailable');
       providerExecutionStarted = true;
-      const waRes = await dispatchAutonomousMessage(messagePool,action.company_id,actionId,creds.phoneNumberId,recipientPhone,message,(phone,text,correlation)=>sendWhatsAppCloudMessage(creds,{to:phone,message:text,opaqueCallbackData:correlation?.opaqueCallbackData,companyId:action.company_id}),context.userId||context.actor||'system');
+      const waRes = await dispatchAutonomousMessage(messagePool,action.company_id,actionId,creds.phoneNumberId,recipientPhone,message,async(phone,text,correlation)=>!await knowledgeCurrent()?{success:false,status:'PAUSED' as const}:sendWhatsAppCloudMessage(creds,{to:phone,message:text,opaqueCallbackData:correlation?.opaqueCallbackData,companyId:action.company_id}),context.userId||context.actor||'system');
 
       if (!waRes.success || !waRes.messageId) {
         const state=waRes.status||'UNKNOWN';
@@ -849,7 +872,7 @@ export async function executeAutonomousAction(
 
       // Execute canonical publishing job
       providerExecutionStarted = true;
-      const pubResult = await executePublishingJob(targetPost,{executionMode:'automatic',actionOwner:claimed});
+      const pubResult = await executePublishingJob(targetPost,{executionMode:'automatic',actionOwner:claimed,beforeProvider:knowledgeCurrent});
 
       if (pubResult.overallStatus === 'PUBLISHED') {
         const providerResp = {
