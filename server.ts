@@ -2091,7 +2091,7 @@ app.get('/api/leads', async (req, res) => {
 // Public Lead Ingestion Endpoint (Strict Token Validation, Honeypot Anti-Spam & Rate Limiting)
 registerPublicLeadRoutes(app,{originAllowed:publicLeadOriginAllowed,rateLimit:leadsRateLimiter,pool:getDbPool,resolve:resolvePublicLeadCompany,save:savePublicLeadIntake,receipt:readPublicLeadReceipt,
  score:input=>calculateMessageIntent(input.notes||input.service||'',{service:input.service,budget:input.budget,phone:input.phone,email:input.email}).score??null,
- notify:(pool,company,id,input)=>notifyPublicLeadOnce(pool,company,id,()=>sendTenantTelegram(company,`New website inquiry\nName: ${input.name}\nPhone: ${input.phone}\nService: ${input.service||'Inquiry'}`,{getCompanyIntegration,fetch}))
+ notify:(pool,company,id,input)=>notifyPublicLeadOnce(pool,company,id,()=>sendTenantTelegramAttempt(company,`New website inquiry\nName: ${input.name}\nPhone: ${input.phone}\nService: ${input.service||'Inquiry'}`,{getCompanyIntegration,fetch}))
 });
 
 // Authenticated Lead Ingestion & Internal CRM Lead Management

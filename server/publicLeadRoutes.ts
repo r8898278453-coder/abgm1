@@ -13,7 +13,7 @@ export function registerPublicLeadRoutes(app:Express,deps:{rateLimit:RequestHand
    const id=value.requestId||crypto.randomUUID(),input=normalizedPublicLead(value);const result=await deps.save(pool,company.id,token,id,input,deps.score(input));
    if(result.companyId!==company.id||result.requestId!==id||typeof result.leadId!=='string'||typeof result.created!=='boolean')throw new Error('INVALID_INTAKE_ACK');
    // A failed/uncertain alert cannot turn a confirmed lead commit into a failed public submission.
-   if(result.created)try{await deps.notify(pool,company.id,id,input);}catch{}
+   if(result.created||result.notificationPending===true)try{await deps.notify(pool,company.id,id,input);}catch{}
    res.status(result.created?201:200).json({success:true,lead:{id:result.leadId},requestId:value.requestId||null,idempotent:!!value.requestId,duplicate:!result.created});
   }catch(error){res.status(error instanceof PublicLeadError?error.status:503).json({success:false,error:error instanceof PublicLeadError?error.message:'Inquiry outcome unavailable. Keep the same request reference and check its receipt before retrying.'});}
  });
