@@ -42,3 +42,42 @@ export function registerQueueAdmission(app: Express, deps: Dependencies): void {
     }
   });
 }
+
+/** Read-only history uses the same workspace access seam as admission. */
+export function registerJobHistoryRoutes(app:Express,deps:Pick<Dependencies,'getAuthUserFromRequest'|'verifyCompanyWorkspaceAccess'>&{getJobsByCompany:typeof import('./db').getJobsByCompany;getPendingJobsCount:typeof import('./db').getPendingJobsCount}){
+const {getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getJobsByCompany,getPendingJobsCount}=deps;
+// GET /api/companies/:id/jobs - Durable Job Queue Status & History
+app.get('/api/companies/:id/jobs', async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+
+    const companyId = req.params.id;
+    const authCheck = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!authCheck.authorized) {
+      res.status(authCheck.status).json({ success: false, error: authCheck.error });
+      return;
+    }
+
+    const limit = parseInt(req.query.limit as string, 10) || 50;
+    const [jobs, pendingCounts] = await Promise.all([
+      getJobsByCompany(companyId, limit),
+      getPendingJobsCount(companyId),
+    ]);
+
+    res.json({
+      success: true,
+      companyId,
+      pendingCounts,
+      count: jobs.length,
+      jobs,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+}
