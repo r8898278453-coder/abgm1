@@ -15,3 +15,27 @@ for (const licenseThrough of ['2027-02-29', '2026-11-21T18:30:00Z', '21/11/2026'
 
 assert.ok(assetReviewInput.safeParse({...approval,licenseSource:'THIRD_PARTY_LICENSE'}).success);
 assert.equal(assetReviewInput.safeParse({...approval,licenseSource:'UNKNOWN'}).success,false);
+
+import express from 'express';
+import {registerBrandAssetRoutes} from '../server/brandAssetRoutes';
+const assetApp=express();let uploads=0,creates=0,removes=0,reads=0,withFile=true,canManage=true;
+registerBrandAssetRoutes(assetApp,{
+ getAuthUserFromRequest:async req=>req.headers.authorization?{id:'actor'} as any:null,
+ verifyCompanyWorkspaceAccess:async(_,company,operation)=>({authorized:company==='A'&&(operation==='read'||canManage),status:403,error:'Denied'}),
+ runAssetUpload:async(req)=>{uploads++;req.body={asset_type:'logo',label:'Fixture'};if(withFile)req.file={filename:'fixture.png',originalname:'original.png'} as any;},
+ createCompanyAsset:async(company,type,url,label)=>{creates++;assert.deepEqual([company,type,url,label],['A','logo','/uploads/A/fixture.png','Fixture']);return {id:'asset',company_id:company,url} as any;},
+ getCompanyAssets:async company=>{assert.equal(company,'A');reads++;return [] as any;},
+ getCompanyAssetById:async id=>id==='missing'?null:{id,company_id:id==='foreign'?'B':'A',url:'https://example.invalid/fixture.png'} as any,
+ deleteCompanyAsset:async id=>{assert.equal(id,'asset');removes++;return true as any;}
+});
+const assetServer=assetApp.listen(0,'127.0.0.1');await new Promise<void>(r=>assetServer.once('listening',r));
+try{
+ const base='http://127.0.0.1:'+(assetServer.address() as any).port+'/api/companies/';
+ const call=async(method:string,company:string,suffix:string,status:number,auth=true)=>{const response=await fetch(base+company+'/assets'+suffix,{method,headers:auth?{Authorization:'fixture'}:{}});assert.equal(response.status,status);return response.json();};
+ await call('POST','A','',401,false);await call('POST','B','',403);assert.equal(uploads,0);
+ canManage=false;await call('POST','A','',403);assert.deepEqual((await call('GET','A','',200)).assets,[]);canManage=true;
+ withFile=false;await call('POST','A','',400);assert.equal(creates,0);withFile=true;assert.equal((await call('POST','A','',201)).asset.id,'asset');
+ await call('GET','B','',403);await call('DELETE','A','/foreign',404);await call('DELETE','A','/missing',404);assert.equal(removes,0);
+ await call('DELETE','A','/asset',200);assert.deepEqual([uploads,creates,reads,removes],[2,1,1,1]);
+}finally{await new Promise<void>(r=>assetServer.close(()=>r()));}
+console.log('Brand asset HTTP: upload authorization before file parsing, scoped listing, foreign deletion refusal and existing response contracts passed.');
