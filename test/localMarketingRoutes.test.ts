@@ -13,3 +13,31 @@ await call('A/rank-radar/scan',401,'POST',{keyword:'Dentist'},false);await call(
 assert.equal(commits,6);
 targets=Array.from({length:25},(_,i)=>({keyword:'Tracked '+i}));const previousScans=scans;await call('A/rank-radar/scan',409,'POST',{keyword:'New keyword'});assert.equal(scans,previousScans);console.log('Local marketing HTTP: canonical scope, strict inputs, safe unavailable errors, read-only growth parity, bounded three-keyword refresh, per-item partial outcomes, version delta and conflict stop passed.');
 }finally{await new Promise<void>(r=>server.close(()=>r()));}
+
+import {registerGoogleProfileRoutes} from '../server/googleProfileRoutes';
+const profileApp=express();profileApp.use(express.json());
+let manage=false,configured=true,cache:any=null,providerCalls=0,cacheWrites=0,imports=0,providerStatus='OK',importFails=false,networkFails=false;
+registerGoogleProfileRoutes(profileApp,{
+ getAuthUserFromRequest:async req=>req.headers.authorization?{id:'actor'} as any:null,
+ verifyCompanyWorkspaceAccess:async(_,company,operation)=>({authorized:company==='A'&&(operation==='read'||manage),status:403,error:'Denied'}),
+ getCompanyIntegration:async(company,provider)=>{assert.equal(company,'A');assert.equal(provider,'google_business');return configured?{credentials:{placeId:'fixture-place',apiKey:'fixture-key'}} as any:null;},
+ getGoogleProfileCache:async company=>{assert.equal(company,'A');return cache;},
+ saveGoogleProfileCache:async(company,place,data)=>{assert.equal(company,'A');assert.equal(place,'fixture-place');cacheWrites++;cache={place_id:place,cached_at:new Date().toISOString(),data};return undefined as any;},
+ syncGoogleReviewsToDatabase:async(company,reviews)=>{assert.equal(company,'A');assert.equal(reviews.length,10);imports++;if(importFails)throw Error('fixture import failed');return 2;},
+ fetch:async(url,options)=>{providerCalls++;const parsed=new URL(String(url));assert.equal(parsed.hostname,'maps.googleapis.com');assert.equal(parsed.searchParams.get('place_id'),'fixture-place');assert.equal(parsed.searchParams.get('key'),'fixture-key');assert.ok(options?.signal);if(networkFails)throw Error('fixture network failure');return new Response(JSON.stringify({status:providerStatus,result:providerStatus==='OK'?{name:'Fixture business',rating:4.5,reviews:Array.from({length:12},(_,i)=>({author_name:'Fixture '+i,rating:5,text:'Review',time:100+i}))}:undefined}));}
+});
+const profileServer=profileApp.listen(0,'127.0.0.1');await new Promise<void>(r=>profileServer.once('listening',r));
+try{
+ const base='http://127.0.0.1:'+(profileServer.address() as any).port+'/api/companies/';
+ const call=async(company:string,suffix:string,status:number,method='GET',signed=true)=>{const response=await fetch(base+company+'/google-profile'+suffix,{method,headers:signed?{Authorization:'fixture'}:{}});assert.equal(response.status,status);const data=await response.json();assert.ok(!JSON.stringify(data).includes('fixture-key'));return data;};
+ await call('A','',401,'GET',false);await call('B','',403);await call('A','/sync',403,'POST');assert.equal(providerCalls,0);
+ configured=false;assert.equal((await call('A','',200)).status,'PROVIDER_NOT_CONFIGURED');configured=true;
+ await call('A','',403);assert.equal(providerCalls,0);manage=true;
+ const fresh=await call('A','',200);assert.equal(fresh.cached,false);assert.equal(fresh.newReviewsSynced,2);assert.equal(fresh.data.reviews.length,10);
+ manage=false;assert.equal((await call('A','',200)).cached,true);await call('A','?force=true',403);assert.equal(providerCalls,1);
+ manage=true;importFails=true;const synced=await call('A','/sync',200,'POST');assert.equal(synced.syncedReviewsCount,null);assert.ok(synced.warning);
+ providerStatus='REQUEST_DENIED';assert.equal((await call('A','?refresh=true',200)).cached,true);await call('A','/sync',400,'POST');
+ networkFails=true;assert.equal((await call('A','?refresh=true',200)).cached,true);cache=null;await call('A','?refresh=true',502);
+ assert.deepEqual([providerCalls,cacheWrites,imports],[6,2,2]);
+}finally{await new Promise<void>(r=>profileServer.close(()=>r()));}
+console.log('Google profile HTTP: authorization before provider access, matching cache reuse, refresh role gate, bounded review import, unconfirmed import and stale-cache fallback verified.');
