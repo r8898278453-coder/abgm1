@@ -24,3 +24,72 @@ export function registerReviewReplyRoutes(app:Express,deps:{validate:RequestHand
  });
 
 }
+
+import type {AgencyOperation} from '../shared/agency';
+import {validateBody,createReviewSchema} from './validation';
+export function registerReviewCollectionRoutes(app:Express,deps:{getAuthUserFromRequest:(req:Request)=>Promise<DbUser|null>;resolveUserCompanyId:(user:DbUser,requestedCompanyId?:string,operation?:AgencyOperation)=>Promise<{companyId?:string;error?:string;status:number}>;getCompanyReviews:typeof import('./db').getCompanyReviews;createReview:typeof import('./db').createReview;}){
+const {getAuthUserFromRequest,resolveUserCompanyId,getCompanyReviews,createReview}=deps;
+// List all reviews for a company
+app.get('/api/reviews', async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+
+    const requestedCompanyId = (req.query.companyId || req.query.company_id) as string | undefined;
+    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
+    if (!resolved.companyId) {
+      res.status(resolved.status).json({ success: false, error: resolved.error });
+      return;
+    }
+
+    const reviews = await getCompanyReviews(resolved.companyId);
+    res.json({ success: true, companyId: resolved.companyId, reviews });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+// Create new review (from webhook, sync, or manual client feedback)
+app.post('/api/reviews', validateBody(createReviewSchema), async (req, res) => {
+  try {
+    const { author, rating, content, date, relative_time, sentiment, topic, is_operational_issue, source } = req.body;
+
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+
+    const requestedCompanyId = (req.body.companyId || req.body.company_id || req.query.companyId || req.query.company_id) as string | undefined;
+    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
+    if (!resolved.companyId) {
+      res.status(resolved.status).json({ success: false, error: resolved.error });
+      return;
+    }
+
+    const ratingNum = rating !== undefined && rating !== null ? Number(rating) : null;
+    const review = await createReview({
+      company_id: resolved.companyId,
+      author,
+      rating: ratingNum !== null && !isNaN(ratingNum) ? Math.min(5, Math.max(1, ratingNum)) : (null as any),
+      content,
+      date: date || null,
+      relative_time: relative_time || null,
+      sentiment: sentiment || (ratingNum !== null ? (ratingNum >= 4 ? 'positive' : ratingNum === 3 ? 'neutral' : 'negative') : 'neutral'),
+      topic: topic || 'Customer Service',
+      is_operational_issue: Boolean(is_operational_issue),
+      replied: false,
+      source: source || 'manual',
+    });
+
+    if(!review?.id){res.status(503).json({success:false,error:'Review creation not confirmed'});return;}
+    res.status(201).json({ success: true, review });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: 'Review creation unavailable' });
+  }
+});
+
+}
