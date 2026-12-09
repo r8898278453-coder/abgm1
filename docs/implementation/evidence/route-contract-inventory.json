@@ -1078,12 +1078,12 @@
     {
       "method": "GET",
       "path": "/api/companies/:id/google-profile",
-      "owner": "server.ts"
+      "owner": "server/googleProfileRoutes.ts#registerGoogleProfileRoutes"
     },
     {
       "method": "POST",
       "path": "/api/companies/:id/google-profile/sync",
-      "owner": "server.ts"
+      "owner": "server/googleProfileRoutes.ts#registerGoogleProfileRoutes"
     },
     {
       "method": "GET",
@@ -1621,5 +1621,5 @@
       "owner": "server/websiteRoutes.ts#registerStorefrontRoutes"
     }
   ],
-  "registrationCount": 74
+  "registrationCount": 75
 }
