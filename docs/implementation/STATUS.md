@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-12-09 IST. Do not edit counts manually; run np
 
 Schema target: 069_sales_prospect_email_approvals; 114 canonical tables. Registered default regression programs: 175 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 72 / 8 / 1 / 12.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 73 / 7 / 1 / 12.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -16,7 +16,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | P01 | 10 | 0 | 0 | 0 |
 | P02 | 4 | 3 | 0 | 1 |
 | P03 | 6 | 1 | 0 | 0 |
-| P04 | 8 | 1 | 0 | 0 |
+| P04 | 9 | 0 | 0 | 0 |
 | P05 | 7 | 2 | 0 | 2 |
 | P06 | 8 | 0 | 0 | 0 |
 | P07 | 7 | 0 | 0 | 1 |
@@ -88,8 +88,8 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P04-03 | validated | Implement PDF TXT Markdown DOCX extraction and OCR gate | — |
 | P04-04 | validated | Build approved facts FAQs revisions and conflict review | — |
 | P04-05 | validated | Implement tenant-scoped retrieval and AI grounding contracts | — |
-| P04-06 | in_progress | Connect review content chat and sales draft consumers to shared knowledge | — |
-| P04-07 | validated | Replace onboarding and knowledge picker with resumable real workflow | P04-06 |
+| P04-06 | validated | Connect review content chat and sales draft consumers to shared knowledge | — |
+| P04-07 | validated | Replace onboarding and knowledge picker with resumable real workflow | — |
 | P04-08 | validated | Migrate legacy knowledge JSON and preserve user-entered content | — |
 | P04-09 | validated | Business memory and onboarding gate | — |
 | P05-01 | in_progress | Complete authorized Google account and location connection | — |
