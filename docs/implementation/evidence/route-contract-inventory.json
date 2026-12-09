@@ -98,7 +98,7 @@
     {
       "method": "GET",
       "path": "/api/ai/templates",
-      "owner": "server.ts"
+      "owner": "server/templateCatalogRoutes.ts#registerTemplateCatalogRoutes"
     },
     {
       "method": "POST",
@@ -1578,7 +1578,7 @@
     {
       "method": "GET",
       "path": "/api/templates/palettes",
-      "owner": "server.ts"
+      "owner": "server/templateCatalogRoutes.ts#registerTemplateCatalogRoutes"
     },
     {
       "method": "POST",
@@ -1621,5 +1621,5 @@
       "owner": "server.ts"
     }
   ],
-  "registrationCount": 60
+  "registrationCount": 61
 }
