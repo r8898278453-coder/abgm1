@@ -1113,7 +1113,7 @@
     {
       "method": "GET",
       "path": "/api/companies/:id/jobs",
-      "owner": "server.ts"
+      "owner": "server/queueRoutes.ts#registerJobHistoryRoutes"
     },
     {
       "method": "POST",
@@ -1323,7 +1323,7 @@
     {
       "method": "GET",
       "path": "/api/companies/:id/website/preview-html",
-      "owner": "server.ts"
+      "owner": "server/websiteRoutes.ts#registerStorefrontRoutes"
     },
     {
       "method": "GET",
@@ -1568,7 +1568,7 @@
     {
       "method": "GET",
       "path": "/api/system/status",
-      "owner": "server.ts"
+      "owner": "server/health.ts#registerSystemStatusRoute"
     },
     {
       "method": "POST",
@@ -1618,8 +1618,8 @@
     {
       "method": "GET",
       "path": "/storefront/:companyId",
-      "owner": "server.ts"
+      "owner": "server/websiteRoutes.ts#registerStorefrontRoutes"
     }
   ],
-  "registrationCount": 61
+  "registrationCount": 64
 }
