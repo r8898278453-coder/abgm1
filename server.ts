@@ -68,7 +68,7 @@ import {mutateCompetitorSql} from './server/competitorCommands';
 import {registerObservationHistoryRoutes} from './server/observationHistoryRoutes';
 import {registerPublicLeadRoutes} from './server/publicLeadRoutes';
 import {resolvePublicLeadCompany,savePublicLeadIntake,readPublicLeadReceipt,notifyPublicLeadOnce,publicInquiryAlertMessage} from './server/publicLeadStore';
-import {registerWebsiteRoutes} from './server/websiteRoutes';
+import {registerWebsiteRoutes,registerStorefrontRoutes} from './server/websiteRoutes';
 import {readDispatcherHistory} from './server/dispatcherStore';
 import {registerCompanyDataRoutes} from './server/companyDataRoutes';
 import {registerAdCampaignRoutes} from './server/adCampaignRoutes';
@@ -109,8 +109,8 @@ import { registerTenantNotificationRoutes } from './server/tenantNotificationRou
 import { registerSchedulerRoutes } from './server/schedulerRoutes';
 import { registerActionFeed } from './server/actionFeedRoutes';
 import { getCompanyActionFeed } from './server/actionFeedService';
-import { registerQueueAdmission } from './server/queueRoutes';
-import { registerHealthRoutes } from './server/health';
+import { registerQueueAdmission, registerJobHistoryRoutes } from './server/queueRoutes';
+import { registerHealthRoutes, registerSystemStatusRoute } from './server/health';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -3243,59 +3243,9 @@ registerAutonomousControlRoutes(app,{auth:getAuthUserFromRequest,access:verifyCo
 
 registerWebsiteRoutes(app,{auth:getAuthUserFromRequest,access:verifyCompanyWorkspaceAccess,domains:getCustomDomainsByCompany,domain:getCustomDomainById,create:createCustomDomain,verify:verifyDomainDns,saveDns:updateCustomDomainStatus,remove:deleteCustomDomain,config:getWebsiteConfigByCompany,save:upsertWebsiteConfig,zip:generateStaticExportZip});
 
-// Preview standalone HTML
-app.get('/api/companies/:id/website/preview-html', async (req, res) => {
-  try {
-    const companyId = req.params.id;
-    const pageId = (req.query.page as string) || 'main';
-    const company = await getCompanyById(companyId);
-    if (!company) {
-      res.status(404).send('<h1>Business Not Found</h1><p>The requested business workspace does not exist.</p>');
-      return;
-    }
-    const config = await getWebsiteConfigByCompany(companyId);
-    const html = generateStorefrontHtml(company as any, config, pageId);
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(html);
-  } catch (err: any) {
-    res.status(503).send('<h1>Preview unavailable</h1>');
-  }
-});
+registerStorefrontRoutes(app,{getCompanyById,getWebsiteConfigByCompany,generateStorefrontHtml});
 
-// Public Live Storefront Route (Accessible directly by visitors & search engines)
-app.get('/storefront/:companyId', async (req, res) => {
-  try {
-    const companyId = req.params.companyId;
-    const pageId = (req.query.page as string) || 'main';
-    const company = await getCompanyById(companyId);
-    if (!company) {
-      res.status(404).send('<h1>Storefront Not Found</h1><p>The requested business storefront is unavailable or does not exist.</p>');
-      return;
-    }
-    const config = await getWebsiteConfigByCompany(companyId);
-    const html = generateStorefrontHtml(company as any, config, pageId);
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(html);
-  } catch (err: any) {
-    res.status(503).send('<h1>Storefront unavailable</h1>');
-  }
-});
-
-// System Deployment & Environment Health Check
-app.get('/api/system/status', (req, res) => {
-  const dbStatus = getDbStatus();
-  res.json({
-    app: 'Aaditech BGA',
-    subdomain: 'bga.aaditechs.in',
-    environment: process.env.NODE_ENV || 'development',
-    database: dbStatus,
-    mysqlConfigured: dbStatus.configured,
-    mysqlConnected: dbStatus.connected,
-    telegramConfigured: !!process.env.TELEGRAM_BOT_TOKEN,
-    geminiConfigured: !!process.env.GEMINI_API_KEY,
-    timestamp: new Date().toISOString(),
-  });
-});
+registerSystemStatusRoute(app,{getDbStatus});
 
 // ---------------- HOSTINGER SHARED-SAFE UNIVERSAL SCHEDULER & DURABLE JOB QUEUE ---------------- //
 
@@ -3307,39 +3257,7 @@ registerSchedulerRoutes(app, {
   runSchedulerTick,
 });
 
-// GET /api/companies/:id/jobs - Durable Job Queue Status & History
-app.get('/api/companies/:id/jobs', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const companyId = req.params.id;
-    const authCheck = await verifyCompanyWorkspaceAccess(user, companyId);
-    if (!authCheck.authorized) {
-      res.status(authCheck.status).json({ success: false, error: authCheck.error });
-      return;
-    }
-
-    const limit = parseInt(req.query.limit as string, 10) || 50;
-    const [jobs, pendingCounts] = await Promise.all([
-      getJobsByCompany(companyId, limit),
-      getPendingJobsCount(companyId),
-    ]);
-
-    res.json({
-      success: true,
-      companyId,
-      pendingCounts,
-      count: jobs.length,
-      jobs,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
+registerJobHistoryRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getJobsByCompany,getPendingJobsCount});
 
 registerNotificationStatus(app, { getAuthUserFromRequest, verifyCompanyWorkspaceAccess, read: getCompanyNotificationStatus });
 
