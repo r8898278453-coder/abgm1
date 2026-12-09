@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import express from 'express';
-import { registerHealthRoutes } from '../server/health';
+import { registerHealthRoutes, registerSystemStatusRoute } from '../server/health';
 
 let production = true;
 let connected = false;
@@ -18,6 +18,7 @@ registerHealthRoutes(app, {
   getDbStatus: () => ({ connected }),
   verifySchema: async () => ({ status: schema, schemaVersion: 6 }),
 });
+registerSystemStatusRoute(app,{getDbStatus:()=>({configured:true,connected}) as any});
 const server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve, reject) => {
   server.once('listening', resolve);
@@ -34,6 +35,7 @@ try {
     assert.ok(!JSON.stringify(data).includes('sensitive'));
     return data;
   }
+  const status=await check('/api/system/status',200);assert.equal(status.app,'Aaditech BGA');assert.equal(status.mysqlConfigured,true);assert.equal(status.mysqlConnected,false);assert.equal(typeof status.telegramConfigured,'boolean');assert.ok(Number.isFinite(Date.parse(status.timestamp)));
   fail = true;
   await check('/api/health/live', 200);
   await check('/api/health', 503);
