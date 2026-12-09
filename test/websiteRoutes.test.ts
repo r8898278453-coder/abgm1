@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import express from 'express';
-import {registerWebsiteRoutes} from '../server/websiteRoutes';
+import {registerWebsiteRoutes,registerStorefrontRoutes} from '../server/websiteRoutes';
 import {WebsiteError} from '../shared/website';
 const app=express();app.use(express.json());let writes=0,checks=0,fail=false,foreign=false,missing=false,unavailable=false;
 const domain={id:'domain',company_id:'A',domain:'example.invalid',dns_txt_record:'challenge',status:'active',ssl_status:'active',private:'private-value'};
@@ -11,6 +11,12 @@ registerWebsiteRoutes(app,{
  verify:async()=>{checks++;return {verified:true,unavailable,sslState:'UNVERIFIED'};},saveDns:async(company,id,proof)=>{writes++;assert.deepEqual([company,id,proof.dns_txt_record],['A','domain','challenge']);return missing?null:{...domain,status:'dns_verified',ssl_status:'unverified'};},
  remove:async(company,id)=>{writes++;assert.deepEqual([company,id],['A','domain']);return !missing;},config:async()=>{if(fail)throw new Error('private-storage');return missing?null:{company_id:foreign?'B':'A',hero_title:'Saved',custom_header_html:'private-header'};},
  save:async data=>{writes++;assert.deepEqual(data,{hero_title:'New',company_id:'A'});return data;},zip:async company=>{assert.equal(company.id,'A');return Buffer.from('fixture');}
+});
+let renderFail=false;
+registerStorefrontRoutes(app,{
+ getCompanyById:async id=>id==='A'?{id} as any:null,
+ getWebsiteConfigByCompany:async id=>{assert.equal(id,'A');return null;},
+ generateStorefrontHtml:(company,config,page)=>{assert.equal(company.id,'A');assert.equal(config,null);if(renderFail)throw new Error('private-render');return '<h1>'+page+'</h1>';}
 });
 const server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
 try{
@@ -27,5 +33,11 @@ try{
  missing=true;await request(path+'/domains/domain/verify',404,'POST',{});await request(path+'/domains/domain',404,'DELETE');assert.equal((await request(path+'/website/config',200)).config,null);missing=false;
  await request(path+'/domains/domain',200,'DELETE');await request(path+'/website/export',200);
  foreign=true;await request(path+'/domains',503);await request(path+'/website/config',503);foreign=false;fail=true;await request(path+'/domains',409,'POST',{domain:'example.invalid'});await request(path+'/website/config',503);
+ for(const url of ['/api/companies/A/website/preview-html','/storefront/A']){
+   const response=await fetch(base+url+'?page=about');assert.equal(response.status,200);assert.match(response.headers.get('content-type')||'',/text\/html/);assert.equal(await response.text(),'<h1>about</h1>');
+   assert.equal(await (await fetch(base+url)).text(),'<h1>main</h1>');
+   renderFail=true;const unavailable=await fetch(base+url);assert.equal(unavailable.status,503);assert.ok(!(await unavailable.text()).includes('private-render'));renderFail=false;
+ }
+ for(const url of ['/api/companies/B/website/preview-html','/storefront/B'])assert.equal((await fetch(base+url)).status,404);
  console.log('Website HTTP: authenticated scope, body-ID/unknown-field rejection, no effect before validation, DNS/SSL truth, storage/foreign ACK redaction and accurate missing deletion/config results passed.');
 }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
