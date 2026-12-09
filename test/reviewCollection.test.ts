@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import jsQR from 'jsqr';
 import {reviewCollectionUrl} from '../shared/reviewCollection';
 import {createReviewQr} from '../src/services/reviewQr';
-import {registerReviewReplyRoutes} from '../server/reviewReplyRoutes';
+import {registerReviewReplyRoutes,registerReviewCollectionRoutes} from '../server/reviewReplyRoutes';
 import {createReviewSchema,replyReviewSchema,validateBody} from '../server/validation';
 const createInput={author:'Fixture',content:'Review fixture',companyId:'B',source:'manual',is_operational_issue:true};
 assert.equal(createReviewSchema.parse(createInput).companyId,'B');assert.equal(createReviewSchema.parse(createInput).is_operational_issue,true);assert.equal(createReviewSchema.safeParse({...createInput,company_id:'A'}).success,false);
@@ -18,10 +18,23 @@ const {PNG}=createRequire(import.meta.url)('pngjs');const png=PNG.sync.read(Buff
 assert.equal(jsQR(new Uint8ClampedArray(png.data),png.width,png.height)?.data,url);
 const app=express();app.use(express.json());let writes=0,fail=false,allow=true;
 registerReviewReplyRoutes(app,{validate:validateBody(replyReviewSchema),auth:async req=>req.headers.authorization?{id:'owner'} as any:null,companyForReview:async id=>id==='missing'?null:'A',access:async()=>({authorized:allow,status:403}),remove:async()=>{writes++;if(fail)throw new Error('private-db-secret');return true;},save:async()=>{writes++;if(fail)throw new Error('private-db-secret');return true;}});
+let collectionReads=0,collectionWrites=0;
+registerReviewCollectionRoutes(app,{
+ getAuthUserFromRequest:async req=>req.headers.authorization?{id:'owner'} as any:null,
+ resolveUserCompanyId:async(_,company)=>company==='B'?{status:403,error:'Denied'}:{status:200,companyId:'A'},
+ getCompanyReviews:async company=>{assert.equal(company,'A');collectionReads++;return [] as any;},
+ createReview:async input=>{assert.equal(input.company_id,'A');collectionWrites++;return {id:'saved-review',...input} as any;}
+});
 const server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
 try{
  const port=(server.address() as any).port;
  async function post(path:string,body:any,status:number,auth=true){const res=await fetch(`http://127.0.0.1:${port}/api/reviews/${path}`,{method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'fixture'}:{})},body:JSON.stringify(body)});assert.equal(res.status,status);return res.json();}
+ const reviewBase='http://127.0.0.1:'+port+'/api/reviews';
+ assert.equal((await fetch(reviewBase)).status,401);
+ assert.equal((await fetch(reviewBase+'?companyId=B',{headers:{Authorization:'fixture'}})).status,403);
+ assert.deepEqual(await (await fetch(reviewBase+'?company_id=A',{headers:{Authorization:'fixture'}})).json(),{success:true,companyId:'A',reviews:[]});
+ const create=async(company:string)=>fetch(reviewBase,{method:'POST',headers:{Authorization:'fixture','Content-Type':'application/json'},body:JSON.stringify({...createInput,companyId:company})});
+ assert.equal((await create('B')).status,403);const created=await create('A');assert.equal(created.status,201);assert.equal((await created.json()).review.id,'saved-review');assert.equal(collectionReads,1);assert.equal(collectionWrites,1);
  await post('review/reply',{replyText:'Hello'},401,false);await post('missing/reply',{replyText:'Hello'},404);
  await post('review/reply',{replyText:'Hello',companyId:'B'},403);allow=false;await post('review/reply',{replyText:'Hello',companyId:'A'},403);allow=true;
  await post('review/reply',{replyText:' '},400);assert.equal(writes,0);
