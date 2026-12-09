@@ -326,3 +326,24 @@ assert.strictEqual(conflictingReviewCount?.status, 'CALCULATED', 'Saved row coun
 console.log('  ✅ Test 5 Passed: Conflicting and irregular data resolved safely.\n');
 
 console.log('🎉 ALL 5 AI EXECUTIVE SUMMARY EVIDENCE TESTS PASSED PERFECTLY!\n');
+
+import express from 'express';
+import {registerExecutiveSummaryRoutes} from '../server/growthReadRoutes';
+const summaryApp=express();let reads=0,authReads=0,revoked=false,fail=false;
+registerExecutiveSummaryRoutes(summaryApp,{
+ getAuthUserFromRequest:async req=>{authReads++;return req.headers.authorization&&!(revoked&&authReads>1)?{id:'actor'} as any:null;},
+ verifyCompanyWorkspaceAccess:async(_,company)=>({authorized:company==='A',status:403,company:company==='A'?{id:'A',name:'Fixture business',category:'Services',city:'Pune'} as any:undefined}),
+ getDbPool:async()=>null,
+ getCompanyDataPayload:async company=>{assert.equal(company,'A');reads++;if(fail)throw Error('private SQL fixture');return {business:{name:'Fixture business'}} as any;},
+ getCompanyReviews:async()=>[],getCompanyPosts:async()=>[],getAllLeads:async()=>[],getCustomDomainsByCompany:async()=>[],getLatestKeywordObservations:async()=>[],getLatestCompetitorObservations:async()=>[],
+ safeGenerateContent:async()=>{throw Error('No provider calls in fixture');},agencyClientAccess:async()=>{throw Error('No SQL access in fixture');}
+});
+const summaryServer=summaryApp.listen(0,'127.0.0.1');await new Promise<void>(r=>summaryServer.once('listening',r));
+try{
+ const base='http://127.0.0.1:'+(summaryServer.address() as any).port+'/api/companies/';
+ const call=async(company:string,status:number,auth=true)=>{authReads=0;const response=await fetch(base+company+'/ai/executive-summary',{headers:auth?{Authorization:'fixture'}:{}});assert.equal(response.status,status);return {response,data:await response.json()};};
+ await call('A',401,false);await call('B',403);assert.equal(reads,0);
+ const result=await call('A',200);assert.equal(result.data.source,'Deterministic Grounded Engine');assert.equal(result.data.success,true);assert.equal(result.response.headers.get('cache-control'),'no-store');assert.ok(Array.isArray(result.data.evidence));
+ revoked=true;await call('A',403);revoked=false;fail=true;assert.ok(!JSON.stringify((await call('A',503)).data).includes('private SQL'));
+}finally{await new Promise<void>(r=>summaryServer.close(()=>r()));}
+console.log('Executive summary HTTP: workspace denial, deterministic fallback, session revocation and storage-error redaction passed.');
