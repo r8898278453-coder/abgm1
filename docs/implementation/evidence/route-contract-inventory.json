@@ -203,7 +203,7 @@
     {
       "method": "GET",
       "path": "/api/campaigns/internal/:campaignId/posts",
-      "owner": "server.ts"
+      "owner": "server/internalCampaignRoutes.ts#registerCampaignPostRoutes"
     },
     {
       "method": "DELETE",
@@ -1013,7 +1013,7 @@
     {
       "method": "GET",
       "path": "/api/companies/:id/campaigns/:campaignId/posts",
-      "owner": "server.ts"
+      "owner": "server/internalCampaignRoutes.ts#registerCampaignPostRoutes"
     },
     {
       "method": "POST",
@@ -1328,12 +1328,12 @@
     {
       "method": "GET",
       "path": "/api/content-posts",
-      "owner": "server.ts"
+      "owner": "server/contentMutationRoutes.ts#registerContentCollectionRoutes"
     },
     {
       "method": "POST",
       "path": "/api/content-posts",
-      "owner": "server.ts"
+      "owner": "server/contentMutationRoutes.ts#registerContentCollectionRoutes"
     },
     {
       "method": "DELETE",
@@ -1348,7 +1348,7 @@
     {
       "method": "GET",
       "path": "/api/content-posts/:id/publishing-history",
-      "owner": "server.ts"
+      "owner": "server/contentMutationRoutes.ts#registerContentHistoryRoutes"
     },
     {
       "method": "PATCH",
@@ -1423,7 +1423,7 @@
     {
       "method": "GET",
       "path": "/api/leads",
-      "owner": "server.ts"
+      "owner": "server/leadStageRoutes.ts#registerLeadCollectionRoutes"
     },
     {
       "method": "POST",
@@ -1453,12 +1453,12 @@
     {
       "method": "GET",
       "path": "/api/posts",
-      "owner": "server.ts"
+      "owner": "server/contentMutationRoutes.ts#registerContentCollectionRoutes"
     },
     {
       "method": "POST",
       "path": "/api/posts",
-      "owner": "server.ts"
+      "owner": "server/contentMutationRoutes.ts#registerContentCollectionRoutes"
     },
     {
       "method": "DELETE",
@@ -1473,7 +1473,7 @@
     {
       "method": "GET",
       "path": "/api/posts/:id/publishing-history",
-      "owner": "server.ts"
+      "owner": "server/contentMutationRoutes.ts#registerContentHistoryRoutes"
     },
     {
       "method": "PATCH",
@@ -1533,12 +1533,12 @@
     {
       "method": "GET",
       "path": "/api/reviews",
-      "owner": "server.ts"
+      "owner": "server/reviewReplyRoutes.ts#registerReviewCollectionRoutes"
     },
     {
       "method": "POST",
       "path": "/api/reviews",
-      "owner": "server.ts"
+      "owner": "server/reviewReplyRoutes.ts#registerReviewCollectionRoutes"
     },
     {
       "method": "DELETE",
@@ -1621,5 +1621,5 @@
       "owner": "server/websiteRoutes.ts#registerStorefrontRoutes"
     }
   ],
-  "registrationCount": 64
+  "registrationCount": 69
 }
