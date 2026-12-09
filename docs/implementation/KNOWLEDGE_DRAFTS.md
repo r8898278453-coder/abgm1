@@ -1,5 +1,11 @@
 # Reviewed facts in AI drafts
 
+## 9 December 2026 IST — current validated application checkpoint
+
+9 December 2026 IST: P04-06 original local application acceptance at f7028530f67cea07f8613f2b5c073e4aca5a32b5, run 48186590242 (8/8); CRM 670955d28f00152b2cbd6521fe2ec6ee12f1a845 run 48185836387 (8/8); autonomous 41f9fdca04930bedb5bdf6360bde398f511fcf01 run 48185074972 (8/8). Shared server-approved structured facts for chat, review, content/calendar, executive summary, sales replies, deterministic autonomous review/lead/SEO drafts and sales qualification/workflow reviews. Exact approved price statements including full matched set beyond citation display, Hindi/Hinglish/English terms and common Indian notation; unapproved/conflict and altered/omitted supported price terms rejected; stale facts, lead/context and tenant access refused. Actual MariaDB scope, source withdrawal, CRM quote and autonomous stale-action tests passed. Browser body cannot supply fact authority. All results are drafts/human review, not independent semantic verification or provider acceptance; source passages require approved structured facts; legacy neutral actions retain previous controls. Fresh browser matrix and live provider/release verification separate. P03-07 and P04-05 validated. No deployment.
+
+The historical limitations below are retained as earlier checkpoint notes. Current original tracker P04-06 is validated locally; 73/93 overall. No fresh browser matrix, live provider or production acceptance is claimed.
+
 Current security/policy checkpoint (12 November2026 IST): [SECURITY_POLICY_GROUP.md](SECURITY_POLICY_GROUP.md) records035/63 (next036), opt-in cookie/epoch security, canonical aliases, PKCE/refresh groundwork and client goals/shared admissions. P02-05/P02-06/P04-05 are locally accepted; seven other targets remain partial. Historical001–034 unchanged; no phase, provider activation or deployment accepted. Older schema/status notes below describe earlier checkpoints; STATUS.md is current.
 
 12 November2026 IST. Schema033/52 is unchanged; next product migration034. P04-06 is in progress, not full business-memory or autonomous sales acceptance. No production/provider/customer send or deployment was performed.
