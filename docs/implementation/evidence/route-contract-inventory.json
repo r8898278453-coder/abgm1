@@ -138,27 +138,27 @@
     {
       "method": "GET",
       "path": "/api/autonomous/actions",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "POST",
       "path": "/api/autonomous/actions/:id/approve",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "POST",
       "path": "/api/autonomous/actions/:id/execute",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "POST",
       "path": "/api/autonomous/actions/:id/reject",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "GET",
       "path": "/api/autonomous/audit-logs",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "POST",
@@ -168,17 +168,17 @@
     {
       "method": "GET",
       "path": "/api/autonomous/recommendations",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "POST",
       "path": "/api/autonomous/run-cycle",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "GET",
       "path": "/api/autonomous/status",
-      "owner": "server.ts"
+      "owner": "server/autonomousRoutes.ts#registerAutonomousRoutes"
     },
     {
       "method": "GET",
@@ -1621,5 +1621,5 @@
       "owner": "server.ts"
     }
   ],
-  "registrationCount": 59
+  "registrationCount": 60
 }
