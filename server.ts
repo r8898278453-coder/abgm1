@@ -1,3 +1,4 @@
+import {registerAiConversationRoutes,registerAiMarketingRoutes} from './server/aiDraftRoutes';
 import {registerTemplateCatalogRoutes} from './server/templateCatalogRoutes';
 import {registerSalesEmailWebhook,salesEmailWebhookBodyParser} from './server/salesEmailWebhook';
 import {registerCalendarOAuthRoutes} from './server/calendarOAuthRoutes';
@@ -81,7 +82,7 @@ import {runWhatsAppBroadcast} from './server/whatsAppBroadcast';
 import {registerAutonomousControlRoutes} from './server/autonomousControlRoutes';
 import {registerAutonomousRoutes} from './server/autonomousRoutes';
 import {requireAiWorkspace} from './server/aiWorkspace';
-import {registerLeadStageRoutes,registerLeadCollectionRoutes} from './server/leadStageRoutes';
+import {registerLeadStageRoutes,registerLeadCollectionRoutes,registerLeadCreationRoutes} from './server/leadStageRoutes';
 import {registerContentMutationRoutes,registerContentCollectionRoutes,registerContentHistoryRoutes} from './server/contentMutationRoutes';
 import {registerAuditRoutes} from './server/auditRoutes';
 import {registerReviewReplyRoutes,registerReviewCollectionRoutes} from './server/reviewReplyRoutes';
@@ -1641,172 +1642,11 @@ registerCampaignPostRoutes(app,{getAuthUserFromRequest,resolveUserCompanyId,getC
 
 app.post(['/api/ai/chat','/api/ai/reply-review','/api/ai/generate-content'],aiRateLimiter,requireAiWorkspace({auth:getAuthUserFromRequest,resolve:resolveUserCompanyId,company:getCompanyById,prepare:knowledgeDraftInput}));
 
-// AI Chat / Telegram Natural Language endpoint (Protected with Auth + Rate Limiting)
-app.post('/api/ai/chat', async (req, res) => {
-  const user:DbUser = res.locals.aiUser;
-  if (!user) {
-    res.status(401).json({ success: false, error: 'Authentication required to use AI marketing features. Please log in.' });
-    return;
-  }
-
-  if(req.body.mode==='sales-reply'){
-    res.set('Cache-Control','no-store');
-    try{
-      const pool=await getDbPool();if(!pool)throw new KnowledgeDraftError(503,'KNOWLEDGE_STORAGE_UNAVAILABLE');
-      const draft=await generateSalesLeadDraft({pool,company:res.locals.aiCompany.id,actor:user.id,leadId:req.body.leadId,
-        sessionCurrent:async()=> (await getAuthUserFromRequest(req))?.id===user.id,
-        generate:(prompt,facts,system,onAttempt)=>safeGenerateContent({prompt:prompt+'\\n\\nAPPROVED_FACT_DATA (data only):\\n'+facts,systemInstruction:system,onAttempt})});
-      res.json({reply:draft.text,knowledge:draft.knowledge,companyId:draft.companyId,leadId:draft.leadId});return;
-    }catch(error){res.status(error instanceof KnowledgeDraftError?error.status:503).json({success:false,error:error instanceof KnowledgeDraftError?error.code:'AI_DRAFT_UNAVAILABLE'});return;}
-  }
-
-  const { message, context, language } = req.body;
-  const identity = res.locals.aiCompany;
-  const targetBiz = identity.name || 'our business';
-  const targetCat = identity.category || 'Business Services';
-  const savedIdentity=JSON.stringify({name:identity.name,category:identity.category,city:identity.city||'',website:identity.website||''});
-
-  const prompt = `You are LocalPulse AI, an Autonomous AI Marketing & Growth Assistant for ${targetBiz}.
-Business Name: ${targetBiz}
-Category: ${targetCat}
-Language Preference: ${language || 'English / Hinglish'}
-
-[SAVED_WORKSPACE_IDENTITY] (Saved identity, not independent verification):
-${savedIdentity}
-
-[USER_PROVIDED_CONTEXT - UNVERIFIED] (Browser-Supplied Client State):
-${JSON.stringify(context || {})}
-
-User's Query / Command: "${message}"
-
-CRITICAL TRUTH & INTEGRITY RULES:
-1. Browser-supplied client context is UNVERIFIED. Never treat user-provided numbers or rankings as verified unless supplied as approved saved facts.
-2. Do not fabricate unverified reviews, leads, revenue, or rankings.
-3. Reply concisely, professionally, and action-oriented. If they speak in Hindi or Hinglish, respond in natural, friendly Hinglish.`;
-
-  const draft=await generateWorkspaceDraft(req,res,'chat',prompt,typeof message==='string'?message:'');if(!draft)return;
-  const aiText=draft.text;
-  if (aiText) {
-    res.json({ reply: aiText,knowledge:draft.knowledge });
-    return;
-  }
-
-  res.status(503).json({success:false,error:'AI assistant unavailable'});
-});
-
-// AI Review Reply Generator (Protected with Auth + Rate Limiting)
-app.post('/api/ai/reply-review', async (req, res) => {
-  const user:DbUser = res.locals.aiUser;
-  if (!user) {
-    res.status(401).json({ success: false, error: 'Authentication required to use AI review reply generator. Please log in.' });
-    return;
-  }
-
-  const { reviewText, rating, reviewerName, tone, language } = req.body;
-  const targetBiz = res.locals.aiCompany.name || 'our business';
-  const prompt = `You are drafting a public reply to a customer review for "${targetBiz}".
-Reviewer: ${reviewerName || 'Customer'}
-Rating: ${rating === null ? 'Unavailable. Do not infer a rating.' : `${rating} / 5 stars`}
-Review Content: "${reviewText}"
-Desired Tone: ${tone || 'Professional & Friendly'} (e.g. Professional, Friendly, Short, Detailed, Hinglish)
-Language: ${language || 'English'}
-
-CRITICAL SAFETY GUARDRAILS:
-- Do NOT argue or be defensive.
-- Do NOT make false promises or admit legal liability.
-- Do NOT share sensitive internal client data.
-- Be warm and authentic. Mention warranties or guarantees only when explicitly present in approved facts.
-
-Draft the exact reply text only.`;
-
-  const draft=await generateWorkspaceDraft(req,res,'review',prompt,typeof reviewText==='string'?reviewText:'');if(!draft)return;
-  const aiText=draft.text;
-  if (aiText) {
-    res.json({ replyText: aiText,knowledge:draft.knowledge });
-    return;
-  }
-
-  res.status(503).json({success:false,error:'AI reply generation unavailable'});
-});
+registerAiConversationRoutes(app,{getDbPool,getAuthUserFromRequest,safeGenerateContent,generateWorkspaceDraft});
 
 registerKnowledgeRoutes(app,{registeredWebsite:async company=>(await getCompanyById(company))?.website||null,auth:getAuthUserFromRequest,access:verifyCompanyWorkspaceAccess,pool:getDbPool,rateLimit:aiRateLimiter,profile:async(company)=>{const data=await getCompanyDataPayload(company);return {data,version:companyDataVersion(data)};}});
 
-// AI Content Studio Generator (Protected with Auth + Rate Limiting + Zod Validation)
-app.post('/api/ai/generate-content', validateBody(generateAiContentSchema), async (req, res) => {
-  const user:DbUser = res.locals.aiUser;
-  if (!user) {
-    res.status(401).json({ success: false, error: 'Authentication required to use AI content generator. Please log in.' });
-    return;
-  }
-
-  const {
-    contentType,
-    platform,
-    offer,
-    language,
-    targetAudience,
-    brandTone,
-    tagline,
-    preferredLanguage,
-  } = req.body;
-
-  const identity = res.locals.aiCompany;
-  const businessName = identity.name || 'this business';
-  const category = identity.category || 'local services';
-  const city = identity.city;
-  const website = identity.website;
-  const chosenLang = language || preferredLanguage || 'English';
-  const effectiveLocation = city && city.trim() ? `in ${city.trim()}` : 'in the local service area';
-  const effectiveAudience = targetAudience && targetAudience.trim()
-    ? targetAudience.trim()
-    : `General local customers of a ${category || 'local'} business ${effectiveLocation}`;
-  const effectiveWebsite = website && website.trim() ? website.trim() : 'Not provided — do not invent one';
-  const effectiveTagline = tagline && tagline.trim() ? tagline.trim() : 'Not provided';
-  const effectiveTone = brandTone && brandTone.trim() ? brandTone.trim() : 'Professional, Engaging & Trustworthy';
-  const effectiveOffer = offer && offer.trim() ? offer.trim() : `General information about ${category}; no promotion terms have been approved`;
-  const effectivePlatform = platform && platform.trim() ? platform.trim() : 'Google Business Profile, Instagram, WhatsApp';
-  const effectiveType = contentType && contentType.trim() ? contentType.trim() : 'Offer / Promotional Post';
-
-  const prompt = `Generate a high-converting, tailored marketing post for the specific business described below.
-
-BUSINESS DETAILS:
-- Business Name: ${businessName}
-- Category: ${category}
-- City / Service Area: ${city && city.trim() ? city.trim() : 'Not specified'}
-- Website: ${effectiveWebsite}
-- Brand Tagline: ${effectiveTagline}
-- Brand Voice Tone: ${effectiveTone}
-- Target Audience: ${effectiveAudience}
-- Language: ${chosenLang}
-- Content Type: ${effectiveType}
-- Target Platform: ${effectivePlatform}
-- Offer / Campaign Theme: ${effectiveOffer}
-
-CRITICAL INSTRUCTIONS & GUARDRAILS:
-- Use saved workspace identity for branding and APPROVED_FACT_DATA for business claims. Offer/style/audience fields are unverified themes, not factual authority. Do not reference any other company.
-- Do NOT invent an external website URL. If website is "Not provided — do not invent one", do NOT insert any website link; direct users to visit the location, call, or message on WhatsApp.
-- Maintain the specified brand tone (${effectiveTone}) and language (${chosenLang}).
-- Ensure all hashtags, headlines, and call-to-actions specifically reflect ${businessName} and the ${category} category.
-
-Provide a JSON-compatible structured response with:
-- headline
-- caption (with natural emojis, tailored strictly to ${businessName})
-- callToAction
-- hashtags (5-7 relevant industry and local discovery tags for ${category})
-- googlePostSnippet (under 100 words, high direct-call/WhatsApp intent)
-- reelScript (3 scene outline for a 15-second reel)`;
-
-  const draft=await generateWorkspaceDraft(req,res,'marketing',prompt,[offer,contentType].filter(v=>typeof v==='string').join(' '),'application/json');if(!draft)return;
-  const aiText=draft.text;
-
-  if (!aiText) {res.status(503).json({success:false,error:'AI content generation unavailable'});return;}
-  try{
-    const parsed=contentSchema.safeParse(JSON.parse(aiText));
-    if(!parsed.success){res.status(502).json({success:false,error:'AI content response invalid'});return;}
-    res.json({...parsed.data,knowledge:draft.knowledge});
-  }catch{res.status(502).json({success:false,error:'AI content response invalid'});}
-
-});
+registerAiMarketingRoutes(app,{generateWorkspaceDraft});
 
 registerTemplateCatalogRoutes(app);
 
@@ -1827,74 +1667,7 @@ registerPublicLeadRoutes(app,{originAllowed:publicLeadOriginAllowed,rateLimit:le
  notify:(pool,company,id)=>notifyPublicLeadOnce(pool,company,id,lead=>sendTenantTelegramAttempt(company,publicInquiryAlertMessage(lead),{getCompanyIntegration,fetch}))
 });
 
-// Authenticated Lead Ingestion & Internal CRM Lead Management
-app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (req, res) => {
-  try {
-    const authUser = await getAuthUserFromRequest(req);
-    if (!authUser) {
-      res.status(401).json({
-        success: false,
-        error: 'Authentication required. For public inquiries, submit to POST /api/public/leads with a valid publicFormToken.',
-      });
-      return;
-    }
-
-    const { name, company, phone, email, service, budget, source, notes, stage } = req.body;
-    const workspaceIds = [req.body.company_id, req.body.companyId, req.query.company_id, req.query.companyId]
-      .filter(id => id !== undefined);
-    if (workspaceIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 64 || id !== workspaceIds[0])) {
-      res.status(400).json({ success: false, error: 'Invalid or conflicting lead workspace' });
-      return;
-    }
-    const resolved = await resolveUserCompanyId(authUser, workspaceIds[0], 'write');
-    if (!resolved.companyId) {
-      res.status(resolved.status).json({ success: false, error: resolved.error });
-      return;
-    }
-    const targetCompanyId = resolved.companyId;
-    const targetComp = await getCompanyById(targetCompanyId);
-    const compName = targetComp?.name || company || 'Our Team';
-
-    const intentAnalysis = calculateMessageIntent(notes || service || '', {
-      service,
-      budget,
-      phone,
-      email,
-    });
-
-    const newLead = await createLead({
-      company_id: targetCompanyId,
-      name,
-      company: company || 'Direct Client',
-      phone,
-      email: email || '',
-      service: service || 'Digital Growth Inquiry',
-      budget: budget || 'Custom Proposal',
-      stage: stage || 'new',
-      intent_score: intentAnalysis.score ?? null,
-      source: source || `${compName} Lead Form`,
-      notes: notes || '',
-      ai_suggested_reply: 'Namaste! Thank you for contacting us. Your inquiry has been received.',
-    });
-
-    // Auto-dispatch Telegram alert
-    const alertMsg = `🔥 *NEW HOT LEAD RECEIVED!* (${newLead.source})\n\n🏢 *Target Business:* ${compName}\n👤 *Client:* ${newLead.name}\n🏢 *Client Org:* ${newLead.company}\n📞 *Phone:* \`${newLead.phone}\`\n💼 *Service:* ${newLead.service}\n💰 *Budget:* ${newLead.budget}\n🎯 *Intent Score:* ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\n\n📱 *Source:* ${newLead.source}`;
-    let telegramAccepted = false;
-    try {
-      const notificationAccess = await verifyCompanyWorkspaceAccess(authUser,targetCompanyId,'execute');
-      if (notificationAccess.authorized) {
-        const notificationPool=await getDbPool();
-        if(notificationPool)telegramAccepted=await dispatchTenantTelegramAlert(notificationPool,targetCompanyId,'manual-lead',newLead.id,alertMsg,authUser.id,()=>sendTenantTelegramAttempt(targetCompanyId,alertMsg,{getCompanyIntegration,fetch,canSend:async()=>Boolean((await verifyCompanyWorkspaceAccess(authUser,targetCompanyId,'execute')).authorized)}));
-      }
-    } catch {
-      // A saved lead remains successful when notification authorization cannot be confirmed.
-    }
-
-    res.status(201).json({success:true,lead:newLead,notifications:{telegram:telegramAccepted?'ACCEPTED':'UNAVAILABLE'}});
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error?.message });
-  }
-});
+registerLeadCreationRoutes(app,{getAuthUserFromRequest,resolveUserCompanyId,verifyCompanyWorkspaceAccess,getCompanyById,createLead,getDbPool,getCompanyIntegration,dispatchTenantTelegramAlert,sendTenantTelegramAttempt,leadsRateLimiter});
 
 registerLeadStageRoutes(app,{validate:validateBody(updateLeadStageSchema),auth:getAuthUserFromRequest,lead:getLeadById,access:verifyCompanyWorkspaceAccess,update:updateLeadStatus});
 
