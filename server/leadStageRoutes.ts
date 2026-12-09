@@ -78,3 +78,86 @@ app.get('/api/leads', async (req, res) => {
 });
 
 }
+
+import {validateBody,createLeadSchema} from './validation';
+import {calculateMessageIntent} from './intentScoring';
+export function registerLeadCreationRoutes(app:Express,deps:{
+getAuthUserFromRequest:(req:Request)=>Promise<DbUser|null>;
+resolveUserCompanyId:(user:DbUser,requestedCompanyId?:string,operation?:AgencyOperation)=>Promise<{companyId?:string;error?:string;status:number}>;
+verifyCompanyWorkspaceAccess:(user:DbUser,companyId:string,operation?:AgencyOperation)=>Promise<{authorized:boolean;error?:string;status:number}>;
+getCompanyById:typeof import('./db').getCompanyById;createLead:typeof import('./db').createLead;getDbPool:typeof import('./db').getDbPool;getCompanyIntegration:typeof import('./db').getCompanyIntegration;
+dispatchTenantTelegramAlert:typeof import('./messageDispatchIntents').dispatchTenantTelegramAlert;
+sendTenantTelegramAttempt:typeof import('./tenantNotifications').sendTenantTelegramAttempt;
+leadsRateLimiter:RequestHandler;
+}){
+const {getAuthUserFromRequest,resolveUserCompanyId,verifyCompanyWorkspaceAccess,getCompanyById,createLead,getDbPool,getCompanyIntegration,dispatchTenantTelegramAlert,sendTenantTelegramAttempt,leadsRateLimiter}=deps;
+// Authenticated Lead Ingestion & Internal CRM Lead Management
+app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (req, res) => {
+  try {
+    const authUser = await getAuthUserFromRequest(req);
+    if (!authUser) {
+      res.status(401).json({
+        success: false,
+        error: 'Authentication required. For public inquiries, submit to POST /api/public/leads with a valid publicFormToken.',
+      });
+      return;
+    }
+
+    const { name, company, phone, email, service, budget, source, notes, stage } = req.body;
+    const workspaceIds = [req.body.company_id, req.body.companyId, req.query.company_id, req.query.companyId]
+      .filter(id => id !== undefined);
+    if (workspaceIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 64 || id !== workspaceIds[0])) {
+      res.status(400).json({ success: false, error: 'Invalid or conflicting lead workspace' });
+      return;
+    }
+    const resolved = await resolveUserCompanyId(authUser, workspaceIds[0], 'write');
+    if (!resolved.companyId) {
+      res.status(resolved.status).json({ success: false, error: resolved.error });
+      return;
+    }
+    const targetCompanyId = resolved.companyId;
+    const targetComp = await getCompanyById(targetCompanyId);
+    const compName = targetComp?.name || company || 'Our Team';
+
+    const intentAnalysis = calculateMessageIntent(notes || service || '', {
+      service,
+      budget,
+      phone,
+      email,
+    });
+
+    const newLead = await createLead({
+      company_id: targetCompanyId,
+      name,
+      company: company || 'Direct Client',
+      phone,
+      email: email || '',
+      service: service || 'Digital Growth Inquiry',
+      budget: budget || 'Custom Proposal',
+      stage: stage || 'new',
+      intent_score: intentAnalysis.score ?? null,
+      source: source || `${compName} Lead Form`,
+      notes: notes || '',
+      ai_suggested_reply: 'Namaste! Thank you for contacting us. Your inquiry has been received.',
+    });
+
+    // Auto-dispatch Telegram alert
+    const alertMsg = `🔥 *NEW HOT LEAD RECEIVED!* (${newLead.source})\n\n🏢 *Target Business:* ${compName}\n👤 *Client:* ${newLead.name}\n🏢 *Client Org:* ${newLead.company}\n📞 *Phone:* \`${newLead.phone}\`\n💼 *Service:* ${newLead.service}\n💰 *Budget:* ${newLead.budget}\n🎯 *Intent Score:* ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\n\n📱 *Source:* ${newLead.source}`;
+    let telegramAccepted = false;
+    try {
+      const notificationAccess = await verifyCompanyWorkspaceAccess(authUser,targetCompanyId,'execute');
+      if (notificationAccess.authorized) {
+        const notificationPool=await getDbPool();
+        if(notificationPool)telegramAccepted=await dispatchTenantTelegramAlert(notificationPool,targetCompanyId,'manual-lead',newLead.id,alertMsg,authUser.id,()=>sendTenantTelegramAttempt(targetCompanyId,alertMsg,{getCompanyIntegration,fetch,canSend:async()=>Boolean((await verifyCompanyWorkspaceAccess(authUser,targetCompanyId,'execute')).authorized)}));
+      }
+    } catch {
+      // A saved lead remains successful when notification authorization cannot be confirmed.
+    }
+
+    res.status(201).json({success:true,lead:newLead,notifications:{telegram:telegramAccepted?'ACCEPTED':'UNAVAILABLE'}});
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error?.message });
+  }
+});
+
+}
