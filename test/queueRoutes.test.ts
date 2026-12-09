@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import express from 'express';
-import { registerQueueAdmission } from '../server/queueRoutes';
+import { registerQueueAdmission, registerJobHistoryRoutes } from '../server/queueRoutes';
 
 const app = express();
 app.use(express.json());
@@ -21,6 +21,13 @@ registerQueueAdmission(app, {
     writes.push(options);
     return { id: 'fixture-job', ...options } as any;
   },
+});
+let historyReads=0,historyLimit=0;
+registerJobHistoryRoutes(app,{
+  getAuthUserFromRequest:async req=>req.headers.authorization==='Bearer fixture'?{id:'owner'} as any:null,
+  verifyCompanyWorkspaceAccess:async(_,company)=>({authorized:company==='owned',status:403,error:'Forbidden'}),
+  getJobsByCompany:async(company,limit)=>{assert.equal(company,'owned');historyReads++;historyLimit=limit;return [{id:'existing-job'}] as any;},
+  getPendingJobsCount:async company=>{assert.equal(company,'owned');return {pending:1} as any;}
 });
 const server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
@@ -57,6 +64,13 @@ try {
   assert.ok(writes.every(w => w.company_id === 'owned'));
   assert.equal(writes[0].idempotency_key, 'once');
   assert.equal(writes[0].requested_by, 'owner');
+  async function history(company:string,status:number,query='',authenticated=true){
+    const response=await fetch(base+'/api/companies/'+company+'/jobs'+query,{headers:authenticated?{Authorization:'Bearer fixture'}:{}});
+    assert.equal(response.status,status);return response.json();
+  }
+  await history('owned',401,'',false);await history('foreign',403);assert.equal(historyReads,0);
+  const listed=await history('owned',200);assert.equal(historyLimit,50);assert.deepEqual(listed,{success:true,companyId:'owned',pendingCounts:{pending:1},count:1,jobs:[{id:'existing-job'}]});
+  await history('owned',200,'?limit=7');assert.equal(historyLimit,7);assert.equal(historyReads,2);
   failWrite = true;
   const failure = await send('owned', { job_type: 'ai_summary' }, 500);
   assert.ok(!JSON.stringify(failure).includes('private'));
