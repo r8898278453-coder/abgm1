@@ -30,3 +30,41 @@ export function registerInternalCampaignRoutes(app:Express,deps:{auth:(req:Reque
   }catch(error){if(error instanceof Error&&error.message==='CAMPAIGN_PERIOD_INVALID'){res.status(400).json({success:false,error:'Campaign end date must follow start date'});return;}res.status(503).json({success:false,error:'Campaign storage unavailable or operation unconfirmed'});}
  });
 }
+
+import type {AgencyOperation} from '../shared/agency';
+import type {DbUser} from './db';
+export function registerCampaignPostRoutes(app:Express,deps:{getAuthUserFromRequest:(req:Request)=>Promise<DbUser|null>;resolveUserCompanyId:(user:DbUser,requestedCompanyId?:string,operation?:AgencyOperation)=>Promise<{companyId?:string;error?:string;status:number}>;getCompanyPostsByCampaignId:typeof import('./db').getCompanyPostsByCampaignId;}){
+const {getAuthUserFromRequest,resolveUserCompanyId,getCompanyPostsByCampaignId}=deps;
+// 8. Get content posts bound to an internal campaign
+app.get(['/api/companies/:id/campaigns/:campaignId/posts', '/api/campaigns/internal/:campaignId/posts'], async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+
+    const { id, campaignId } = req.params;
+    const targetCampaignId = campaignId || id;
+    const requestedCompanyId = req.params.id && req.params.campaignId ? req.params.id : (req.query.companyId || req.query.company_id) as string;
+
+    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
+    if (!resolved.companyId) {
+      res.status(resolved.status).json({ success: false, error: resolved.error });
+      return;
+    }
+
+    const posts = await getCompanyPostsByCampaignId(resolved.companyId, targetCampaignId);
+    res.json({
+      success: true,
+      companyId: resolved.companyId,
+      campaignId: targetCampaignId,
+      count: posts.length,
+      posts,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+}
