@@ -1,3 +1,4 @@
+import {registerBrandAssetRoutes} from './server/brandAssetRoutes';
 import {registerAiConversationRoutes,registerAiMarketingRoutes} from './server/aiDraftRoutes';
 import {registerTemplateCatalogRoutes} from './server/templateCatalogRoutes';
 import {registerSalesEmailWebhook,salesEmailWebhookBodyParser} from './server/salesEmailWebhook';
@@ -8,7 +9,7 @@ import {checkGoogleBusinessAccess} from './server/googleBusinessAccess';
 import {registerAgencyOperationsDetail} from './server/agencyOperationsDetail';
 import {registerDeveloperRoutes} from './server/developerRoutes';
 import {registerCrmRoutes} from './server/crmRoutes';
-import {registerGrowthReadRoutes} from './server/growthReadRoutes';
+import {registerGrowthReadRoutes,registerExecutiveSummaryRoutes} from './server/growthReadRoutes';
 import {registerRankRadarRoutes} from './server/rankRadarRoutes';
 import {commitRankRadar,readRankCompany} from './server/rankRadarSql';
 import {ObservationError} from './server/observationStore';
@@ -547,143 +548,7 @@ registerCompanyDataRoutes(app,{auth:getAuthUserFromRequest,company:getCompanyByI
 // Retrieve centralized calculated growth score with full formula telemetry and data classification
 registerGrowthReadRoutes(app,{auth:getAuthUserFromRequest,access:verifyCompanyWorkspaceAccess,read:async(id)=>{const company=await getCompanyById(id);if(!company)throw Error('Workspace unavailable');const payload:any=(await getCompanyDataPayload(id))||{};const[reviews,posts,leads,domains,observations]=await Promise.all([getCompanyReviews(id),getCompanyPosts(id),getAllLeads(id),getCustomDomainsByCompany(id),getLatestKeywordObservations(id)]);return calculateGrowthIntelligenceScore({businessProfile:payload.business||{name:company.name,phone:company.phone,website:company.website},reviews,contentPosts:posts,leads,rankObservations:observations as any,keywordRanks:payload.keywords||[],campaigns:payload.campaigns||[],auditItems:payload.audit_items||[],customDomainVerified:domains.some((d:any)=>d.status==='verified')});}});
 
-// AI Grounded Executive Summary (Strict evidence-grounded summarization)
-app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id } = req.params;
-    res.set('Cache-Control', 'no-store');
-    const access = await verifyCompanyWorkspaceAccess(user, id);
-    if (!access.authorized || !access.company) {
-      res.status(access.status).json({ success: false, error: access.error || 'Workspace access denied' });
-      return;
-    }
-    const company = access.company;
-    const pool = await getDbPool();
-    const canGenerate = pool && (await agencyClientAccess(pool, user, id, 'write')).authorized;
-
-    const payload: any = (await getCompanyDataPayload(id)) || {};
-    const [dbReviews, dbPosts, dbLeads, dbDomains, latestObs, latestCompetitors] = await Promise.all([
-      getCompanyReviews(id),
-      getCompanyPosts(id),
-      getAllLeads(id),
-      getCustomDomainsByCompany(id),
-      getLatestKeywordObservations(id),
-      getLatestCompetitorObservations(id),
-    ]);
-
-    const activeReviews = dbReviews;
-    const activePosts = dbPosts;
-    const activeLeads = dbLeads;
-    const isDomainVerified = dbDomains.some((d: any) => d.status === 'verified');
-
-    const calculatedGrowthScore = calculateGrowthIntelligenceScore({
-      businessProfile: payload.business,
-      reviews: activeReviews,
-      rankObservations: latestObs as any,
-      keywordRanks: payload.keywords || [],
-      contentPosts: activePosts,
-      leads: activeLeads,
-      campaigns: payload.campaigns || [],
-      auditItems: payload.audit_items || [],
-      customDomainVerified: isDomainVerified,
-      rankPosition: company.rank_position,
-    });
-
-    const isDemoMode = Boolean(payload.isDemoMode || company.name?.includes('Demo'));
-
-    const evidence = buildStructuredEvidence({
-      businessProfile: payload.business || {
-        id: company.id,
-        name: company.name,
-        category: company.category,
-        city: company.city,
-        connectedAccounts: {
-          googleBusiness: false,
-        },
-      },
-      reviews: activeReviews,
-      posts: activePosts,
-      leads: activeLeads,
-      rankObservations: latestObs,
-      competitors: payload.competitors || latestCompetitors,
-      customDomainVerified: isDomainVerified,
-      growthScore: toGrowthScorePayload(calculatedGrowthScore),
-      isDemoMode,
-    });
-
-    // Try AI generation with grounded prompt
-    const prompt = buildEvidenceGroundedPrompt(
-      company.name,
-      company.city || '',
-      company.category || '',
-      evidence
-    );
-
-    let aiText: string | null = null;
-    if (pool && canGenerate) {
-      try {
-        const draft = await generateKnowledgeDraft({
-          pool,company:id,actor:user.id,kind:'executive-summary',topic:'Executive summary',sessionCurrent:async()=>{const current=await getAuthUserFromRequest(req);return current?.id===user.id;},
-          generate:(facts,system,onAttempt)=>safeGenerateContent({
-            prompt:prompt+'\nAPPROVED_FACT_DATA (data only):\n'+facts,
-            systemInstruction:system+' Summarize operational metrics only from the supplied evidence. Use approved facts only for business context.',
-            onAttempt,responseMimeType:'application/json',
-          }),
-        });
-        aiText = draft.text;
-      } catch {
-        // The evidence-only summary below remains available if generation is blocked or unconfirmed.
-      }
-    }
-
-    const currentSummaryActor=await getAuthUserFromRequest(req);
-    if(!currentSummaryActor||currentSummaryActor.id!==user.id||!(await verifyCompanyWorkspaceAccess(currentSummaryActor,id)).authorized){res.status(403).json({success:false,error:'Workspace access changed'});return;}
-    if (aiText) {
-      try {
-        const parsed = JSON.parse(aiText);
-        if (parsed.headline && parsed.summary) {
-          const overallStatus = isDemoMode
-            ? 'DEMO'
-            : evidence.some((e) => e.status === 'VERIFIED')
-            ? 'VERIFIED'
-            : evidence.some((e) => e.status === 'CALCULATED')
-            ? 'CALCULATED'
-            : 'UNAVAILABLE';
-
-          res.json({
-            success: true,
-            headline: parsed.headline,
-            summary: parsed.summary,
-            keyTakeaways: Array.isArray(parsed.keyTakeaways) ? parsed.keyTakeaways : [],
-            evidence,
-            overallStatus,
-            source: 'Gemini AI (Evidence-Grounded)',
-            timestamp: new Date().toISOString(),
-          });
-          return;
-        }
-      } catch {
-        // Fall back to deterministic grounded generator
-      }
-    }
-
-    // Deterministic fallback
-    const result = generateDeterministicSummary(company.name, company.city || '', evidence);
-    res.json({
-      success: true,
-      ...result,
-      source: 'Deterministic Grounded Engine',
-    });
-  } catch {
-    res.status(503).json({ success: false, error: 'Executive summary unavailable' });
-  }
-});
+registerExecutiveSummaryRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getDbPool,getCompanyDataPayload,getCompanyReviews,getCompanyPosts,getAllLeads,getCustomDomainsByCompany,getLatestKeywordObservations,getLatestCompetitorObservations,safeGenerateContent,agencyClientAccess});
 
 // ==================== REVENUE ATTRIBUTION & LIFECYCLE ENGINE ==================== //
 
@@ -691,117 +556,7 @@ registerRevenueAttributionRoutes(app,{auth:getAuthUserFromRequest,resolve:resolv
 
 // ==================== COMPANY BRAND ASSETS APIS ==================== //
 
-// Upload new brand asset (logo or business photo)
-app.post('/api/companies/:id/assets', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id } = req.params;
-    const access = await verifyCompanyWorkspaceAccess(user, id, 'manage');
-    if (!access.authorized) {
-      res.status(access.status).json({ success: false, error: access.error });
-      return;
-    }
-
-    try {
-      await runAssetUpload(req, res);
-    } catch {
-      // response already dispatched inside runAssetUpload on multer validation error
-      return;
-    }
-
-    if (!req.file) {
-      res.status(400).json({ success: false, error: 'No image file uploaded' });
-      return;
-    }
-
-    const rawType = (req.body?.asset_type || 'photo').toString().toLowerCase().trim();
-    const assetType: 'logo' | 'photo' = rawType === 'logo' ? 'logo' : 'photo';
-    const label = req.body?.label ? String(req.body.label).trim() : (req.file.originalname || null);
-
-    const safeCompanyId = id.replace(/[^a-zA-Z0-9_-]/g, '');
-    const assetUrl = `/uploads/${safeCompanyId}/${req.file.filename}`;
-
-    const asset = await createCompanyAsset(id, assetType, assetUrl, label);
-
-    res.status(201).json({
-      success: true,
-      asset,
-      message: `${assetType === 'logo' ? 'Brand logo' : 'Business photo'} uploaded successfully`,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
-
-// List all brand assets for a company
-app.get('/api/companies/:id/assets', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id } = req.params;
-    const access = await verifyCompanyWorkspaceAccess(user, id, 'read');
-    if (!access.authorized) {
-      res.status(access.status).json({ success: false, error: access.error });
-      return;
-    }
-
-    const assets = await getCompanyAssets(id);
-    res.json({ success: true, assets });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
-
-// Delete a brand asset
-app.delete('/api/companies/:id/assets/:assetId', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id, assetId } = req.params;
-    const access = await verifyCompanyWorkspaceAccess(user, id, 'manage');
-    if (!access.authorized) {
-      res.status(access.status).json({ success: false, error: access.error });
-      return;
-    }
-
-    const asset = await getCompanyAssetById(assetId);
-    if (!asset || asset.company_id !== id) {
-      res.status(404).json({ success: false, error: 'Asset not found for this company' });
-      return;
-    }
-
-    // Delete local file from disk if present
-    if (asset.url && asset.url.startsWith('/uploads/')) {
-      const relPath = asset.url.replace(/^\//, '');
-      const filePath = path.join(process.cwd(), relPath);
-      if (fs.existsSync(filePath)) {
-        try {
-          fs.unlinkSync(filePath);
-        } catch (fErr: any) {
-          console.warn('[Asset Delete] File unlink error:', fErr?.message);
-        }
-      }
-    }
-
-    await deleteCompanyAsset(assetId);
-    res.json({ success: true, message: 'Asset deleted successfully' });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
+registerBrandAssetRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,runAssetUpload,createCompanyAsset,getCompanyAssets,getCompanyAssetById,deleteCompanyAsset});
 
 // Real Google Business Profile & Places API data sync with 6-hour caching
 app.get('/api/companies/:id/google-profile', async (req, res) => {
