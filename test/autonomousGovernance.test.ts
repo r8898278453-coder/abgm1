@@ -352,7 +352,7 @@ async function runTests() {
     const execute='actions/'+reviewAction.id+'/execute';
     await call(execute,401,{},false);await call(execute,403,{companyId:testTenantB});
     await call('actions/'+autoReview!.id+'/execute',403,{companyId:testTenantB});assert.equal(executions,0);
-    const replay=await call(execute,400,{companyId:testTenantA});assert.equal(replay.result.code,'ALREADY_EXECUTED');assert.equal(executions,1);
+    const replay=await call(execute,200,{companyId:testTenantA});assert.equal(replay.success,true);assert.equal(replay.result.status,'EXECUTED');assert.equal(replay.result.code,'ALREADY_EXECUTED');assert.equal(executions,1);
   }finally{await new Promise<void>(r=>server.close(()=>r()));}
   console.log('Autonomous HTTP route module: original eight methods, auth and tenant fences, delegated decisions, run and execute replay passed.');
   console.log('🎉 ALL 8 AUTONOMOUS GOVERNANCE & LIFECYCLE TESTS PASSED PERFECTLY!');
