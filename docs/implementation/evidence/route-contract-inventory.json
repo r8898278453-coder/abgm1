@@ -46,7 +46,7 @@
     {
       "method": "POST",
       "path": "/api/ai/chat",
-      "owner": "server.ts"
+      "owner": "server/aiDraftRoutes.ts#registerAiConversationRoutes"
     },
     {
       "method": "POST",
@@ -57,7 +57,7 @@
     {
       "method": "POST",
       "path": "/api/ai/generate-content",
-      "owner": "server.ts"
+      "owner": "server/aiDraftRoutes.ts#registerAiMarketingRoutes"
     },
     {
       "method": "POST",
@@ -93,7 +93,7 @@
     {
       "method": "POST",
       "path": "/api/ai/reply-review",
-      "owner": "server.ts"
+      "owner": "server/aiDraftRoutes.ts#registerAiConversationRoutes"
     },
     {
       "method": "GET",
@@ -1428,7 +1428,7 @@
     {
       "method": "POST",
       "path": "/api/leads",
-      "owner": "server.ts"
+      "owner": "server/leadStageRoutes.ts#registerLeadCreationRoutes"
     },
     {
       "method": "PATCH",
@@ -1621,5 +1621,5 @@
       "owner": "server/websiteRoutes.ts#registerStorefrontRoutes"
     }
   ],
-  "registrationCount": 69
+  "registrationCount": 72
 }
