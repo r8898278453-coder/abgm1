@@ -40,3 +40,24 @@ export function registerHealthRoutes(app: Express, deps: HealthDependencies): vo
     });
   });
 }
+
+/** Legacy system status contract, independent of readiness probes. */
+export function registerSystemStatusRoute(app:import('express').Express,deps:{getDbStatus:typeof import('./db').getDbStatus}){
+const {getDbStatus}=deps;
+// System Deployment & Environment Health Check
+app.get('/api/system/status', (req, res) => {
+  const dbStatus = getDbStatus();
+  res.json({
+    app: 'Aaditech BGA',
+    subdomain: 'bga.aaditechs.in',
+    environment: process.env.NODE_ENV || 'development',
+    database: dbStatus,
+    mysqlConfigured: dbStatus.configured,
+    mysqlConnected: dbStatus.connected,
+    telegramConfigured: !!process.env.TELEGRAM_BOT_TOKEN,
+    geminiConfigured: !!process.env.GEMINI_API_KEY,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+}
