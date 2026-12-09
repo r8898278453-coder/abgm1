@@ -54,7 +54,7 @@ import type {AgencyOperation} from './shared/agency';
 import {AgencyError,agencyClientAccess,agencyRequestContext} from './server/agencyPolicy';
 import {createDraftModel} from './server/draftModel';
 import {generateKnowledgeDraft,generateSalesLeadDraft,KnowledgeDraftError,knowledgeDraftInput} from './server/knowledgeDrafts';
-import {registerInternalCampaignRoutes} from './server/internalCampaignRoutes';
+import {registerInternalCampaignRoutes,registerCampaignPostRoutes} from './server/internalCampaignRoutes';
 import {registerKnowledgeRoutes} from './server/knowledgeRoutes';
 import {publicIntegrationCheck} from './server/integrationCheckResult';
 import {maskIntegrationCredentials} from './shared/integrationCredentials';
@@ -81,10 +81,10 @@ import {runWhatsAppBroadcast} from './server/whatsAppBroadcast';
 import {registerAutonomousControlRoutes} from './server/autonomousControlRoutes';
 import {registerAutonomousRoutes} from './server/autonomousRoutes';
 import {requireAiWorkspace} from './server/aiWorkspace';
-import {registerLeadStageRoutes} from './server/leadStageRoutes';
-import {registerContentMutationRoutes} from './server/contentMutationRoutes';
+import {registerLeadStageRoutes,registerLeadCollectionRoutes} from './server/leadStageRoutes';
+import {registerContentMutationRoutes,registerContentCollectionRoutes,registerContentHistoryRoutes} from './server/contentMutationRoutes';
 import {registerAuditRoutes} from './server/auditRoutes';
-import {registerReviewReplyRoutes} from './server/reviewReplyRoutes';
+import {registerReviewReplyRoutes,registerReviewCollectionRoutes} from './server/reviewReplyRoutes';
 import {contentSchema} from './shared/aiGeneration';
 import {readPublicationControlHistory} from './server/publicationControlHistory';
 import {registerPublicationControls} from './server/publicationControlRoutes';
@@ -1618,195 +1618,18 @@ app.delete('/api/integrations/:provider',async(req,res)=>{
 
 // ---------------- REVIEWS API ENDPOINTS (PER-TENANT MYSQL PERSISTENCE) ---------------- //
 
-// List all reviews for a company
-app.get('/api/reviews', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const requestedCompanyId = (req.query.companyId || req.query.company_id) as string | undefined;
-    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
-    if (!resolved.companyId) {
-      res.status(resolved.status).json({ success: false, error: resolved.error });
-      return;
-    }
-
-    const reviews = await getCompanyReviews(resolved.companyId);
-    res.json({ success: true, companyId: resolved.companyId, reviews });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
-
-// Create new review (from webhook, sync, or manual client feedback)
-app.post('/api/reviews', validateBody(createReviewSchema), async (req, res) => {
-  try {
-    const { author, rating, content, date, relative_time, sentiment, topic, is_operational_issue, source } = req.body;
-
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const requestedCompanyId = (req.body.companyId || req.body.company_id || req.query.companyId || req.query.company_id) as string | undefined;
-    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
-    if (!resolved.companyId) {
-      res.status(resolved.status).json({ success: false, error: resolved.error });
-      return;
-    }
-
-    const ratingNum = rating !== undefined && rating !== null ? Number(rating) : null;
-    const review = await createReview({
-      company_id: resolved.companyId,
-      author,
-      rating: ratingNum !== null && !isNaN(ratingNum) ? Math.min(5, Math.max(1, ratingNum)) : (null as any),
-      content,
-      date: date || null,
-      relative_time: relative_time || null,
-      sentiment: sentiment || (ratingNum !== null ? (ratingNum >= 4 ? 'positive' : ratingNum === 3 ? 'neutral' : 'negative') : 'neutral'),
-      topic: topic || 'Customer Service',
-      is_operational_issue: Boolean(is_operational_issue),
-      replied: false,
-      source: source || 'manual',
-    });
-
-    if(!review?.id){res.status(503).json({success:false,error:'Review creation not confirmed'});return;}
-    res.status(201).json({ success: true, review });
-  } catch (err: any) {
-    res.status(503).json({ success: false, error: 'Review creation unavailable' });
-  }
-});
+registerReviewCollectionRoutes(app,{getAuthUserFromRequest,resolveUserCompanyId,getCompanyReviews,createReview});
 
 // Publish / save reply to a review
 registerReviewReplyRoutes(app,{validate:validateBody(replyReviewSchema),auth:getAuthUserFromRequest,companyForReview:getReviewCompanyId,access:verifyCompanyWorkspaceAccess,save:updateReviewReply,remove:deleteReview});
 
 // ---------------- CONTENT POSTS API ENDPOINTS (PER-TENANT MYSQL PERSISTENCE) ---------------- //
 
-// List all content posts for a company
-app.get(['/api/content-posts', '/api/posts'], async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const requestedCompanyId = (req.query.companyId || req.query.company_id) as string | undefined;
-    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
-    if (!resolved.companyId) {
-      res.status(resolved.status).json({ success: false, error: resolved.error });
-      return;
-    }
-
-    const posts = await getCompanyPosts(resolved.companyId);
-    res.json({ success: true, companyId: resolved.companyId, posts:posts.map(post=>({...post,sourceVersion:publishingSourceVersion(post)})) });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
-
-// Create new content post in MySQL
-app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required to schedule posts' });
-      return;
-    }
-
-    const {
-      title,
-      type,
-      platforms,
-      channel,
-      headline,
-      caption,
-      cta,
-      imageUrl,
-      image_url,
-      videoUrl,
-      video_url,
-      status,
-      scheduledDate,
-      scheduled_date,
-      scheduledTime,
-      scheduled_time,
-      timeSlot,
-      time_slot,
-      hashtags,
-      reelScript,
-      reel_script,
-    } = req.body;
-
-    const requestedCompanyId = (req.body.companyId || req.body.company_id || req.query.companyId || req.query.company_id) as string | undefined;
-    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
-    if (!resolved.companyId) {
-      res.status(resolved.status).json({ success: false, error: resolved.error });
-      return;
-    }
-
-    const newPost = await createContentPost({
-      company_id: resolved.companyId,
-      campaign_id: req.body.campaign_id || req.body.campaignId || null,
-      title: title || 'New Campaign Post',
-      type: type || 'offer',
-      platforms: Array.isArray(platforms) ? platforms : [channel || 'google'],
-      channel: (Array.isArray(platforms) && platforms[0]) || channel || 'google',
-      headline: headline || '',
-      caption,
-      cta: cta || '',
-      image_url: image_url || imageUrl || undefined,
-      video_url: video_url || videoUrl || undefined,
-      status: status || 'scheduled',
-      scheduled_date: scheduled_date || scheduledDate || undefined,
-      scheduled_time: scheduled_time || scheduledTime || undefined,
-      time_slot: time_slot || timeSlot || undefined,
-      hashtags: Array.isArray(hashtags) ? hashtags : [],
-      reel_script: reel_script || reelScript || undefined,
-    });
-
-    if(!newPost?.id){res.status(503).json({success:false,error:'Post creation not confirmed'});return;}
-    res.status(201).json({ success: true, post: {...newPost,sourceVersion:publishingSourceVersion(newPost)} });
-  } catch (err: any) {
-    res.status(503).json({ success: false, error: 'Post creation unavailable' });
-  }
-});
+registerContentCollectionRoutes(app,{getAuthUserFromRequest,resolveUserCompanyId,getCompanyPosts,createContentPost});
 
 registerContentMutationRoutes(app,{auth:getAuthUserFromRequest,company:getContentPostCompanyId,access:verifyCompanyWorkspaceAccess,remove:deleteContentPost});
 
-// Get immutable publishing audit records and idempotency status for a post
-app.get(['/api/content-posts/:id/publishing-history', '/api/posts/:id/publishing-history'], async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id } = req.params;
-    const realCompanyId = await getContentPostCompanyId(id);
-    if (!realCompanyId) {
-      res.status(404).json({ success: false, error: 'Content post not found' });
-      return;
-    }
-
-    const access = await verifyCompanyWorkspaceAccess(user, realCompanyId, 'read');
-    if (!access.authorized) {
-      res.status(access.status).json({ success: false, error: access.error });
-      return;
-    }
-    res.set('Cache-Control', 'no-store');
-
-    const records = await getPublishingRecordsByPostId(id,realCompanyId);
-    res.json({ success: true, records });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
+registerContentHistoryRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getContentPostCompanyId,getPublishingRecordsByPostId});
 
 // ==================== CAMPAIGN APIS (INTERNAL vs EXTERNAL AD SEPARATION) ==================== //
 
@@ -1814,37 +1637,7 @@ registerInternalCampaignRoutes(app,{auth:getAuthUserFromRequest,access:verifyCom
 
 registerAdCampaignRoutes(app,{auth:getAuthUserFromRequest,resolve:resolveUserCompanyId,read:getCompanyExternalAdCampaigns,sync:syncExternalAdCampaigns});
 
-// 8. Get content posts bound to an internal campaign
-app.get(['/api/companies/:id/campaigns/:campaignId/posts', '/api/campaigns/internal/:campaignId/posts'], async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id, campaignId } = req.params;
-    const targetCampaignId = campaignId || id;
-    const requestedCompanyId = req.params.id && req.params.campaignId ? req.params.id : (req.query.companyId || req.query.company_id) as string;
-
-    const resolved = await resolveUserCompanyId(user, requestedCompanyId);
-    if (!resolved.companyId) {
-      res.status(resolved.status).json({ success: false, error: resolved.error });
-      return;
-    }
-
-    const posts = await getCompanyPostsByCampaignId(resolved.companyId, targetCampaignId);
-    res.json({
-      success: true,
-      companyId: resolved.companyId,
-      campaignId: targetCampaignId,
-      count: posts.length,
-      posts,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
+registerCampaignPostRoutes(app,{getAuthUserFromRequest,resolveUserCompanyId,getCompanyPostsByCampaignId});
 
 app.post(['/api/ai/chat','/api/ai/reply-review','/api/ai/generate-content'],aiRateLimiter,requireAiWorkspace({auth:getAuthUserFromRequest,resolve:resolveUserCompanyId,company:getCompanyById,prepare:knowledgeDraftInput}));
 
@@ -2026,62 +1819,7 @@ registerGrowthOperations(app,{auth:getAuthUserFromRequest,pool:getDbPool});
 
 registerRenderRoutes(app,{auth:getAuthUserFromRequest,resolve:resolveUserCompanyId,access:verifyCompanyWorkspaceAccess,limiter:aiRateLimiter,uploadsRoot:UPLOADS_BASE_DIR});
 
-// Production Lead Capture API (bga.aaditechs.in) - Protected with Authentication & IDOR filtering
-app.get('/api/leads', async (req, res) => {
-  try {
-    const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const {companyId, company_id: legacyCompanyId} = req.query;
-    if ([companyId,legacyCompanyId].some(id => id !== undefined &&
-        (typeof id !== 'string' || !id.trim() || id.length > 64)) ||
-        (companyId !== undefined && legacyCompanyId !== undefined && companyId !== legacyCompanyId)) {
-      res.status(400).json({ success: false, error: 'Invalid lead workspace' });
-      return;
-    }
-    res.set('Cache-Control', 'no-store');
-    const requestedCompanyId = companyId ?? legacyCompanyId;
-    if (typeof requestedCompanyId === 'string') {
-      const access = await verifyCompanyWorkspaceAccess(user, requestedCompanyId, 'read');
-      if (!access.authorized) {
-        res.status(access.status).json({ success: false, error: access.error });
-        return;
-      }
-      const leads = await getAllLeads(requestedCompanyId);
-      res.json({ success: true, companyId:requestedCompanyId, leads });
-      return;
-    }
-
-    // If no companyId specified:
-    // Only platform_admin can access all leads across all tenants
-    if (user.is_platform_admin) {
-      const leads = await getAllLeads();
-      res.json({ success: true, leads });
-      return;
-    }
-
-    // Tenant owners / managers can only see leads belonging to their owned companies
-    const userCompanies = await getUserCompanies(user.id);
-    if (!userCompanies || userCompanies.length === 0) {
-      res.json({ success: true, leads: [] });
-      return;
-    }
-
-    const scopedLeads: Awaited<ReturnType<typeof getAllLeads>>[] = [];
-    for (const {id} of userCompanies) {
-      const access = await verifyCompanyWorkspaceAccess(user,id,'read');
-      if (access.authorized) scopedLeads.push(await getAllLeads(id));
-    }
-    const leads = scopedLeads.flat().sort((a,b) =>
-      (new Date(b.created_at ?? '').getTime() || 0) - (new Date(a.created_at ?? '').getTime() || 0));
-    res.json({ success: true, leads });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error?.message });
-  }
-});
+registerLeadCollectionRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getAllLeads,getUserCompanies});
 
 // Public Lead Ingestion Endpoint (Strict Token Validation, Honeypot Anti-Spam & Rate Limiting)
 registerPublicLeadRoutes(app,{originAllowed:publicLeadOriginAllowed,rateLimit:leadsRateLimiter,pool:getDbPool,resolve:resolvePublicLeadCompany,save:savePublicLeadIntake,receipt:readPublicLeadReceipt,
