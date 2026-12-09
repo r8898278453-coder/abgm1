@@ -28,3 +28,46 @@ export function registerWebsiteRoutes(app:Express,deps:{auth:(req:Request)=>Prom
  route('put','/api/companies/:id/website/config',async(req,res,company)=>{const parsed=websiteConfigPatch.safeParse(req.body);if(!parsed.success){res.status(400).json({success:false,error:'Only supported website settings with valid values are accepted'});return;}const saved=await deps.save({...parsed.data,company_id:company});if(saved?.company_id!==company)throw new Error('INVALID_CONFIG_ACK');res.json({success:true,companyId:company,config:configView(saved)});});
  route('get','/api/companies/:id/website/export',async(_,res,company,access)=>{const config=await deps.config(company);if(config&&config.company_id!==company)throw new Error('INVALID_CONFIG_SCOPE');const domains=await deps.domains(company);if(domains.some(row=>row.company_id!==company))throw new Error('INVALID_DOMAIN_SCOPE');const domain=domains.find(row=>row.status==='dns_verified')?.domain||'bga.aaditechs.in';const bytes=await deps.zip(access.company,config,domain);res.set({'Content-Type':'application/zip','Content-Disposition':`attachment; filename="storefront-${domain.replace(/[^a-z0-9]/gi,'_')}.zip"`}).send(bytes);});
 }
+
+/** Existing standalone HTML routes; access and rendering contracts are unchanged. */
+export function registerStorefrontRoutes(app:Express,deps:{getCompanyById:typeof import('./db').getCompanyById;getWebsiteConfigByCompany:typeof import('./db').getWebsiteConfigByCompany;generateStorefrontHtml:typeof import('./websiteService').generateStorefrontHtml}){
+const {getCompanyById,getWebsiteConfigByCompany,generateStorefrontHtml}=deps;
+// Preview standalone HTML
+app.get('/api/companies/:id/website/preview-html', async (req, res) => {
+  try {
+    const companyId = req.params.id;
+    const pageId = (req.query.page as string) || 'main';
+    const company = await getCompanyById(companyId);
+    if (!company) {
+      res.status(404).send('<h1>Business Not Found</h1><p>The requested business workspace does not exist.</p>');
+      return;
+    }
+    const config = await getWebsiteConfigByCompany(companyId);
+    const html = generateStorefrontHtml(company as any, config, pageId);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err: any) {
+    res.status(503).send('<h1>Preview unavailable</h1>');
+  }
+});
+
+// Public Live Storefront Route (Accessible directly by visitors & search engines)
+app.get('/storefront/:companyId', async (req, res) => {
+  try {
+    const companyId = req.params.companyId;
+    const pageId = (req.query.page as string) || 'main';
+    const company = await getCompanyById(companyId);
+    if (!company) {
+      res.status(404).send('<h1>Storefront Not Found</h1><p>The requested business storefront is unavailable or does not exist.</p>');
+      return;
+    }
+    const config = await getWebsiteConfigByCompany(companyId);
+    const html = generateStorefrontHtml(company as any, config, pageId);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err: any) {
+    res.status(503).send('<h1>Storefront unavailable</h1>');
+  }
+});
+
+}
