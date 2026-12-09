@@ -1,3 +1,4 @@
+import {registerTemplateCatalogRoutes} from './server/templateCatalogRoutes';
 import {registerSalesEmailWebhook,salesEmailWebhookBodyParser} from './server/salesEmailWebhook';
 import {registerCalendarOAuthRoutes} from './server/calendarOAuthRoutes';
 import {registerCalendarPushCallback} from './server/calendarPush';
@@ -2014,26 +2015,7 @@ Provide a JSON-compatible structured response with:
 
 });
 
-// AI Template Definitions List
-app.get('/api/ai/templates', async (_req, res) => {
-  try {
-    const templates = getAllTemplates();
-    res.json({ success: true, templates });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to list templates' });
-  }
-});
-
-// Color Palettes Library API
-app.get('/api/templates/palettes', async (req, res) => {
-  try {
-    const brandPrimary = req.query.primaryColor ? String(req.query.primaryColor) : undefined;
-    const palettes = getAllPalettes(brandPrimary);
-    res.json({ success: true, palettes });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to list palettes' });
-  }
-});
+registerTemplateCatalogRoutes(app);
 
 registerAgencyOperationsDetail(app,{auth:getAuthUserFromRequest,pool:getDbPool});
 registerDeveloperRoutes(app,{auth:getAuthUserFromRequest,pool:getDbPool});
