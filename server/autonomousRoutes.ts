@@ -1,7 +1,7 @@
 import type {Express,Request,Response} from 'express';
 import type {DbUser,DbCompany} from './db';
 import {AgencyError} from './agencyPolicy';
-import type {AgencyOperation} from './agencyPolicy';
+import type {AgencyOperation} from '../shared/agency';
 
 /** Route owner only: existing repository, authorization and engine functions remain the execution owners. */
 export interface AutonomousRouteDependencies {
