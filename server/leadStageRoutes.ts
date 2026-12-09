@@ -16,3 +16,65 @@ export function registerLeadStageRoutes(app:Express,deps:{validate:RequestHandle
   }catch{res.status(503).json({success:false,error:'Lead stage update unavailable'});}
  });
 }
+
+import type {AgencyOperation} from '../shared/agency';
+export function registerLeadCollectionRoutes(app:Express,deps:{getAuthUserFromRequest:(req:Request)=>Promise<DbUser|null>;verifyCompanyWorkspaceAccess:(user:DbUser,companyId:string,operation?:AgencyOperation)=>Promise<{authorized:boolean;error?:string;status:number}>;getAllLeads:typeof import('./db').getAllLeads;getUserCompanies:typeof import('./db').getUserCompanies;}){
+const {getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getAllLeads,getUserCompanies}=deps;
+// Production Lead Capture API (bga.aaditechs.in) - Protected with Authentication & IDOR filtering
+app.get('/api/leads', async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+
+    const {companyId, company_id: legacyCompanyId} = req.query;
+    if ([companyId,legacyCompanyId].some(id => id !== undefined &&
+        (typeof id !== 'string' || !id.trim() || id.length > 64)) ||
+        (companyId !== undefined && legacyCompanyId !== undefined && companyId !== legacyCompanyId)) {
+      res.status(400).json({ success: false, error: 'Invalid lead workspace' });
+      return;
+    }
+    res.set('Cache-Control', 'no-store');
+    const requestedCompanyId = companyId ?? legacyCompanyId;
+    if (typeof requestedCompanyId === 'string') {
+      const access = await verifyCompanyWorkspaceAccess(user, requestedCompanyId, 'read');
+      if (!access.authorized) {
+        res.status(access.status).json({ success: false, error: access.error });
+        return;
+      }
+      const leads = await getAllLeads(requestedCompanyId);
+      res.json({ success: true, companyId:requestedCompanyId, leads });
+      return;
+    }
+
+    // If no companyId specified:
+    // Only platform_admin can access all leads across all tenants
+    if (user.is_platform_admin) {
+      const leads = await getAllLeads();
+      res.json({ success: true, leads });
+      return;
+    }
+
+    // Tenant owners / managers can only see leads belonging to their owned companies
+    const userCompanies = await getUserCompanies(user.id);
+    if (!userCompanies || userCompanies.length === 0) {
+      res.json({ success: true, leads: [] });
+      return;
+    }
+
+    const scopedLeads: Awaited<ReturnType<typeof getAllLeads>>[] = [];
+    for (const {id} of userCompanies) {
+      const access = await verifyCompanyWorkspaceAccess(user,id,'read');
+      if (access.authorized) scopedLeads.push(await getAllLeads(id));
+    }
+    const leads = scopedLeads.flat().sort((a,b) =>
+      (new Date(b.created_at ?? '').getTime() || 0) - (new Date(a.created_at ?? '').getTime() || 0));
+    res.json({ success: true, leads });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error?.message });
+  }
+});
+
+}
