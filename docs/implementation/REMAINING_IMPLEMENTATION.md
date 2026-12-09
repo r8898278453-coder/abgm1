@@ -17,7 +17,7 @@ The original 93-row tracker, dependency graph, acceptance criteria, historical e
 
 ## Current verified closure — 9 December 2026 IST
 
-Batch A local application acceptance completed at `e0d0937` with [run 48174839100](https://github.com/r8898278453-coder/abgm1/actions/runs/48174839100) (8/8). P01-06 and P01-08 validated on original criteria; P01-10 previously validated at `0c6acdf`. Native SQL evidence includes transaction/outbox rollback, exact attempt/provider linkage, recovery without repeated uncertain writes, scoped controls and quota, independent bounded rotation and tenant isolation. **72/93 validated; 21 open (8 in progress, 12 planned, 1 blocked).** This is local source acceptance only; production hosting/provider behavior and release remain separately unaccepted. Follow-on P04-06 code removes a bounded search-citation completeness defect in knowledge drafts; its own acceptance is pending.
+Batch A local application acceptance completed at `e0d0937` with [run 48174839100](https://github.com/r8898278453-coder/abgm1/actions/runs/48174839100) (8/8). P01-06 and P01-08 validated on original criteria; P01-10 previously validated at `0c6acdf`. Native SQL evidence includes transaction/outbox rollback, exact attempt/provider linkage, recovery without repeated uncertain writes, scoped controls and quota, independent bounded rotation and tenant isolation. **72/93 validated; 21 open (8 in progress, 12 planned, 1 blocked).** This is local source acceptance only; production hosting/provider behavior and release remain separately unaccepted. Follow-on P04-06 local acceptance completed at `f702853` with [run 48186590242](https://github.com/r8898278453-coder/abgm1/actions/runs/48186590242) (8/8); CRM and autonomous acceptance also passed. Current tracker: **73/93 validated; 20 open (7 in progress, 12 planned, 1 blocked).** See EXECUTION.md.
 
 ## Baseline and honest progress (historical 24-task starting point)
 
@@ -49,7 +49,7 @@ Workstream order A → B → C/D/E, with independent implementation advancing wi
 
 | Original task | Current state / track | Unvalidated direct prerequisites | Original acceptance | External prerequisite | Completion focus |
 | --- | --- | --- | --- | --- | --- |
-| P04-06: Connect review content chat and sales draft consumers to shared knowledge | in_progress / code | — | All AI entry points load authorized server facts; uploaded brochure prices not omitted or fabricated; body data not verified authority | none | Finish existing chat, review, content and sales shared approved-knowledge consumers and stale-context rejection. Preserve prior explicit pricing/subscription deferral; do not fabricate or omit relevant approved facts in retained scope; keep original criterion intact. |
+| P04-06: Connect review content chat and sales draft consumers to shared knowledge | validated / code (checkpoint f702853) | — | All AI entry points load authorized server facts; uploaded brochure prices not omitted or fabricated; body data not verified authority | none | Finish existing chat, review, content and sales shared approved-knowledge consumers and stale-context rejection. Preserve prior explicit pricing/subscription deferral; do not fabricate or omit relevant approved facts in retained scope; keep original criterion intact. |
 
 ### D. Google and Meta channel completion
 
