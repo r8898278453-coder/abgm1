@@ -1,3 +1,7 @@
+import express from 'express';
+import {registerAutonomousRoutes,type AutonomousRouteDependencies} from '../server/autonomousRoutes';
+import {getCompanyById,getDbPool} from '../server/db';
+import {AgencyError} from '../server/agencyPolicy';
 import assert from 'assert';
 import {
   runAutonomousCycle,
@@ -305,6 +309,52 @@ async function runTests() {
   assert.equal(revoked.code,'BLOCKED_APPROVAL_REQUIRED');
   assert.equal((await getAutonomousActionById(autoReview!.id))?.approval_status,'pending_approval');
 
+  // HTTP compatibility: all eight extracted handlers retain original paths,
+  // auth/tenant refusal, response shape and the canonical action decision/execute owners.
+  const app=express();app.use(express.json());
+  const actor={id:'usr_tenant_a',email:'fixture@example.invalid',full_name:'Fixture',is_platform_admin:false} as any;
+  let decisions=0,executions=0,cycles=0;
+  const routeDeps:AutonomousRouteDependencies={
+    getDbPool:async()=>({} as any),getCompanyById,getAutonomousActionsByCompany,getAutonomousRecommendationsByCompany,getAutonomousActionById,getAutonomousAuditLogsByCompany,
+    isGlobalEmergencyStopActive,
+    getAuthUserFromRequest:async req=>req.headers.authorization==='fixture'?actor:null,
+    resolveUserCompanyId:async(_user,company)=>company&&company!==testTenantA?{status:403,error:'Workspace access denied'}:{status:200,companyId:testTenantA},
+    verifyCompanyWorkspaceAccess:async(_user,company,operation)=>{assert.equal(operation,'execute');return {authorized:company===testTenantA,status:company===testTenantA?200:403,error:'Workspace access denied'};},
+    decideAutonomousAction:async(_pool,_user,id,company,decision)=>{
+      if(company!==testTenantA)throw new AgencyError(403,'WORKSPACE_ACCESS_DENIED');
+      const action=await getAutonomousActionById(id);
+      if(!action||action.company_id!==company)throw new AgencyError(404,'ACTION_NOT_FOUND');
+      decisions++;return {...action,approval_status:decision};
+    },
+    runAutonomousCycle:async company=>{assert.equal(company,testTenantA);cycles++;return runAutonomousCycle(company);},
+    executeAutonomousAction:async(id,context)=>{assert.equal(context.companyId,testTenantA);executions++;return executeAutonomousAction(id,context);}
+  };
+  registerAutonomousRoutes(app,routeDeps);
+  const server=app.listen(0,'127.0.0.1');await new Promise<void>(r=>server.once('listening',r));
+  try{
+    const origin='http://127.0.0.1:'+(server.address() as any).port;
+    const call=async(path:string,status:number,body?:object,auth=true)=>{
+      const response=await fetch(origin+'/api/autonomous/'+path,{method:body?'POST':'GET',headers:{...(auth?{Authorization:'fixture'}:{}),'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+      assert.equal(response.status,status,path);return response.json();
+    };
+    for(const route of ['status','actions','recommendations','audit-logs']){
+      await call(route,401,undefined,false);await call(route+'?companyId='+testTenantB,403);
+      const result=await call(route+'?company_id='+testTenantA,200);assert.equal(result.companyId,testTenantA);assert.equal(result.success,true);
+    }
+    await call('run-cycle',401,{},false);await call('run-cycle',403,{companyId:testTenantB});assert.equal(cycles,0);
+    assert.equal((await call('run-cycle',200,{companyId:testTenantA})).success,true);assert.equal(cycles,1);
+    for(const decision of ['approve','reject']){
+      const path='actions/'+reviewAction.id+'/'+decision;
+      await call(path,401,{},false);await call(path,403,{companyId:testTenantB});
+      const result=await call(path,200,{companyId:testTenantA});assert.equal(result.action.approval_status,decision==='approve'?'approved':'rejected');
+    }
+    assert.equal(decisions,2);
+    const execute='actions/'+reviewAction.id+'/execute';
+    await call(execute,401,{},false);await call(execute,403,{companyId:testTenantB});
+    await call('actions/'+autoReview!.id+'/execute',403,{companyId:testTenantB});assert.equal(executions,0);
+    const replay=await call(execute,400,{companyId:testTenantA});assert.equal(replay.result.code,'ALREADY_EXECUTED');assert.equal(executions,1);
+  }finally{await new Promise<void>(r=>server.close(()=>r()));}
+  console.log('Autonomous HTTP route module: original eight methods, auth and tenant fences, delegated decisions, run and execute replay passed.');
   console.log('🎉 ALL 8 AUTONOMOUS GOVERNANCE & LIFECYCLE TESTS PASSED PERFECTLY!');
 }
 
