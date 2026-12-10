@@ -10,7 +10,8 @@ let accessChecks = 0;
 let resourceChecks = 0;
 registerQueueAdmission(app, {
   getAuthUserFromRequest: async req => req.headers.authorization === 'Bearer fixture' ? { id: 'owner' } as any : null,
-  verifyCompanyWorkspaceAccess: async (_user, company) => {
+  verifyCompanyWorkspaceAccess: async (_user, company,operation) => {
+    assert.equal(operation,'execute');
     accessChecks++;
     return company === 'owned' ? { authorized: true, status: 200 } : { authorized: false, status: 403, error: 'Forbidden' };
   },
@@ -25,7 +26,7 @@ registerQueueAdmission(app, {
 let historyReads=0,historyLimit=0;
 registerJobHistoryRoutes(app,{
   getAuthUserFromRequest:async req=>req.headers.authorization==='Bearer fixture'?{id:'owner'} as any:null,
-  verifyCompanyWorkspaceAccess:async(_,company)=>({authorized:company==='owned',status:403,error:'Forbidden'}),
+  verifyCompanyWorkspaceAccess:async(_,company,operation)=>{assert.equal(operation,'read');return {authorized:company==='owned',status:403,error:'Forbidden'};},
   getJobsByCompany:async(company,limit)=>{assert.equal(company,'owned');historyReads++;historyLimit=limit;return [{id:'existing-job'}] as any;},
   getPendingJobsCount:async company=>{assert.equal(company,'owned');return {pending:1} as any;}
 });
@@ -78,3 +79,19 @@ try {
 } finally {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
+
+import {queuedActorAllowed} from '../server/queueActorPolicy';
+const actorJob={id:'job',company_id:'owned',job_type:'publishing'};
+let queuedRows:any[]=[{actor_id:'actor'}],userRows:any[]=[{id:'actor',is_platform_admin:0}],member='ADMIN',companyRole='ADMIN';
+const policySql={query:async(sql:string,params:any[])=>{
+ if(sql.includes('job_action_events')){assert.deepEqual(params,['job','owned']);return [queuedRows];}
+ if(sql.includes('FROM users'))return [userRows];
+ assert.equal(params.at(-1),'owned');return [[{agency_id:'agency',owner_match:0,member_role:member,client_role:companyRole,status:'ACTIVE'}]];
+}} as any;
+assert.equal(await queuedActorAllowed(policySql,actorJob),true);
+member='VIEWER';companyRole='VIEWER';assert.equal(await queuedActorAllowed(policySql,actorJob),false);
+member='ADMIN';userRows=[];assert.equal(await queuedActorAllowed(policySql,actorJob),false);
+queuedRows=[];assert.equal(await queuedActorAllowed(policySql,actorJob),false);
+queuedRows=[{actor_id:null},{actor_id:null}];assert.equal(await queuedActorAllowed(policySql,actorJob),false);
+queuedRows=[{actor_id:null}];assert.equal(await queuedActorAllowed(policySql,actorJob),true);
+console.log('Queue actor policy: persisted tenant-scoped admission, downgraded/deleted actors, missing/duplicate evidence and explicit system admission checked.');
