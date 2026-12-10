@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import crypto from 'node:crypto';
 import type {Pool,PoolConnection} from 'mysql2/promise';
 import {developerKeyInput,developerVersion,developerSubscription,DEVELOPER_SCOPES} from '../shared/developerAccess';
@@ -36,7 +37,7 @@ export async function changeDeveloperKey(pool:Pool,user:any,company:string,id:st
  });}
 /** Counts admitted valid requests atomically across processes. No fallback to browser/platform credentials. */
 export async function authorizeDeveloper(pool:Pool,token:unknown,company:string,scope:typeof DEVELOPER_SCOPES[number]){
- const parsed=parseDeveloperToken(token);if(!parsed||!crmId.safeParse(company).success)fail(401,'DEVELOPER_TOKEN_INVALID');const c=await pool.getConnection();try{await c.beginTransaction();
+ const parsed=parseDeveloperToken(token);if(!parsed||!crmId.safeParse(company).success)fail(401,'DEVELOPER_TOKEN_INVALID');return withSqlTransactionConnection(pool,async c=>{
  const[companies]:any=await c.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(companies.length!==1)fail(401,'DEVELOPER_TOKEN_INVALID');company=companies[0].id;
  const[rows]:any=await c.query('SELECT k.*,CAST(k.revision AS CHAR) version,FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))/60) db_minute,UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 db_now FROM developer_api_keys k JOIN users u ON u.id=k.actor_id WHERE k.company_id=? AND k.id=? FOR UPDATE',[company,parsed!.id]);const r=rows[0];
  if(!r||r.state!=='ACTIVE'||Number(r.expires_at_ms)<=Number(r.db_now)||!crypto.timingSafeEqual(Buffer.from(r.secret_hash,'hex'),Buffer.from(parsed!.hash,'hex')))fail(401,'DEVELOPER_TOKEN_INVALID');
@@ -44,7 +45,7 @@ export async function authorizeDeveloper(pool:Pool,token:unknown,company:string,
  const user={id:r.actor_id};const access=await agencyClientAccess(c,user,company,'read');const[active]:any=await c.query('SELECT status FROM client_operations WHERE company_id=?',[company]);if(!access.authorized||active[0]?.status!=='ACTIVE')fail(403,'DEVELOPER_ACCESS_REVOKED');
  const minute=Math.max(Number(r.window_minute),Number(r.db_minute)),used=minute===Number(r.window_minute)?Number(r.window_used):0;if(used>=60)fail(429,'DEVELOPER_RATE_LIMIT');
  await c.query('UPDATE developer_api_keys SET window_minute=?,window_used=? WHERE company_id=? AND id=?',[minute,used+1,company,r.id]);await c.commit();return{user,company,keyId:r.id,version:r.version};
- }catch(e){await c.rollback();throw e;}finally{c.release();}}
+ });}
 export async function currentDeveloperPermit(pool:Pool,company:string,permit:{keyId:string;version:string;user:{id:string}}){
  const[r]:any=await pool.query("SELECT id FROM developer_api_keys WHERE company_id=? AND id=? AND revision=? AND actor_id=? AND state='ACTIVE' AND expires_at_ms>UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000",[company,permit.keyId,permit.version,permit.user.id]);if(r.length!==1)fail(403,'DEVELOPER_ACCESS_REVOKED');const access=await agencyClientAccess(pool,permit.user,company,'read');const[a]:any=await pool.query('SELECT status FROM client_operations WHERE company_id=?',[company]);if(!access.authorized||a[0]?.status!=='ACTIVE')fail(403,'DEVELOPER_ACCESS_REVOKED');
 }
