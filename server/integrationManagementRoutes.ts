@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import type {Express,Request} from 'express';
 import type {DbUser} from './db';
 import {resolveIntegrationInput,IntegrationAccessError,explicitIntegrationCompany} from './integrationAccess';
@@ -28,9 +29,9 @@ app.post('/api/integrations/test', async (req, res) => {
       }
 
       try {
-        const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/getMe`, {
+        const tgRes = await fixedProviderRequest('telegram',`https://api.telegram.org/bot${botToken}/getMe`, {
           signal: AbortSignal.timeout(6000),
-        });
+        },fetch);
         const tgData = await tgRes.json();
         if (tgRes.ok && tgData.ok) {
           res.json(publicIntegrationCheck({
@@ -64,10 +65,10 @@ app.post('/api/integrations/test', async (req, res) => {
       }
 
       try {
-        const waRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}`, {
+        const waRes = await fixedProviderRequest('metaGraph',`https://graph.facebook.com/v21.0/${phoneNumberId}`, {
           headers: { Authorization: `Bearer ${accessToken}` },
           signal: AbortSignal.timeout(6000),
-        });
+        },fetch);
         const waData = await waRes.json();
         if (waRes.ok && waData.id) {
           res.json(publicIntegrationCheck({
@@ -102,9 +103,9 @@ app.post('/api/integrations/test', async (req, res) => {
 
       if (apiKey) {
         try {
-          const gRes = await fetch(`https://maps.googleapis.com/maps/api/place/details/json?place_id=${encodeURIComponent(placeId)}&key=${encodeURIComponent(apiKey)}`, {
+          const gRes = await fixedProviderRequest('googlePlaces',`https://maps.googleapis.com/maps/api/place/details/json?place_id=${encodeURIComponent(placeId)}&key=${encodeURIComponent(apiKey)}`, {
             signal: AbortSignal.timeout(6000),
-          });
+          },fetch);
           const gData = await gRes.json();
           if (gData.status === 'OK') {
             res.json(publicIntegrationCheck({
@@ -202,9 +203,9 @@ app.post('/api/integrations/test', async (req, res) => {
 
       if (pType.includes('serpapi')) {
         try {
-          const sRes = await fetch(`https://serpapi.com/account?api_key=${encodeURIComponent(login)}`, {
+          const sRes = await fixedProviderRequest('serpAccount',`https://serpapi.com/account?api_key=${encodeURIComponent(login)}`, {
             signal: AbortSignal.timeout(6000),
-          });
+          },fetch);
           const sData = await sRes.json();
           if (sRes.ok && sData.account_id) {
             res.json(publicIntegrationCheck({
@@ -233,10 +234,10 @@ app.post('/api/integrations/test', async (req, res) => {
 
         try {
           const authHeader = 'Basic ' + Buffer.from(`${login}:${password}`).toString('base64');
-          const dRes = await fetch('https://api.dataforseo.com/v3/appendix/user_data', {
+          const dRes = await fixedProviderRequest('dataForSeo','https://api.dataforseo.com/v3/appendix/user_data', {
             headers: { Authorization: authHeader },
             signal: AbortSignal.timeout(6000),
-          });
+          },fetch);
           const dData = await dRes.json();
           if (dRes.ok && dData?.status_code === 20000) {
             res.json(publicIntegrationCheck({
@@ -267,9 +268,9 @@ app.post('/api/integrations/test', async (req, res) => {
       }
 
       try {
-        const metaRes = await fetch(`https://graph.facebook.com/v21.0/me?access_token=${accessToken}`, {
+        const metaRes = await fixedProviderRequest('metaGraph',`https://graph.facebook.com/v21.0/me?access_token=${accessToken}`, {
           signal: AbortSignal.timeout(6000),
-        });
+        },fetch);
         const metaData = await metaRes.json();
         if (metaRes.ok && metaData.id) {
           res.json(publicIntegrationCheck({
@@ -346,9 +347,9 @@ app.post('/api/integrations/test', async (req, res) => {
       const sanitizedAccountId = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`;
 
       try {
-        const metaRes = await fetch(
+        const metaRes = await fixedProviderRequest('metaGraph',
           `https://graph.facebook.com/v21.0/${sanitizedAccountId}?fields=name,account_status,currency,amount_spent,timezone_name&access_token=${encodeURIComponent(accessToken)}`,
-          { signal: AbortSignal.timeout(6000) }
+          { signal: AbortSignal.timeout(6000) },fetch
         );
         const metaData = await metaRes.json();
         if (metaRes.ok && metaData.id) {
