@@ -25,8 +25,8 @@ registerBrandAssetRoutes(assetApp,{
  runAssetUpload:async(req)=>{uploads++;req.body={asset_type:'logo',label:'Fixture'};if(withFile)req.file={filename:'fixture.png',originalname:'original.png'} as any;},
  createCompanyAsset:async(company,type,url,label)=>{creates++;assert.deepEqual([company,type,url,label],['A','logo','/uploads/A/fixture.png','Fixture']);return {id:'asset',company_id:company,url} as any;},
  getCompanyAssets:async company=>{assert.equal(company,'A');reads++;return [] as any;},
- getCompanyAssetById:async id=>id==='missing'?null:{id,company_id:id==='foreign'?'B':'A',url:'https://example.invalid/fixture.png'} as any,
- deleteCompanyAsset:async id=>{assert.equal(id,'asset');removes++;return true as any;}
+ getCompanyAssetById:async id=>id==='missing'?null:{id,company_id:id==='foreign'?'B':'A',url:id==='foreign-file'?'/uploads/B/fixture.png':id==='traversal'?'/uploads/A/../B/fixture.png':'https://example.invalid/fixture.png'} as any,
+ deleteCompanyAsset:async (id,company)=>{assert.equal(company,'A');assert.ok(['asset','uncertain'].includes(id));removes++;return id!=='uncertain';}
 });
 const assetServer=assetApp.listen(0,'127.0.0.1');await new Promise<void>(r=>assetServer.once('listening',r));
 try{
@@ -36,6 +36,7 @@ try{
  canManage=false;await call('POST','A','',403);assert.deepEqual((await call('GET','A','',200)).assets,[]);canManage=true;
  withFile=false;await call('POST','A','',400);assert.equal(creates,0);withFile=true;assert.equal((await call('POST','A','',201)).asset.id,'asset');
  await call('GET','B','',403);await call('DELETE','A','/foreign',404);await call('DELETE','A','/missing',404);assert.equal(removes,0);
- await call('DELETE','A','/asset',200);assert.deepEqual([uploads,creates,reads,removes],[2,1,1,1]);
+ await call('DELETE','A','/foreign-file',409);await call('DELETE','A','/traversal',409);assert.equal(removes,0);
+ await call('DELETE','A','/uncertain',409);await call('DELETE','A','/asset',200);assert.deepEqual([uploads,creates,reads,removes],[2,1,1,2]);
 }finally{await new Promise<void>(r=>assetServer.close(()=>r()));}
 console.log('Brand asset HTTP: upload authorization before file parsing, scoped listing, foreign deletion refusal and existing response contracts passed.');
