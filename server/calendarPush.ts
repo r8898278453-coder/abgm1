@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {withSqlTransactionConnection} from './core/transactions';
 import { ensureCalendarOAuth } from './calendarOAuth';
 import crypto from 'node:crypto';
@@ -101,10 +102,10 @@ export async function registerCalendarPushChannel(
   let watched;
   try{
     const request=googleCalendarRequest(reservation.connection.binding);
-    watched=await calendarProviderJson(await transport(url,{
+    watched=await calendarProviderJson(await fixedProviderRequest('googleCalendar',url,{
       ...request,method:'POST',headers:{...request.headers,'Content-Type':'application/json'},
       body:JSON.stringify({id,type:'web_hook',token,address,params:{ttl:String(lifetimeMs/1000)}}),
-    }));
+    },transport));
   }catch{
     throw new SalesError(503,'CALENDAR_PUSH_REGISTRATION_UNCONFIRMED');
   }
@@ -244,10 +245,10 @@ export async function runCalendarPushLifecycle(pool:Pool,canStart=()=>true,trans
         if(allowed()&&calendarHash(connection.binding.calendarId)===stop.calendar_hash){
           outcome='UNKNOWN';
           const options=googleCalendarRequest(connection.binding);
-          const response=await transport(CALENDAR_API+'/channels/stop',{
+          const response=await fixedProviderRequest('googleCalendar',CALENDAR_API+'/channels/stop',{
             ...options,method:'POST',headers:{...options.headers,'Content-Type':'application/json'},
             body:JSON.stringify({id:stop.channel_id,resourceId:stop.resource_id}),
-          });
+          },transport);
           if(response.status===204)outcome='STOPPED';
           await response.body?.cancel();
         }
