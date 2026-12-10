@@ -1,4 +1,4 @@
-import {withSqlTransactionConnection} from './core/transactions';
+import {withSqlConnection,withSqlTransactionConnection} from './core/transactions';
 import {checkReelStorage} from './reelStorage';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -25,7 +25,7 @@ export async function renderLockName(sql:Pick<Pool,'query'>,purpose:string){cons
 async function activeActor(sql:Pick<Pool,'query'>,company:string,actorId:string){const [users]:any=await sql.query('SELECT id,is_platform_admin FROM users WHERE id=?',[actorId]);if(users.length!==1)throw new RenderError(403,'REEL_ACTOR_REVOKED');const access=await agencyClientAccess(sql,users[0],company,'write');if(!access.authorized)throw new RenderError(access.status,'REEL_ACTOR_REVOKED');}
 export async function enqueueReel(pool:Pool,root:string,actor:string,input:z.infer<typeof reelRenderInput>,key:string){
  if(!/^[a-f0-9]{64}$/.test(key))throw new RenderError(400,'REEL_REQUEST_KEY_REQUIRED');
- const {companyName:_,...intent}=input,hash=renderHash(JSON.stringify(intent)),c=await pool.getConnection();let lock='';
+ const {companyName:_,...intent}=input,hash=renderHash(JSON.stringify(intent));return withSqlConnection(pool,async c=>{let lock='';
  try{lock=await renderLockName(c,'admit');const [got]:any=await c.query('SELECT GET_LOCK(?,0) acquired',[lock]);if(Number(got[0].acquired)!==1)throw new RenderError(409,'REEL_ADMISSION_BUSY');
  await c.beginTransaction();const [companies]:any=await c.query('SELECT id,name FROM companies WHERE id=? FOR UPDATE',[input.companyId]);if(companies.length!==1)throw new RenderError(404,'COMPANY_NOT_FOUND');input={...input,companyId:companies[0].id};await activeActor(c,input.companyId,actor);
  const [prior]:any=await c.query('SELECT *,UNIX_TIMESTAMP(created_at)*1000 created_ms,UNIX_TIMESTAMP(updated_at)*1000 updated_ms FROM job_queue WHERE company_id=? AND idempotency_key=?',[input.companyId,'reel:'+key]);if(prior.length){const payload=decode(prior[0].payload);if(prior[0].job_type!==kind||payload.requestHash!==hash||payload.actorId!==actor)throw new RenderError(409,'REEL_REQUEST_CONFLICT');await c.commit();return{job:reelJobDto(prior[0]),reused:true};}
@@ -34,7 +34,7 @@ export async function enqueueReel(pool:Pool,root:string,actor:string,input:z.inf
  const approved=await approvedRenderAssets(c,root,input.companyId,input.logoUrl);
  const snapshot=snapshotSchema.parse({version:1,actorId:actor,requestHash:hash,businessName:companies[0].name.trim().slice(0,200)||'Business',primaryColor:color,scenes:input.reelScript,assets:approved.refs});
  const id='reel_'+crypto.randomBytes(16).toString('hex');await c.query("INSERT INTO job_queue(id,company_id,job_type,payload,status,attempts,max_attempts,idempotency_key,scheduled_for) VALUES (?,?,?,?,'QUEUED',0,3,?,NOW())",[id,input.companyId,kind,JSON.stringify(snapshot),'reel:'+key]);await appendQueueEvent(c,id,'JOB_QUEUED',{userId:actor});const [rows]:any=await c.query('SELECT *,UNIX_TIMESTAMP(created_at)*1000 created_ms,UNIX_TIMESTAMP(updated_at)*1000 updated_ms FROM job_queue WHERE id=?',[id]);await c.commit();return{job:reelJobDto(rows[0]),reused:false};
- }catch(error){await c.rollback();throw error;}finally{if(lock)await c.query('SELECT RELEASE_LOCK(?)',[lock]).catch(()=>{});c.release();}
+ }catch(error){await c.rollback();throw error;}finally{if(lock)await c.query('SELECT RELEASE_LOCK(?)',[lock]).catch(()=>{});}});
 }
 export async function readReels(pool:Pool,company:string,id?:string){if(id!==undefined&&!reelJobId(id))throw new RenderError(400,'REEL_JOB_ID_INVALID');const [rows]:any=await pool.query(`SELECT id,company_id,status,result,error_message,UNIX_TIMESTAMP(created_at)*1000 created_ms,UNIX_TIMESTAMP(updated_at)*1000 updated_ms FROM job_queue WHERE company_id=? AND job_type=? ${id?'AND id=?':''} ORDER BY (status IN ('QUEUED','RUNNING','RETRY_WAIT')) DESC,created_at DESC,id DESC LIMIT 18`,[company,kind,...(id?[id]:[])]);return rows.map(reelJobDto);}
 export async function cancelReel(pool:Pool,company:string,id:string,actor:string){if(!reelJobId(id))throw new RenderError(400,'REEL_JOB_ID_INVALID');return withSqlTransactionConnection(pool,async c=>{const [rows]:any=await c.query('SELECT status FROM job_queue WHERE id=? AND company_id=? AND job_type=? FOR UPDATE',[id,company,kind]);if(!rows.length)throw new RenderError(404,'REEL_JOB_NOT_FOUND');if(rows[0].status==='CANCELLED'){await c.commit();return;}
