@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {randomUUID} from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import {z} from 'zod';
@@ -29,9 +30,7 @@ export async function prepareMetaVerification(pool:Pool,company:string,postId:st
 export type MetaVerificationSnapshot=Awaited<ReturnType<typeof prepareMetaVerification>>;
 export async function recordMetaVerification(pool:Pool,snapshot:MetaVerificationSnapshot,actor:string,result:MetaCheckResult){
   if(!actor||actor.length>64||result.platform!==snapshot.input.platform||result.providerObjectId!==snapshot.input.providerPostId)throw new Error('INVALID_VERIFICATION_CONTEXT');
-  const connection=await pool.getConnection();
-  try{
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     const {company_id:company,id:postId}=snapshot.post;
     const current=await loadPublishingReviewContext(connection,company,postId,true);
     const [integrations]:any=await connection.query("SELECT SHA2(JSON_ARRAY(id,status,credentials,config),256) AS version FROM company_integrations WHERE company_id = ? AND provider = 'meta_social' FOR UPDATE",[company]);
@@ -42,5 +41,5 @@ export async function recordMetaVerification(pool:Pool,snapshot:MetaVerification
       (id,company_id,post_id,actor_id,source_version,integration_version,platform,provider_object_id,status,reason,publication_id,account_id,provider_created_ms)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,[id,company,postId,actor,snapshot.context.version,snapshot.integrationVersion,effective.platform,effective.providerObjectId,effective.status,effective.reason,effective.publicationId || null,effective.accountId || null,effective.providerCreatedAtMs || null]);
     await connection.commit();return {id,verification:effective,resendEnabled:false,claimStateChanged:false};
-  }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+  });
 }
