@@ -11,7 +11,7 @@ export function registerCompanyDataRoutes(app:Express,deps:{auth:(req:Request)=>
    const user=await deps.auth(req);if(!user){res.status(401).json({success:false,error:'Authentication required'});return;}
    if(!req.params.id||req.params.id.length>64||Object.keys(req.query).length){res.status(400).json({success:false,error:'Invalid workspace request'});return;}
    const company=await deps.company(req.params.id);if(!company){res.status(404).json({success:false,error:'Workspace not found'});return;}
-   const access=await deps.access(user,company.id);if(!access.authorized){res.status(access.status).json({success:false,error:'Workspace access denied'});return;}
+   const access=await deps.access(user,company.id,method==='get'?'read':'manage');if(!access.authorized){res.status(access.status).json({success:false,error:'Workspace access denied'});return;}
    if(method==='put'&&req.body?.expectedVersion===undefined){res.status(428).json({success:false,error:'Load workspace revision before saving'});return;}
    const parsed=method==='put'?input.safeParse(req.body):null;
    if(parsed&&!parsed.success){res.status(400).json({success:false,error:'Invalid workspace save'});return;}
