@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import type {Pool} from 'mysql2/promise';
 import crypto from 'node:crypto';
 import {onboardingCommand,onboardingProfile,classifyLegacyKnowledge} from '../shared/onboarding';
@@ -19,14 +20,13 @@ export async function readOnboarding(pool:Pool,company:string,user:any){
  return{companyId:company,canManage:management.authorized,legacyTotal,legacyTruncated:legacyTotal>legacy.length,version:snapshot.version,step:saved?.step||1,status:saved?.status||'NOT_STARTED',profile:saved?.status==='DRAFT'?saved.profile:fallback,legacy:await reconcileLegacyKnowledge(pool,company,legacy),integrations:integrations.map((r:any)=>({provider:r.provider,status:r.status==='error'?'CHECK_FAILED':'SAVED_UNVERIFIED',lastCheckedAt:r.last_tested_at||null}))};
 }
 export async function saveOnboarding(pool:Pool,company:string,user:any,input:unknown){
- const parsed=onboardingCommand.safeParse(input);if(!parsed.success)throw new AgencyError(400,'ONBOARDING_INPUT_INVALID');const p=parsed.data,c=await pool.getConnection();
- try{await c.beginTransaction();const [known]:any=await c.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(known.length!==1)throw new AgencyError(404,'CLIENT_NOT_FOUND');const permission=await agencyClientAccess(c,user,company,'manage');if(!permission.authorized)throw new AgencyError(permission.status,'ONBOARDING_ACCESS_DENIED');
+ const parsed=onboardingCommand.safeParse(input);if(!parsed.success)throw new AgencyError(400,'ONBOARDING_INPUT_INVALID');const p=parsed.data;return withSqlTransactionConnection(pool,async c=>{const [known]:any=await c.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(known.length!==1)throw new AgencyError(404,'CLIENT_NOT_FOUND');const permission=await agencyClientAccess(c,user,company,'manage');if(!permission.authorized)throw new AgencyError(permission.status,'ONBOARDING_ACCESS_DENIED');
  const snapshot=await readCompanyProfile(c,company);if(snapshot.version!==p.expectedVersion)throw new WorkspaceConflict();if(BigInt(snapshot.version)>=18446744073709551615n)throw new AgencyError(409,'WORKSPACE_REVISION_EXHAUSTED');const version=String(BigInt(snapshot.version)+1n),existing=snapshot.data||{},profile=p.profile;
  const data:any={...existing,onboarding:{schemaVersion:1,step:p.step,status:p.complete?'COMPLETED':'DRAFT',profile,updatedAtMs:Date.now()}};
  if(p.complete){await c.query('UPDATE companies SET name=?,category=?,city=?,phone=?,website=? WHERE id=?',[profile.name,profile.category,profile.city,profile.phone||null,profile.website||null,company]);data.business={...(existing.business||{}),id:company,name:profile.name,category:profile.category,city:profile.city,phone:profile.phone,website:profile.website,brandKit:{...(existing.business?.brandKit||{}),brandTone:profile.brandTone,preferredLanguage:profile.preferredLanguage,targetAudience:profile.targetAudience}};}
  await c.query('INSERT INTO company_profiles_data(company_id,data_payload,revision) VALUES (?,?,?) ON DUPLICATE KEY UPDATE data_payload=VALUES(data_payload),revision=VALUES(revision)',[company,JSON.stringify(data),version]);
  await c.query('INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',[crypto.randomUUID(),company,company,user.id,p.complete?'ONBOARDING_COMPLETED':'ONBOARDING_DRAFT_SAVED',JSON.stringify({step:p.step,version})]);await c.commit();return{companyId:company,version,status:p.complete?'COMPLETED':'DRAFT',step:p.step};
- }catch(error){await c.rollback();throw error;}finally{c.release();}
+ });
 }
 
 export async function importLegacyKnowledge(pool:Pool,company:string,user:any,input:unknown){
