@@ -3,6 +3,11 @@
  * No redirects, automatic retries or forwarding credentials to another origin.
  */
 const roots={
+ metaGraph:{origin:'https://graph.facebook.com',path:'/v21.0/',exact:false},
+ googlePlaces:{origin:'https://maps.googleapis.com',path:'/maps/api/place/details/json',exact:true},
+ telegram:{origin:'https://api.telegram.org',path:'/bot',exact:false},
+ serpAccount:{origin:'https://serpapi.com',path:'/account',exact:true},
+ dataForSeo:{origin:'https://api.dataforseo.com',path:'/v3/',exact:false},
  googleOAuth:{origin:'https://oauth2.googleapis.com',path:'/token',exact:true},
  googleCalendar:{origin:'https://www.googleapis.com',path:'/calendar/v3/',exact:false},
  googleBusinessAccounts:{origin:'https://mybusinessaccountmanagement.googleapis.com',path:'/v1/accounts/',exact:false},
