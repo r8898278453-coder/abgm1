@@ -1,12 +1,11 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import { appendQueueEvent } from './queueEvents';
 import type { Pool,PoolConnection } from 'mysql2/promise';
 import type { DbJobQueue } from './db';
 
 /** Claim and state transition share one retained connection and transaction. */
 export async function claimSqlJob(pool: Pool, workerId: string, supportedTypes?: string[]): Promise<DbJobQueue | null> {
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     const filter = supportedTypes?.length ? `AND job_type IN (${supportedTypes.map(() => '?').join(', ')})` : '';
     // Crashed workers must not be reclaimed forever after consuming the attempt budget.
     const [exhausted]: any = await connection.query(
@@ -42,12 +41,7 @@ export async function claimSqlJob(pool: Pool, workerId: string, supportedTypes?:
     await appendQueueEvent(connection, id, 'JOB_CLAIMED', { workerId });
     await connection.commit();
     return job;
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
+  });
 }
 
 export interface QueueLease { workerId: string; attempt: number }
@@ -65,9 +59,7 @@ export function ownsJobLease(job: DbJobQueue, lease?: QueueLease): boolean {
 }
 
 async function settleSqlJob(pool: Pool, id: string, sql: string, values: unknown[], event: string, lease?: QueueLease,project?:(connection:PoolConnection)=>Promise<void>): Promise<DbJobQueue | null> {
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     const [update]: any = await connection.query(sql, values);
     if (!update.affectedRows) { await connection.commit(); return null; }
     if(project)await project(connection);
@@ -78,10 +70,7 @@ async function settleSqlJob(pool: Pool, id: string, sql: string, values: unknown
       result: typeof row.result === 'string' ? JSON.parse(row.result) : row.result };
     await connection.commit();
     return job;
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally { connection.release(); }
+  });
 }
 
 export async function completeSqlJob(pool: Pool, id: string, result?: Record<string, any>, lease?: QueueLease,project?:(connection:PoolConnection)=>Promise<void>): Promise<DbJobQueue | null> {
