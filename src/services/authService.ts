@@ -215,11 +215,11 @@ export async function fetchCompanyLeads(companyId?: string,signal?:AbortSignal):
 
 export async function updateLeadStageApi(
   leadId: string,
-  stage: LeadItem['stage'],companyId?:string,expectedStage?:LeadItem['stage']
+  stage: LeadItem['stage'],companyId?:string,expectedStage?:LeadItem['stage'],signal?:AbortSignal
 ): Promise<{ success: boolean; lead: any }> {
   return apiRequest<{ success: boolean; lead: any }>(`/api/leads/${encodeURIComponent(leadId)}/stage`, {
     method: 'PATCH',
-    body: JSON.stringify({ stage,companyId,expectedStage }),
+    body: JSON.stringify({ stage,companyId,expectedStage }),signal,
   });
 }
 
@@ -416,12 +416,12 @@ export async function updatePostStatusApi(postId: string, status: string, compan
   }
 }
 
-export async function publishContentPostApi(postId: string, companyId?: string, force?: boolean,expectedVersion?:string): Promise<{ success: boolean; result?: any; error?: string }> {
+export async function publishContentPostApi(postId: string, companyId?: string, force?: boolean,expectedVersion?:string,signal?:AbortSignal): Promise<{ success: boolean; result?: any; error?: string }> {
   if(!companyId || !expectedVersion)return {success:false,error:'Reload the stored post before publishing; a current source version is required.'};
   try {
     const res = await apiRequest<{ success: boolean; result?: any; error?: string }>(`/api/content-posts/${encodeURIComponent(postId)}/publish`, {
       method: 'POST',
-      body: JSON.stringify({ companyId, force,expectedVersion }),
+      body: JSON.stringify({ companyId, force,expectedVersion }),signal,
     });
     return res;
   } catch (err: any) {
@@ -960,17 +960,17 @@ export interface RankRadarScanResponse {
 export async function scanKeywordRankApi(
   companyId: string,
   keyword: string,
-  city?: string
+  city?: string,signal?:AbortSignal
 ): Promise<RankRadarScanResponse> {
   return apiRequest<RankRadarScanResponse>(`/api/companies/${encodeURIComponent(companyId)}/rank-radar/scan`, {
     method: 'POST',
-    body: JSON.stringify({ keyword, city }),
+    body: JSON.stringify({ keyword, city }),signal,
   });
 }
 
-export async function refreshAllKeywordRanksApi(companyId: string,offset=0): Promise<RankRadarScanResponse> {
+export async function refreshAllKeywordRanksApi(companyId: string,offset=0,signal?:AbortSignal): Promise<RankRadarScanResponse> {
   return apiRequest<RankRadarScanResponse>(`/api/companies/${encodeURIComponent(companyId)}/rank-radar/refresh-all`, {
-    method: 'POST',body:JSON.stringify({offset}),
+    method: 'POST',body:JSON.stringify({offset}),signal,
   });
 }
 
