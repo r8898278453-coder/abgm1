@@ -50,8 +50,13 @@ export function calculateIdentityConfidence(
   targetPlaceId?: string | null,
   candidatePlaceId?: string | null
 ): { confidence: number; verified: boolean; isCandidateOnly: boolean } {
-  if (targetPlaceId && candidatePlaceId && targetPlaceId.trim() === candidatePlaceId.trim()) {
-    return { confidence: 1.0, verified: true, isCandidateOnly: false };
+  const expectedId = typeof targetPlaceId === 'string' ? targetPlaceId.trim() : '';
+  const observedId = typeof candidatePlaceId === 'string' ? candidatePlaceId.trim() : '';
+  if (expectedId) {
+    if (observedId && expectedId === observedId) {
+      return { confidence: 1.0, verified: true, isCandidateOnly: false };
+    }
+    return { confidence: 0.0, verified: false, isCandidateOnly: true };
   }
 
   const cleanTarget = targetName.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -69,7 +74,7 @@ export function calculateIdentityConfidence(
     (cleanTarget.length >= 4 && cleanCand.includes(cleanTarget)) ||
     (cleanCand.length >= 4 && cleanTarget.includes(cleanCand))
   ) {
-    return { confidence: 0.75, verified: true, isCandidateOnly: false };
+    return { confidence: 0.75, verified: false, isCandidateOnly: true };
   }
 
   return { confidence: 0.35, verified: false, isCandidateOnly: true };
@@ -95,7 +100,6 @@ export class GooglePlacesCompetitorProvider implements ICompetitorProvider {
 
     try {
       let resolvedPlaceId = context.placeId;
-      let matchedCandidateName = context.name;
 
       // If placeId not provided, search for competitor place by name & city
       if (!resolvedPlaceId) {
@@ -107,10 +111,10 @@ export class GooglePlacesCompetitorProvider implements ICompetitorProvider {
         searchUrl.searchParams.set('key', key);
 
         const searchRes = await fetch(searchUrl.toString(), { signal: AbortSignal.timeout(8000) });
+        if (!searchRes.ok) throw new Error('Google Places search failed');
         const searchData = await searchRes.json();
         if (searchData.status === 'OK' && searchData.candidates && searchData.candidates.length > 0) {
           resolvedPlaceId = searchData.candidates[0].place_id;
-          matchedCandidateName = searchData.candidates[0].name || context.name;
         }
       }
 
@@ -139,36 +143,39 @@ export class GooglePlacesCompetitorProvider implements ICompetitorProvider {
 
       const detailsUrl = new URL('https://maps.googleapis.com/maps/api/place/details/json');
       detailsUrl.searchParams.set('place_id', resolvedPlaceId);
-      detailsUrl.searchParams.set('fields', 'name,rating,user_ratings_total,photos,formatted_address');
+      detailsUrl.searchParams.set('fields', 'place_id,name,rating,user_ratings_total,photos,formatted_address');
       detailsUrl.searchParams.set('key', key);
 
       const detailsRes = await fetch(detailsUrl.toString(), { signal: AbortSignal.timeout(8000) });
+      if (!detailsRes.ok) throw new Error('Google Places details failed');
       const detailsData = await detailsRes.json();
 
       if (detailsData.status === 'OK' && detailsData.result) {
         const res = detailsData.result;
-        const candName = res.name || matchedCandidateName || context.name;
-        const identity = calculateIdentityConfidence(context.name, candName, context.placeId, resolvedPlaceId);
+        const candName = typeof res.name === 'string' ? res.name : '';
+        const returnedPlaceId = typeof res.place_id === 'string' ? res.place_id.trim() : '';
+        const identity = calculateIdentityConfidence(context.name, candName, context.placeId, returnedPlaceId);
+        const verified = identity.verified && Boolean(returnedPlaceId) && returnedPlaceId === resolvedPlaceId.trim();
 
         return {
           id: obsId,
           companyId: context.companyId,
           competitorId: context.competitorId,
-          name: candName,
-          placeId: resolvedPlaceId,
-          address: res.formatted_address || null,
-          rating: typeof res.rating === 'number' ? Number(res.rating.toFixed(1)) : null,
-          reviewsCount: typeof res.user_ratings_total === 'number' ? res.user_ratings_total : null,
-          photosCount: Array.isArray(res.photos) ? res.photos.length : null,
+          name: verified ? candName || context.name : context.name,
+          placeId: verified ? returnedPlaceId : context.placeId || null,
+          address: verified ? res.formatted_address || null : null,
+          rating: verified && typeof res.rating === 'number' ? Number(res.rating.toFixed(1)) : null,
+          reviewsCount: verified && typeof res.user_ratings_total === 'number' ? res.user_ratings_total : null,
+          photosCount: verified && Array.isArray(res.photos) ? res.photos.length : null,
           postsPerWeek: null, // Google Places API does not provide post frequency, strictly null
           rankPosition: null, // SERP position is separate from Places API, strictly null
           provider: this.providerName,
           source: 'google_places_details',
-          candidate: identity.isCandidateOnly,
-          identityConfidence: identity.confidence,
+          candidate: !verified,
+          identityConfidence: verified ? identity.confidence : Math.min(identity.confidence, 0.75),
           retrieved_at,
           timestamp,
-          dataClassification: identity.verified ? 'LIVE' : 'UNAVAILABLE',
+          dataClassification: verified ? 'LIVE' : 'UNAVAILABLE',
           rawPayload: res,
         };
       }
@@ -233,9 +240,10 @@ export class SerpApiCompetitorProvider implements ICompetitorProvider {
       }
 
       const res = await fetch(url.toString(), { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error('SerpAPI request failed');
       const data = await res.json();
 
-      if (data.local_results && data.local_results.length > 0) {
+      if (!data.error && Array.isArray(data.local_results) && data.local_results.length > 0) {
         let targetItem = data.local_results[0];
         let observedRank: number | null = null;
         let highestConfidence = 0.0;
@@ -260,25 +268,26 @@ export class SerpApiCompetitorProvider implements ICompetitorProvider {
           targetItem.place_id
         );
 
+        const verified = identity.verified && typeof targetItem.place_id === 'string' && Boolean(targetItem.place_id.trim());
         return {
           id: obsId,
           companyId: context.companyId,
           competitorId: context.competitorId,
-          name: targetItem.title || context.name,
-          placeId: targetItem.place_id || null,
-          address: targetItem.address || null,
-          rating: typeof targetItem.rating === 'number' ? Number(targetItem.rating.toFixed(1)) : null,
-          reviewsCount: typeof targetItem.reviews === 'number' ? targetItem.reviews : null,
-          photosCount: typeof targetItem.photos_count === 'number' ? targetItem.photos_count : null,
+          name: verified ? targetItem.title || context.name : context.name,
+          placeId: verified ? targetItem.place_id : context.placeId || null,
+          address: verified ? targetItem.address || null : null,
+          rating: verified && typeof targetItem.rating === 'number' ? Number(targetItem.rating.toFixed(1)) : null,
+          reviewsCount: verified && typeof targetItem.reviews === 'number' ? targetItem.reviews : null,
+          photosCount: verified && typeof targetItem.photos_count === 'number' ? targetItem.photos_count : null,
           postsPerWeek: null, // Never fabricate
-          rankPosition: observedRank,
+          rankPosition: verified ? observedRank : null,
           provider: this.providerName,
           source: 'serpapi_google_maps',
-          candidate: identity.isCandidateOnly,
-          identityConfidence: identity.confidence,
+          candidate: !verified,
+          identityConfidence: verified ? identity.confidence : Math.min(identity.confidence, 0.75),
           retrieved_at,
           timestamp,
-          dataClassification: identity.verified ? 'LIVE' : 'UNAVAILABLE',
+          dataClassification: verified ? 'LIVE' : 'UNAVAILABLE',
           rawPayload: targetItem,
         };
       }
