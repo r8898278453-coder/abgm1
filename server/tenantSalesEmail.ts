@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {scopedExecutionBlock} from './scopedExecutionStop';
 import {tenantEmailRepliesEnabled} from './salesEmailReplies';
 import {hasSalesEmailSuppression} from './salesEmailReceipts';
@@ -216,8 +217,7 @@ export async function executeProspectEmailPreparation(pool:Pool,job:DbJobQueue):
  const lease={workerId:job.locked_by,attempt:job.attempts};
  try{
   const payload=parsePreparationPayload(job.payload);checkApprovalScope(job.company_id,payload.taskId);
-  const sql=await pool.getConnection();try{
-   await sql.beginTransaction();
+  return withSqlTransactionConnection(pool,async sql=>{
    const [[company]]:any=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[job.company_id]);
    if(company?.id!==job.company_id)throw new SalesError(404,'CLIENT_NOT_FOUND');
    const [owned]:any=await sql.query("SELECT id,company_id,job_type,payload,idempotency_key FROM job_queue WHERE id=? AND company_id=? AND job_type=? AND status='RUNNING' AND locked_by=? AND attempts=? AND attempts-deferrals=1 AND max_attempts=1 AND locked_at>=DATE_SUB(NOW(),INTERVAL 5 MINUTE) FOR UPDATE",[job.id,job.company_id,PROSPECT_EMAIL_PREPARATION_JOB,lease.workerId,lease.attempt]);
@@ -233,7 +233,7 @@ export async function executeProspectEmailPreparation(pool:Pool,job:DbJobQueue):
    await appendQueueEvent(sql,job.id,'JOB_SUCCEEDED',{workerId:lease.workerId});
    await agencyAudit(sql,job.company_id,p.scope.actorId,'PROSPECT_EMAIL_PREPARATION_RECORDED',{taskId:p.scope.taskId,enrollmentId:p.scope.enrollmentId,jobId:job.id,checkedAtMs,sendAuthorized:false});
    await sql.commit();return{...base,status:'SUCCEEDED',result};
-  }catch(e){await sql.rollback();throw e;}finally{sql.release();}
+  });
  }catch(e){const reason=e instanceof SalesError&&/^[A-Z][A-Z0-9_]{0,79}$/.test(e.code)?e.code:'PROSPECT_PREPARATION_UNCONFIRMED';
   if(reason!=='JOB_LEASE_LOST')try{await failSqlJob(pool,job.id,reason,false,lease);}catch{/* Do not claim settlement; existing queue recovery retains the lease history. */}
   return{...base,status:'FAILED',error:reason};
@@ -270,7 +270,7 @@ export async function executeProspectEmailSingleSend(pool:Pool,job:DbJobQueue,tr
  if(job.job_type!==PROSPECT_EMAIL_SEND_JOB||job.status!=='RUNNING'||!job.locked_by||!Number.isSafeInteger(job.attempts)||job.attempts-(job.deferrals||0)!==1||job.max_attempts!==1)return{...base,status:'FAILED',error:'JOB_LEASE_LOST'};
  const lease={workerId:job.locked_by,attempt:job.attempts};
  // Company then job lock, same ordering as the existing workflow owner.
- const locked=async<T>(work:(sql:import('mysql2/promise').PoolConnection)=>Promise<T>)=>{const sql=await pool.getConnection();try{await sql.beginTransaction();const [[client]]:any=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(client?.id!==company)throw new SalesError(404,'CLIENT_NOT_FOUND');const [owned]:any=await sql.query("SELECT id,company_id,job_type,payload,idempotency_key,max_attempts FROM job_queue WHERE id=? AND company_id=? AND job_type=? AND status='RUNNING' AND locked_by=? AND attempts=? AND attempts-deferrals=1 AND max_attempts=1 AND locked_at>=DATE_SUB(NOW(),INTERVAL 5 MINUTE) FOR UPDATE",[job.id,company,PROSPECT_EMAIL_SEND_JOB,lease.workerId,lease.attempt]);if(owned.length!==1)throw new SalesError(409,'JOB_LEASE_LOST');const result=await work(sql);await sql.commit();return result;}catch(e){await sql.rollback();throw e;}finally{sql.release();}};
+ const locked=async<T>(work:(sql:import('mysql2/promise').PoolConnection)=>Promise<T>)=>{return withSqlTransactionConnection(pool,async sql=>{const [[client]]:any=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(client?.id!==company)throw new SalesError(404,'CLIENT_NOT_FOUND');const [owned]:any=await sql.query("SELECT id,company_id,job_type,payload,idempotency_key,max_attempts FROM job_queue WHERE id=? AND company_id=? AND job_type=? AND status='RUNNING' AND locked_by=? AND attempts=? AND attempts-deferrals=1 AND max_attempts=1 AND locked_at>=DATE_SUB(NOW(),INTERVAL 5 MINUTE) FOR UPDATE",[job.id,company,PROSPECT_EMAIL_SEND_JOB,lease.workerId,lease.attempt]);if(owned.length!==1)throw new SalesError(409,'JOB_LEASE_LOST');const result=await work(sql);await sql.commit();return result;});};
  try{
   const payload=parsePreparationPayload(job.payload);checkApprovalScope(company,payload.taskId);
   const p=await locked(async sql=>{const [[owned]]:any=await sql.query('SELECT id,company_id,job_type,payload,idempotency_key,max_attempts,result FROM job_queue WHERE id=?',[job.id]);
