@@ -60,7 +60,7 @@ assert.equal(await afterRollback(),'observed');assert.deepEqual(events,['acquire
 for(const failure of ['', 'work']){failAt=failure;events=[];const run=()=>withSqlConnection(fixturePool,async c=>{events.push('lock');try{await c.beginTransaction();const result=await work(c);await c.commit();return result;}catch(error){await c.rollback();throw error;}finally{events.push('unlock');}});if(failure){await assert.rejects(run(),error=>error===originalError);assert.deepEqual(events,['acquire','lock','begin','work','rollback','unlock','release']);}else{assert.equal(await run(),42);assert.deepEqual(events,['acquire','lock','begin','work','commit','unlock','release']);}}
 
 // Repository-wide application ownership evidence (scripts/migrations deliberately excluded).
-// This is a diagnostic inventory: any outstanding owner must be reviewed before P02-02 closure.
+// Exact exceptions are intentional specialized connection lifecycles, not ordinary application transaction owners.
 import {readdirSync,readFileSync} from 'node:fs';
 import ts from 'typescript';
 const architecturePaths=['server.ts',...readdirSync('server',{withFileTypes:true}).filter(e=>e.isFile()&&e.name.endsWith('.ts')).map(e=>'server/'+e.name),...readdirSync('server/core',{withFileTypes:true}).filter(e=>e.isFile()&&e.name.endsWith('.ts')).map(e=>'server/core/'+e.name)].sort();
@@ -69,3 +69,18 @@ for(const path of architecturePaths){const ast=ts.createSourceFile(path,readFile
 console.log('APPLICATION_SQL_OWNERS '+JSON.stringify(ownership));
 assert.deepEqual(ownership.filter(row=>row.pool).map(row=>row.path),['server/core/databasePool.ts']);
 assert.ok(ownership.some(row=>row.path==='server/core/transactions.ts'&&row.acquire===1&&row.begin===1));
+
+// No new direct acquisition or transaction entry points outside these reviewed owners.
+// Outbox retains a second transaction on the same core-owned connection; Meta and Reel
+// admission retain explicit begin points inside withSqlConnection. Reel capacity spans a render.
+// Migrator uses schema-authority connections; deadline and quota must destroy uncertain sockets.
+assert.deepEqual(ownership,[
+ {path:'server/actionOutbox.ts',acquire:0,begin:1,pool:0},
+ {path:'server/core/databasePool.ts',acquire:1,begin:0,pool:1},
+ {path:'server/core/transactions.ts',acquire:1,begin:1,pool:0},
+ {path:'server/metaAdsControl.ts',acquire:0,begin:1,pool:0},
+ {path:'server/migrator.ts',acquire:4,begin:0,pool:0},
+ {path:'server/readOnlySqlDeadline.ts',acquire:1,begin:0,pool:0},
+ {path:'server/reelJobs.ts',acquire:1,begin:1,pool:0},
+ {path:'server/resendFreeQuota.ts',acquire:1,begin:1,pool:0},
+]);
