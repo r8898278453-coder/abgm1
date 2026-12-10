@@ -3,6 +3,7 @@ import {
   completeJob,
   failJob,
   getCompanyById,
+  getCompanyDataPayload,
   getPostById,
   getCompanyReviews,
   getAllLeads,
@@ -154,18 +155,34 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
       }
 
       case 'competitor_scan': {
-        const competitorId = payload?.competitorId;
-        const competitorName = payload?.competitorName;
-        const placeId = payload?.placeId;
-
-        if (!competitorId || !competitorName) {
-          await failJob(jobId, 'INVALID_PAYLOAD: Missing competitor details', false);
-          return { jobId, jobType, status: 'FAILED', error: 'Missing competitor details' };
+        const competitorId = typeof payload?.competitorId === 'string' ? payload.competitorId.trim() : '';
+        if (!competitorId) {
+          const error = 'COMPETITOR_ID_REQUIRED';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
         }
 
+        const company = await getCompanyById(companyId);
+        const companyData = company ? await getCompanyDataPayload(companyId) : null;
+        const tracked = Array.isArray(companyData?.competitors)
+          ? companyData.competitors.find((c) => c?.id === competitorId && !c.isSelf)
+          : null;
+        if (!company || !tracked || typeof tracked.name !== 'string' || !tracked.name.trim()) {
+          const error = 'TRACKED_COMPETITOR_NOT_FOUND';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
+        const competitorName = tracked.name.trim();
+        const placeId = typeof tracked.placeId === 'string' ? tracked.placeId.trim() || null : null;
+
         const integrations = await getCompanyIntegrations(companyId);
-        const googleCreds = integrations.find((i) => i.provider === 'google')?.credentials;
-        const serpCreds = integrations.find((i) => i.provider === 'serpapi')?.credentials;
+        const selectCredentials = (names: string[], expectedProvider: string) =>
+          names.map((name) => integrations.find((i) => i.provider === name && i.status !== 'disconnected'))
+            .find((i) => i && (expectedProvider === 'google_places'
+              ? resolveCompetitorProvider(i.credentials, undefined).providerName === expectedProvider
+              : resolveCompetitorProvider(undefined, i.credentials).providerName === expectedProvider))?.credentials;
+        const googleCreds = selectCredentials(['google_business', 'google'], 'google_places');
+        const serpCreds = selectCredentials(['serpapi', 'local_seo_serp'], 'serpapi');
         const provider = resolveCompetitorProvider(googleCreds, serpCreds);
         if (provider.providerName === 'unconfigured') {
           const error = 'COMPETITOR_PROVIDER_NOT_CONFIGURED';
@@ -179,32 +196,48 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
             competitorId,
             name: competitorName,
             placeId,
+            city: company.city,
           },
-          googleCreds || serpCreds
+          provider.providerName === 'google_places' ? googleCreds : serpCreds
         );
 
-        if (obsResult) {
+        // A queued request may finish after the tracked competitor has been edited or deleted.
+        const currentData = await getCompanyDataPayload(companyId);
+        const current = Array.isArray(currentData?.competitors)
+          ? currentData.competitors.find((c) => c?.id === competitorId && !c.isSelf)
+          : null;
+        if (!current || current.name?.trim() !== competitorName ||
+            (typeof current.placeId === 'string' ? current.placeId.trim() || null : null) !== placeId) {
+          const error = 'TRACKED_COMPETITOR_CHANGED';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
+
+        const verified = Boolean(obsResult && !obsResult.candidate &&
+          (obsResult.dataClassification === 'LIVE' || obsResult.dataClassification === 'VERIFIED') &&
+          obsResult.companyId === companyId && obsResult.competitorId === competitorId &&
+          obsResult.placeId && (!placeId || obsResult.placeId === placeId));
+        if (obsResult && obsResult.companyId === companyId && obsResult.competitorId === competitorId) {
           await saveCompetitorObservation({
               id: obsResult.id || `cobs_${crypto.randomUUID().replace(/-/g, '')}`,
               company_id: companyId,
               competitor_id: competitorId,
               name: competitorName,
-              place_id: obsResult.placeId || placeId || null,
-              address: obsResult.address || null,
-              rating: obsResult.rating ?? null,
-              reviews_count: obsResult.reviewsCount ?? null,
-              photos_count: obsResult.photosCount ?? null,
-              posts_per_week: obsResult.postsPerWeek ?? null,
-              rank_position: obsResult.rankPosition ?? null,
+              place_id: verified ? obsResult.placeId : placeId,
+              address: verified ? obsResult.address : null,
+              rating: verified ? obsResult.rating : null,
+              reviews_count: verified ? obsResult.reviewsCount : null,
+              photos_count: verified ? obsResult.photosCount : null,
+              posts_per_week: verified ? obsResult.postsPerWeek : null,
+              rank_position: verified ? obsResult.rankPosition : null,
               provider: obsResult.provider,
               timestamp: obsResult.timestamp || new Date().toISOString(),
-              status: (obsResult.dataClassification as any) || 'UNAVAILABLE',
+              status: verified ? obsResult.dataClassification : 'UNAVAILABLE',
               raw_payload: obsResult.rawPayload ? JSON.stringify(obsResult.rawPayload) : null,
           });
         }
 
-        if (!obsResult || obsResult.candidate ||
-            (obsResult.dataClassification !== 'LIVE' && obsResult.dataClassification !== 'VERIFIED')) {
+        if (!verified) {
           const error = 'COMPETITOR_SCAN_NO_VERIFIED_OBSERVATION';
           await failJob(jobId, error, true);
           return { jobId, jobType, status: 'FAILED', error, result: obsResult };
