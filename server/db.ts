@@ -1816,8 +1816,12 @@ export async function updateTrackedCompetitorSnapshot(
   companyId: string,
   competitorId: string,
   expectedSnapshot: string,
-  patch: Record<string, unknown>
+  patch: Record<string, unknown>,
+  observation?: DbCompetitorObservation
 ): Promise<'UPDATED' | 'CHANGED' | 'CONFLICT'> {
+  if (observation && (observation.company_id !== companyId || observation.competitor_id !== competitorId)) {
+    throw new Error('COMPETITOR_OBSERVATION_SCOPE_MISMATCH');
+  }
   const merge = (payload: DbCompanyData | null): DbCompanyData | null => {
     if (!Array.isArray(payload?.competitors)) return null;
     const index = payload.competitors.findIndex((c) => c?.id === competitorId && !c.isSelf);
@@ -1831,35 +1835,46 @@ export async function updateTrackedCompetitorSnapshot(
 
   const db = await getDbPool();
   if (db) {
+    const connection = await db.getConnection();
     try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const [rows]: any = await db.query(
-          'SELECT data_payload FROM company_profiles_data WHERE company_id = ? LIMIT 1',
-          [companyId]
-        );
-        if (!rows?.length) return 'CHANGED';
-        const original = rows[0].data_payload;
-        const updated = merge(JSON.parse(original));
-        if (!updated) return 'CHANGED';
-        const next = JSON.stringify(updated);
-        if (next === original) return 'UPDATED';
-        const [result] = await db.query<mysql.ResultSetHeader>(
-          'UPDATE company_profiles_data SET data_payload = ? WHERE company_id = ? AND CAST(data_payload AS BINARY) = CAST(? AS BINARY)',
-          [next, companyId, original]
-        );
-        if (result.affectedRows === 1) return 'UPDATED';
+      await connection.beginTransaction();
+      const [rows]: any = await connection.query(
+        'SELECT data_payload FROM company_profiles_data WHERE company_id = ? LIMIT 1 FOR UPDATE',
+        [companyId]
+      );
+      const updated = rows?.length ? merge(JSON.parse(rows[0].data_payload)) : null;
+      if (!updated) {
+        await connection.rollback();
+        return 'CHANGED';
       }
-      return 'CONFLICT';
+      if (observation) {
+        // Insert, not upsert: a duplicate observation ID must never overwrite another history row.
+        await connection.query(COMPETITOR_OBSERVATION_INSERT_SQL, competitorObservationValues(observation));
+      }
+      await connection.query(
+        'UPDATE company_profiles_data SET data_payload = ? WHERE company_id = ?',
+        [JSON.stringify(updated), companyId]
+      );
+      await connection.commit();
+      return 'UPDATED';
     } catch (err: any) {
+      try { await connection.rollback(); } catch { /* Preserve the original error. */ }
       handleDbError('updateTrackedCompetitorSnapshot', err);
-      // A real database write failure must never be treated as an in-memory success.
       throw err;
+    } finally {
+      connection.release();
     }
   }
 
   assertNotProductionFallback('updateTrackedCompetitorSnapshot');
   const updated = merge(inMemoryCompanyData[companyId] || null);
   if (!updated) return 'CHANGED';
+  if (observation) {
+    if (inMemoryCompetitorObservations.some((row) => row.id === observation.id)) {
+      throw new Error('COMPETITOR_OBSERVATION_DUPLICATE_ID');
+    }
+    inMemoryCompetitorObservations.unshift({ ...observation });
+  }
   inMemoryCompanyData[companyId] = updated;
   return 'UPDATED';
 }
@@ -4475,27 +4490,12 @@ export async function calculateHistoricalTrend(
 
 // ---------------- COMPETITOR OBSERVATIONS & HISTORICAL PERSISTENCE ---------------- //
 
-export async function saveCompetitorObservation(obs: DbCompetitorObservation): Promise<void> {
-  try {
-    const db = await getDbPool();
-    if (db) {
-      await db.query(
-        `INSERT INTO competitor_observations 
+const COMPETITOR_OBSERVATION_INSERT_SQL = `INSERT INTO competitor_observations 
          (id, company_id, competitor_id, name, place_id, address, rating, reviews_count, photos_count, posts_per_week, rank_position, provider, timestamp, status, raw_payload)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE 
-           name = VALUES(name),
-           place_id = VALUES(place_id),
-           address = VALUES(address),
-           rating = VALUES(rating),
-           reviews_count = VALUES(reviews_count),
-           photos_count = VALUES(photos_count),
-           posts_per_week = VALUES(posts_per_week),
-           rank_position = VALUES(rank_position),
-           provider = VALUES(provider),
-           status = VALUES(status),
-           raw_payload = VALUES(raw_payload)`,
-        [
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+function competitorObservationValues(obs: DbCompetitorObservation) {
+  return [
           obs.id,
           obs.company_id,
           obs.competitor_id,
@@ -4511,7 +4511,27 @@ export async function saveCompetitorObservation(obs: DbCompetitorObservation): P
           obs.timestamp ? new Date(obs.timestamp) : new Date(),
           obs.status,
           obs.raw_payload || null,
-        ]
+        ];
+}
+
+export async function saveCompetitorObservation(obs: DbCompetitorObservation): Promise<void> {
+  try {
+    const db = await getDbPool();
+    if (db) {
+      await db.query(
+        COMPETITOR_OBSERVATION_INSERT_SQL + `\n         ON DUPLICATE KEY UPDATE 
+           name = VALUES(name),
+           place_id = VALUES(place_id),
+           address = VALUES(address),
+           rating = VALUES(rating),
+           reviews_count = VALUES(reviews_count),
+           photos_count = VALUES(photos_count),
+           posts_per_week = VALUES(posts_per_week),
+           rank_position = VALUES(rank_position),
+           provider = VALUES(provider),
+           status = VALUES(status),
+           raw_payload = VALUES(raw_payload)`,
+        competitorObservationValues(obs)
       );
       return;
     }
