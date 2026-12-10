@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {localProviderJson} from './localProviderJson';
 import {rankIdentity,providerResponseRows,providerRating,providerCount} from '../shared/localMarketingEvidence';
 import crypto from 'crypto';
@@ -187,7 +188,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
           },
         ];
 
-        const response = await fetch('https://api.dataforseo.com/v3/serp/google/maps/live/advanced', {
+        const response = await fixedProviderRequest('dataForSeo','https://api.dataforseo.com/v3/serp/google/maps/live/advanced', {
           method: 'POST',redirect:'error',
           headers: {
             Authorization: authHeader,
@@ -358,7 +359,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
         serpUrl.searchParams.set('ll', `@${coord.lat},${coord.lng},14z`);
         serpUrl.searchParams.set('api_key', String(apiKey).trim());
 
-        const res = await fetch(serpUrl.toString(), { redirect:'error',signal: AbortSignal.timeout(Math.max(1,Math.min(10000,remaining))) });
+        const res = await fixedProviderRequest('serpSearch',serpUrl.toString(), { redirect:'error',signal: AbortSignal.timeout(Math.max(1,Math.min(10000,remaining))) });
         if (res.ok) {
           const data: any = await localProviderJson(res);
           const localResults=providerResponseRows(data,'serpapi');
