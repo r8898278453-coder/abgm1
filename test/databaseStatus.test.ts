@@ -20,7 +20,7 @@ console.log('Database CLI reports: both readers use canonical schema evidence, o
 
 for(const candidate of ['ECONNREFUSED','private-host-password',undefined]){const reported=await readOnlyDatabaseReport(async()=>null,async()=>{throw new Error('must not read');},()=>candidate);assert.equal((reported.report as any).transportCode,candidate==='ECONNREFUSED'?candidate:undefined);assert.ok(!JSON.stringify(reported).includes('private-host-password'));}
 
-import {withSqlTransaction,withSqlTransactionConnection} from '../server/core/transactions';
+import {withSqlConnection,withSqlTransaction,withSqlTransactionConnection} from '../server/core/transactions';
 const core=await import('../server/core/databasePool'),compatibility=await import('../server/db');
 for(const name of ['getDbPool','getDbStatus','databaseConnectionDiagnostic','isProductionDatabaseMode','assertNotProductionFallback','handleDbError'] as const)assert.equal(compatibility[name],core[name]);
 assert.equal(core.databaseConnectionDiagnostic(),'ER_ACCESS_DENIED_ERROR');
@@ -55,3 +55,6 @@ assert.equal(await afterCommit(),'done');assert.deepEqual(events,['acquire','beg
 events=[];
 const afterRollback=await withSqlTransactionConnection<()=>Promise<string>>(fixturePool,async()=>{throw originalError;},async(c,error)=>{assert.equal(c,connection);assert.equal(error,originalError);return async()=>{assert.deepEqual(events,['acquire','begin','rollback','release']);events.push('reconcile');return 'observed';};});
 assert.equal(await afterRollback(),'observed');assert.deepEqual(events,['acquire','begin','rollback','release','reconcile']);
+
+// Retained advisory-lock connection: acquisition precedes begin, unlock precedes release.
+for(const failure of ['', 'work']){failAt=failure;events=[];const run=()=>withSqlConnection(fixturePool,async c=>{events.push('lock');try{await c.beginTransaction();const result=await work(c);await c.commit();return result;}catch(error){await c.rollback();throw error;}finally{events.push('unlock');}});if(failure){await assert.rejects(run(),error=>error===originalError);assert.deepEqual(events,['acquire','lock','begin','work','rollback','unlock','release']);}else{assert.equal(await run(),42);assert.deepEqual(events,['acquire','lock','begin','work','commit','unlock','release']);}}
