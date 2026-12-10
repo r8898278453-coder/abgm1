@@ -2192,7 +2192,11 @@ app.post('/api/companies/:id/competitors/:competitorId/refresh', async (req, res
         reviewsCount: normObs.reviewsCount,
         rankPosition: normObs.rankPosition,
       },
-      baseline.previous
+      baseline.previous && !normObs.candidate &&
+      (normObs.dataClassification === 'LIVE' || normObs.dataClassification === 'VERIFIED') &&
+      (baseline.previous.status === 'LIVE' || baseline.previous.status === 'VERIFIED') &&
+      normObs.placeId && baseline.previous.place_id === normObs.placeId &&
+      baseline.previous.provider === normObs.provider
         ? {
             rating: baseline.previous.rating,
             reviewsCount: baseline.previous.reviews_count,
@@ -2207,9 +2211,7 @@ app.post('/api/companies/:id/competitors/:competitorId/refresh', async (req, res
     competitor.reviewGrowthThisMonth = changes.reviewGrowthThisMonth; // null if no previous baseline
     competitor.photosCount = normObs.photosCount;
     competitor.postsPerWeek = normObs.postsPerWeek;
-    if (normObs.rankPosition !== null) {
-      competitor.localVisibilityRank = normObs.rankPosition;
-    }
+    competitor.localVisibilityRank = normObs.rankPosition;
     competitor.placeId = normObs.placeId || competitor.placeId;
     competitor.address = normObs.address || competitor.address;
     competitor.provider = normObs.provider;
@@ -2310,7 +2312,11 @@ app.post('/api/companies/:id/competitors/refresh-all', async (req, res) => {
           reviewsCount: normObs.reviewsCount,
           rankPosition: normObs.rankPosition,
         },
-        baseline.previous
+        baseline.previous && !normObs.candidate &&
+        (normObs.dataClassification === 'LIVE' || normObs.dataClassification === 'VERIFIED') &&
+        (baseline.previous.status === 'LIVE' || baseline.previous.status === 'VERIFIED') &&
+        normObs.placeId && baseline.previous.place_id === normObs.placeId &&
+        baseline.previous.provider === normObs.provider
           ? {
               rating: baseline.previous.rating,
               reviewsCount: baseline.previous.reviews_count,
@@ -2326,7 +2332,7 @@ app.post('/api/companies/:id/competitors/refresh-all', async (req, res) => {
         reviewGrowthThisMonth: changes.reviewGrowthThisMonth,
         photosCount: normObs.photosCount,
         postsPerWeek: normObs.postsPerWeek,
-        localVisibilityRank: normObs.rankPosition !== null ? normObs.rankPosition : comp.localVisibilityRank,
+        localVisibilityRank: normObs.rankPosition,
         placeId: normObs.placeId || comp.placeId,
         address: normObs.address || comp.address,
         provider: normObs.provider,
@@ -2406,15 +2412,23 @@ app.post('/api/companies/:id/competitors', async (req, res) => {
     const compId = `comp_${crypto.randomUUID().slice(0, 8)}`;
     const nowIso = new Date().toISOString();
 
+    const manualRating = rating == null || rating === '' ? null : Number(rating);
+    const manualReviews = reviewsCount == null || reviewsCount === '' ? null : Number(reviewsCount);
+    if ((manualRating !== null && (!Number.isFinite(manualRating) || manualRating < 0 || manualRating > 5)) ||
+        (manualReviews !== null && (!Number.isSafeInteger(manualReviews) || manualReviews < 0))) {
+      res.status(400).json({ success: false, error: 'Invalid competitor rating or review count' });
+      return;
+    }
+
     let newCompEntry: any = {
       id: compId,
       name: name.trim(),
-      rating: typeof rating === 'number' ? rating : rating ? parseFloat(rating) : null,
-      reviewsCount: typeof reviewsCount === 'number' ? reviewsCount : reviewsCount ? parseInt(reviewsCount, 10) : null,
+      rating: manualRating,
+      reviewsCount: manualReviews,
       reviewGrowthThisMonth: null, // Baseline needed
       photosCount: null,
       postsPerWeek: null,
-      localVisibilityRank: payload.competitors.length + 1,
+      localVisibilityRank: null,
       placeId: placeId || null,
       address: address || null,
       provider: 'manual',
@@ -2439,15 +2453,16 @@ app.post('/api/companies/:id/competitors', async (req, res) => {
         placesIntegration?.credentials || serpIntegration?.credentials
       );
 
-      if (normObs.dataClassification !== 'UNAVAILABLE') {
-        newCompEntry.rating = normObs.rating ?? newCompEntry.rating;
-        newCompEntry.reviewsCount = normObs.reviewsCount ?? newCompEntry.reviewsCount;
+      if (!normObs.candidate && (normObs.dataClassification === 'LIVE' || normObs.dataClassification === 'VERIFIED')) {
+        newCompEntry.rating = normObs.rating;
+        newCompEntry.reviewsCount = normObs.reviewsCount;
         newCompEntry.photosCount = normObs.photosCount;
         newCompEntry.postsPerWeek = normObs.postsPerWeek;
-        newCompEntry.localVisibilityRank = normObs.rankPosition ?? newCompEntry.localVisibilityRank;
+        newCompEntry.localVisibilityRank = normObs.rankPosition;
         newCompEntry.placeId = normObs.placeId ?? newCompEntry.placeId;
-        newCompEntry.address = normObs.address ?? newCompEntry.address;
+        newCompEntry.address = normObs.address;
         newCompEntry.provider = normObs.provider;
+        newCompEntry.lastObservedAt = normObs.timestamp;
         newCompEntry.dataClassification = normObs.dataClassification;
       }
     }
@@ -2466,7 +2481,7 @@ app.post('/api/companies/:id/competitors', async (req, res) => {
       posts_per_week: newCompEntry.postsPerWeek,
       rank_position: newCompEntry.localVisibilityRank,
       provider: newCompEntry.provider,
-      timestamp: nowIso,
+      timestamp: newCompEntry.lastObservedAt,
       status: newCompEntry.dataClassification,
     });
 
@@ -2515,14 +2530,28 @@ app.put('/api/companies/:id/competitors/:competitorId', async (req, res) => {
     const existing = payload.competitors[compIndex];
     const nowIso = new Date().toISOString();
 
-    const updatedRating = typeof rating === 'number' ? rating : rating ? parseFloat(rating) : existing.rating;
-    const updatedReviews = typeof reviewsCount === 'number' ? reviewsCount : reviewsCount ? parseInt(reviewsCount, 10) : existing.reviewsCount;
+    const updatedRating = rating === undefined
+      ? (existing.dataClassification === 'USER_ENTERED' ? existing.rating ?? null : null)
+      : rating === null || rating === '' ? null : Number(rating);
+    const updatedReviews = reviewsCount === undefined
+      ? (existing.dataClassification === 'USER_ENTERED' ? existing.reviewsCount ?? null : null)
+      : reviewsCount === null || reviewsCount === '' ? null : Number(reviewsCount);
+    if ((updatedRating !== null && (!Number.isFinite(updatedRating) || updatedRating < 0 || updatedRating > 5)) ||
+        (updatedReviews !== null && (!Number.isSafeInteger(updatedReviews) || updatedReviews < 0))) {
+      res.status(400).json({ success: false, error: 'Invalid competitor rating or review count' });
+      return;
+    }
 
     payload.competitors[compIndex] = {
       ...existing,
       name: name?.trim() || existing.name,
       rating: updatedRating,
       reviewsCount: updatedReviews,
+      reviewGrowthThisMonth: null,
+      photosCount: null,
+      postsPerWeek: null,
+      localVisibilityRank: null,
+      provider: 'manual_update',
       placeId: placeId !== undefined ? placeId : existing.placeId,
       address: address !== undefined ? address : existing.address,
       lastObservedAt: nowIso,
