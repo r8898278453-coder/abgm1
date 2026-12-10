@@ -16,7 +16,7 @@ targets=Array.from({length:25},(_,i)=>({keyword:'Tracked '+i}));const previousSc
 
 import {registerGoogleProfileRoutes} from '../server/googleProfileRoutes';
 const profileApp=express();profileApp.use(express.json());
-let manage=false,configured=true,cache:any=null,providerCalls=0,cacheWrites=0,imports=0,providerStatus='OK',importFails=false,networkFails=false;
+let manage=false,configured=true,cache:any=null,providerCalls=0,cacheWrites=0,imports=0,profileProviderStatus='OK',importFails=false,networkFails=false;
 registerGoogleProfileRoutes(profileApp,{
  getAuthUserFromRequest:async req=>req.headers.authorization?{id:'actor'} as any:null,
  verifyCompanyWorkspaceAccess:async(_,company,operation)=>({authorized:company==='A'&&(operation==='read'||manage),status:403,error:'Denied'}),
@@ -24,7 +24,7 @@ registerGoogleProfileRoutes(profileApp,{
  getGoogleProfileCache:async company=>{assert.equal(company,'A');return cache;},
  saveGoogleProfileCache:async(company,place,data)=>{assert.equal(company,'A');assert.equal(place,'fixture-place');cacheWrites++;cache={place_id:place,cached_at:new Date().toISOString(),data};return undefined as any;},
  syncGoogleReviewsToDatabase:async(company,reviews)=>{assert.equal(company,'A');assert.equal(reviews.length,10);imports++;if(importFails)throw Error('fixture import failed');return 2;},
- fetch:async(url,options)=>{providerCalls++;const parsed=new URL(String(url));assert.equal(parsed.hostname,'maps.googleapis.com');assert.equal(parsed.searchParams.get('place_id'),'fixture-place');assert.equal(parsed.searchParams.get('key'),'fixture-key');assert.ok(options?.signal);if(networkFails)throw Error('fixture network failure');return new Response(JSON.stringify({status:providerStatus,result:providerStatus==='OK'?{name:'Fixture business',rating:4.5,reviews:Array.from({length:12},(_,i)=>({author_name:'Fixture '+i,rating:5,text:'Review',time:100+i}))}:undefined}));}
+ fetch:async(url,options)=>{providerCalls++;const parsed=new URL(String(url));assert.equal(parsed.hostname,'maps.googleapis.com');assert.equal(parsed.searchParams.get('place_id'),'fixture-place');assert.equal(parsed.searchParams.get('key'),'fixture-key');assert.ok(options?.signal);if(networkFails)throw Error('fixture network failure');return new Response(JSON.stringify({status:profileProviderStatus,result:profileProviderStatus==='OK'?{name:'Fixture business',rating:4.5,reviews:Array.from({length:12},(_,i)=>({author_name:'Fixture '+i,rating:5,text:'Review',time:100+i}))}:undefined}));}
 });
 const profileServer=profileApp.listen(0,'127.0.0.1');await new Promise<void>(r=>profileServer.once('listening',r));
 try{
@@ -36,7 +36,7 @@ try{
  const fresh=await call('A','',200);assert.equal(fresh.cached,false);assert.equal(fresh.newReviewsSynced,2);assert.equal(fresh.data.reviews.length,10);
  manage=false;assert.equal((await call('A','',200)).cached,true);await call('A','?force=true',403);assert.equal(providerCalls,1);
  manage=true;importFails=true;const synced=await call('A','/sync',200,'POST');assert.equal(synced.syncedReviewsCount,null);assert.ok(synced.warning);
- providerStatus='REQUEST_DENIED';assert.equal((await call('A','?refresh=true',200)).cached,true);await call('A','/sync',400,'POST');
+ profileProviderStatus='REQUEST_DENIED';assert.equal((await call('A','?refresh=true',200)).cached,true);await call('A','/sync',400,'POST');
  networkFails=true;assert.equal((await call('A','?refresh=true',200)).cached,true);cache=null;await call('A','?refresh=true',502);
  assert.deepEqual([providerCalls,cacheWrites,imports],[6,2,2]);
 }finally{await new Promise<void>(r=>profileServer.close(()=>r()));}
