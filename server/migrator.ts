@@ -120,6 +120,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '004_publishing_campaigns_and_autonomous_schema': 'ea73eb53938854286ed95662884aa7d1f4cfb31a428c7517d42fbc883d882d8d',
   '005_system_settings_and_metadata_schema': '05c541e1ab362e666710c11656b7e278a92a2a10389e10a3bc736b653506eb22',
   '006_durable_job_queue_and_campaign_binding': 'dd6a1f67d4eabf850c26127dbb75fc4a55116f278ed5f52dfeeae0e6c587097d',
+  '007_rank_observation_identity': 'acfb51b541f38b2863753c35d1d03d285b59792bb9cffb56e3393628f4123f0d',
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -712,6 +713,18 @@ export const MIGRATIONS: MigrationDefinition[] = [
           INDEX idx_jq_idempotency (idempotency_key)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
+    },
+  },
+  {
+    name: '007_rank_observation_identity',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['007_rank_observation_identity'],
+    up: async (db) => {
+      const [columns]: any = await db.query(
+        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rank_observations' AND COLUMN_NAME = 'target_place_id'"
+      );
+      if (!columns.length) {
+        await db.query('ALTER TABLE rank_observations ADD COLUMN target_place_id VARCHAR(128) DEFAULT NULL AFTER keyword');
+      }
     },
   },
 ];
