@@ -27,5 +27,8 @@ for(const path of inspectedFrontendFiles){const ast=ts.createSourceFile(path,rea
 console.log('FRONTEND_TRANSPORT_OWNERS '+JSON.stringify(transportOwners));
 
 assert.ok(transportOwners.some(row=>row.path==='src/services/sessionRequest.ts'&&row.fetch===1),'Canonical transport must be present');
-assert.ok(transportOwners.some(row=>row.path==='src/App.tsx'&&row.save===1),'Canonical workspace save owner must be present');
-assert.deepEqual(transportOwners.filter(row=>row.save).map(row=>row.path),['src/App.tsx'],'No duplicate workspace save owners');
+assert.ok(transportOwners.some(row=>row.path==='src/services/workspaceClient.ts'&&row.save===1),'Canonical workspace save owner must be present');
+assert.deepEqual(transportOwners.filter(row=>row.save).map(row=>row.path),['src/services/workspaceClient.ts'],'No duplicate workspace save owners');
+
+// Public token-based report intentionally does not carry an authenticated session.
+assert.deepEqual(transportOwners.filter(row=>row.fetch).map(row=>row.path),['src/components/ClientReportPage.tsx','src/services/sessionRequest.ts']);
