@@ -1,17 +1,18 @@
 import {sessionRequest} from './sessionRequest';
 import {validWorkspaceRevision} from '../../shared/workspaceRevision';
 import {KNOWLEDGE_EVENT_TYPES} from '../../shared/knowledge';
-import {apiRequest,getStoredToken,ApiRequestError} from './authService';
+import {apiRequest,ApiRequestError} from './authService';
+import {captureFeatureSession} from './featureSession';
 import type {KnowledgeSource,KnowledgeChunk,WebsiteImportRun} from '../../shared/knowledge';
 const base=(company:string)=>`/api/companies/${encodeURIComponent(company)}/knowledge/sources`;
 function collection(data:any,company:string):KnowledgeSource[]{if(data?.success!==true||data.companyId!==company||!Array.isArray(data.sources)||data.sources.some((row:any)=>row.companyId!==company))throw new Error('Source acknowledgement unconfirmed. Reload source list.');return data.sources;}
 export async function listSources(company:string,signal?:AbortSignal){return collection(await apiRequest(base(company),{signal}),company);}
-export async function uploadSource(company:string,file:File){const form=new FormData();form.append('file',file);const token=getStoredToken();const response=await sessionRequest(base(company),{method:'POST',body:form,signal:AbortSignal.timeout(15000)});const data=await response.json();if(token!==getStoredToken())throw new Error('Session changed during upload');if(!response.ok)throw new Error('Upload unavailable or unconfirmed. Reload sources before retrying.');return collection(data,company);}
+export async function uploadSource(company:string,file:File,signal?:AbortSignal){const form=new FormData();form.append('file',file);const deadline=signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000),session=captureFeatureSession(deadline);const response=await sessionRequest(base(company),{method:'POST',body:form,signal:deadline});const data=await response.json();session.assertCurrent();if(!response.ok)throw new Error('Upload unavailable or unconfirmed. Reload sources before retrying.');return collection(data,company);}
 export async function sourceCommand(company:string,source:KnowledgeSource,command:'approve'|'withdraw'|'retry'|'delete'){
  return collection(await apiRequest(base(company)+'/'+encodeURIComponent(source.id)+(command==='delete'?'':'/'+(command==='withdraw'?'withdraw-approval':command)),{method:command==='delete'?'DELETE':'POST',body:JSON.stringify({expectedVersion:source.version})}),company);
 }
 export async function previewSource(company:string,id:string):Promise<{source:KnowledgeSource;chunks:KnowledgeChunk[]}>{const data:any=await apiRequest(base(company)+'/'+encodeURIComponent(id)+'/preview');if(data?.success!==true||data.companyId!==company||data.source?.companyId!==company||data.source.id!==id||!Array.isArray(data.chunks))throw new Error('Preview unavailable');return data;}
-export async function downloadSource(company:string,source:KnowledgeSource){const token=getStoredToken(),response=await sessionRequest(base(company)+'/'+encodeURIComponent(source.id)+'/download',{signal:AbortSignal.timeout(15000)});if(!response.ok)throw new Error('Download unavailable');const blob=await response.blob();if(token!==getStoredToken())throw new Error('Session changed during download');const url=URL.createObjectURL(blob);try{const link=document.createElement('a');link.href=url;link.download=source.filename;link.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}}
+export async function downloadSource(company:string,source:KnowledgeSource,signal?:AbortSignal){const deadline=signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000),session=captureFeatureSession(deadline),response=await sessionRequest(base(company)+'/'+encodeURIComponent(source.id)+'/download',{signal:deadline});if(!response.ok)throw new Error('Download unavailable');const blob=await response.blob();session.assertCurrent();const url=URL.createObjectURL(blob);try{const link=document.createElement('a');link.href=url;link.download=source.filename;link.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}}
 
 export class WebsiteImportSetupError extends Error{}
 export async function importRegisteredWebsite(company:string){
