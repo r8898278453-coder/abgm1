@@ -1808,6 +1808,62 @@ export async function saveCompanyDataPayload(companyId: string, payload: any): P
   return true;
 }
 
+/**
+ * Update only a tracked competitor, without replacing a stale copy of the tenant payload.
+ * The expected snapshot prevents a late worker from overwriting a newer edit or refresh.
+ */
+export async function updateTrackedCompetitorSnapshot(
+  companyId: string,
+  competitorId: string,
+  expectedSnapshot: string,
+  patch: Record<string, unknown>
+): Promise<'UPDATED' | 'CHANGED' | 'CONFLICT'> {
+  const merge = (payload: DbCompanyData | null): DbCompanyData | null => {
+    if (!Array.isArray(payload?.competitors)) return null;
+    const index = payload.competitors.findIndex((c) => c?.id === competitorId && !c.isSelf);
+    if (index < 0 || JSON.stringify(payload.competitors[index]) !== expectedSnapshot) return null;
+    const competitors = [...payload.competitors];
+    // Keep the tracked ID and name authoritative, even if a caller supplies them in a patch.
+    const current = competitors[index];
+    competitors[index] = { ...current, ...patch, id: current.id, name: current.name };
+    return { ...payload, competitors };
+  };
+
+  const db = await getDbPool();
+  if (db) {
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const [rows]: any = await db.query(
+          'SELECT data_payload FROM company_profiles_data WHERE company_id = ? LIMIT 1',
+          [companyId]
+        );
+        if (!rows?.length) return 'CHANGED';
+        const original = rows[0].data_payload;
+        const updated = merge(JSON.parse(original));
+        if (!updated) return 'CHANGED';
+        const next = JSON.stringify(updated);
+        if (next === original) return 'UPDATED';
+        const [result] = await db.query<mysql.ResultSetHeader>(
+          'UPDATE company_profiles_data SET data_payload = ? WHERE company_id = ? AND CAST(data_payload AS BINARY) = CAST(? AS BINARY)',
+          [next, companyId, original]
+        );
+        if (result.affectedRows === 1) return 'UPDATED';
+      }
+      return 'CONFLICT';
+    } catch (err: any) {
+      handleDbError('updateTrackedCompetitorSnapshot', err);
+      // A real database write failure must never be treated as an in-memory success.
+      throw err;
+    }
+  }
+
+  assertNotProductionFallback('updateTrackedCompetitorSnapshot');
+  const updated = merge(inMemoryCompanyData[companyId] || null);
+  if (!updated) return 'CHANGED';
+  inMemoryCompanyData[companyId] = updated;
+  return 'UPDATED';
+}
+
 // ---------------- LEADS MANAGEMENT ---------------- //
 
 export async function getAllLeads(companyId?: string): Promise<DbLead[]> {
@@ -4515,6 +4571,7 @@ export async function getCompetitorObservationHistory(
           raw_payload: r.raw_payload,
         }));
       }
+      return [];
     }
   } catch (err: any) {
     handleDbError('getCompetitorObservationHistory', err);
