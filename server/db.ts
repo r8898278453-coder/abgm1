@@ -1,3 +1,4 @@
+import {ownerReviewBinding,ownerReviewName,readGoogleOwnerReviews} from './googleOwnerReviews';
 import {encryptCredential,decryptCredential,encryptCredentialsObject,decryptCredentialsObject} from './core/credentialVault';
 export {encryptCredential,decryptCredential,encryptCredentialsObject,decryptCredentialsObject} from './core/credentialVault';
 import {getDbPool,getDbStatus,isProductionDatabaseMode,assertNotProductionFallback,handleDbError,databaseConnectionDiagnostic} from './core/databasePool';
@@ -3831,4 +3832,35 @@ export async function deferJob(id:string,reason:PauseReason,lease?:QueueLease):P
  job.deferrals=(job.deferrals || 0)+(job.status==='RUNNING'?1:0);
  job.status='RETRY_WAIT';job.scheduled_for=new Date(Date.now()+60000).toISOString();job.error_message=reason;
  job.locked_at=null;job.locked_by=null;job.updated_at=new Date().toISOString();return {...job};
+}
+
+/** Explicit owner-API sync: network outside SQL; recheck current actor and credential binding at commit. */
+export async function syncGoogleOwnerReviews(company:string,user:DbUser,transport:typeof fetch=fetch):Promise<{status:'NOT_CONFIGURED'|'SYNCED';inserted:number}>{
+ const integration=await getCompanyIntegration(company,'google_gmb_oauth');
+ if(!integration)return {status:'NOT_CONFIGURED',inserted:0};
+ const binding=ownerReviewBinding(company,integration);
+ if(!binding)throw Error('GBP_OWNER_ACCESS_UNAVAILABLE');
+ const db=await getDbPool();if(!db)throw Error('GBP_REVIEW_STORAGE_UNAVAILABLE');
+ const reviews=await readGoogleOwnerReviews(binding,transport);
+ return withSqlTransactionConnection(db,async connection=>{
+  const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
+  if(owners.length!==1||owners[0].id!==company)throw Error('GBP_REVIEW_WORKSPACE_CHANGED');
+  const [users]:any=await connection.query('SELECT id,is_platform_admin FROM users WHERE id=?',[user.id]);
+  if(users.length!==1||! (await agencyClientAccess(connection,{id:user.id,is_platform_admin:Number(users[0].is_platform_admin)===1},company,'manage')).authorized)throw Error('GBP_REVIEW_ACCESS_CHANGED');
+  const [rows]:any=await connection.query("SELECT company_id,provider,status,credentials FROM company_integrations WHERE company_id=? AND provider='google_gmb_oauth' FOR UPDATE",[company]);
+  if(rows.length!==1)throw Error('GBP_REVIEW_BINDING_CHANGED');
+  const row=rows[0],current=ownerReviewBinding(company,{...row,credentials:decryptCredentialsObject(typeof row.credentials==='string'?JSON.parse(row.credentials):row.credentials||{})});
+  if(!current||current.account!==binding.account||current.location!==binding.location||current.token!==binding.token)throw Error('GBP_REVIEW_BINDING_CHANGED');
+  let inserted=0;
+  for(const review of reviews){
+   if(!ownerReviewName(current,review.name))throw Error('GBP_REVIEW_RESOURCE_INVALID');
+   const [existing]:any=await connection.query("SELECT id FROM reviews WHERE company_id=? AND source='google_verified' AND BINARY external_review_id=? LIMIT 2",[company,review.name]);
+   if(existing.length>1)throw Error('GBP_REVIEW_DUPLICATE');
+   if(existing.length)continue; // Never overwrite a saved reply draft or previously recorded evidence.
+   await connection.query("INSERT INTO reviews(id,company_id,author,rating,date,content,sentiment,topic,is_operational_issue,replied,reply_text,reply_date,reply_status,source,provenance_status,external_review_id,retrieved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW())",[
+    'rev_gbp_'+crypto.randomUUID().replaceAll('-',''),company,review.author,review.rating,review.date,review.content,review.rating===null?null:review.rating>=4?'positive':review.rating===3?'neutral':'negative','Google Review',review.rating!==null&&review.rating<=2?1:0,review.replyText?1:0,review.replyText,review.replyDate,review.replyText?'GOOGLE_VERIFIED':null,'google_verified','GOOGLE_VERIFIED',review.name]);
+   inserted++;
+  }
+  await connection.commit();return {status:'SYNCED' as const,inserted};
+ });
 }
