@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import type {JobExecutionResult} from './jobQueueService';
 import crypto from 'node:crypto';
 import type {Pool,PoolConnection} from 'mysql2/promise';
@@ -22,7 +23,7 @@ async function reconcileInterrupted(connection:PoolConnection,source:any,job:any
 
 /** Source admission, queue intent, source history and queue outbox commit together. */
 export async function enqueueKnowledgeExtraction(company:string,id:string,pool:Pool,expectedVersion?:string,actor='system'):Promise<void>{
- const connection=await pool.getConnection();try{await connection.beginTransaction();await enqueueKnowledgeExtractionInTransaction(connection,company,id,expectedVersion,actor);await connection.commit();}catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ return withSqlTransactionConnection(pool,async connection=>{await enqueueKnowledgeExtractionInTransaction(connection,company,id,expectedVersion,actor);await connection.commit();});
 }
 /** Caller must own a transaction; source admission joins its atomic effect. */
 export async function enqueueKnowledgeExtractionInTransaction(connection:PoolConnection,company:string,id:string,expectedVersion?:string,actor='system'):Promise<void>{
@@ -41,8 +42,7 @@ const [rows]:any=await connection.query("SELECT *,CAST(revision AS CHAR) version
 }
 
 async function claimSource(pool:Pool,job:DbJobQueue,lease:QueueLease){
- const connection=await pool.getConnection();try{
-  await connection.beginTransaction();
+ return withSqlTransactionConnection(pool,async connection=>{
   const [owned]:any=await connection.query("SELECT id FROM job_queue WHERE id=? AND company_id=? AND job_type='knowledge_extract' AND status='RUNNING' AND locked_by=? AND attempts=? AND locked_at>=DATE_SUB(NOW(),INTERVAL 5 MINUTE) FOR UPDATE",[job.id,job.company_id,lease.workerId,lease.attempt]);
   if(owned.length!==1)throw new KnowledgeError(409,'JOB_LEASE_LOST');
   const input=job.payload;if(typeof input?.sourceId!=='string'||input.sourceId.length>64||!validWorkspaceRevision(input.sourceVersion))throw new KnowledgeError(400,'SOURCE_JOB_PAYLOAD_INVALID');
@@ -57,7 +57,7 @@ async function claimSource(pool:Pool,job:DbJobQueue,lease:QueueLease){
   await connection.query("UPDATE knowledge_sources SET extraction_state='PROCESSING',extraction_code=NULL,extracted_text=NULL,chunks_json=NULL,approved_by=NULL,approved_at=NULL,revision=?,claimed_at=NOW(),extraction_attempt=? WHERE company_id=? AND id=?",[version,lease.attempt,job.company_id,input.sourceId]);
   await appendKnowledgeHistory(connection,job.company_id,input.sourceId,'KNOWLEDGE_EXTRACTION_STARTED',version,'PROCESSING','system',{jobId:job.id,attempt:lease.attempt});await connection.commit();
   return{version,contentSha:source.content_sha,filename:source.filename,bytes,website:source.source_url?{url:source.source_url,fetchedAtMs:Number(source.fetched_at_ms),contentType:source.media_type}:undefined};
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
 
 export async function executeKnowledgeExtractionJob(pool:Pool,job:DbJobQueue,extract:typeof extractKnowledge=extractKnowledge):Promise<JobExecutionResult>{
@@ -90,10 +90,9 @@ export async function recoverKnowledgeIngestion(pool:Pool,canStart:()=>boolean=(
  for(const row of rows){if(!canStart())break;try{await enqueueKnowledgeExtraction(row.company_id,row.id,pool,row.version);}catch{/* Concurrent admission is harmless; unchanged originals remain visible for later recovery. */}}
  if(!canStart())return;
  const [interrupted]:any=await withReadOnlySqlDeadline(pool,sql=>sql.query("SELECT s.id,s.company_id,s.extraction_job_id FROM knowledge_sources s JOIN job_queue j ON j.id=s.extraction_job_id AND j.company_id=s.company_id WHERE s.extraction_state IN ('QUEUED','PROCESSING') AND j.status IN ('FAILED','CANCELLED') ORDER BY s.updated_at,s.id LIMIT 5"));
- for(const row of interrupted){if(!canStart())break;const connection=await pool.getConnection();try{
-  await connection.beginTransaction();const [jobs]:any=await connection.query("SELECT status,attempts,error_message FROM job_queue WHERE id=? AND company_id=? AND status IN ('FAILED','CANCELLED') FOR UPDATE",[row.extraction_job_id,row.company_id]);
+ for(const row of interrupted){if(!canStart())break;await withSqlTransactionConnection(pool,async connection=>{const [jobs]:any=await connection.query("SELECT status,attempts,error_message FROM job_queue WHERE id=? AND company_id=? AND status IN ('FAILED','CANCELLED') FOR UPDATE",[row.extraction_job_id,row.company_id]);
   const [sources]:any=await connection.query("SELECT CAST(revision AS CHAR) version FROM knowledge_sources WHERE id=? AND company_id=? AND extraction_job_id=? AND extraction_state IN ('QUEUED','PROCESSING') FOR UPDATE",[row.id,row.company_id,row.extraction_job_id]);
-  if(jobs.length!==1||sources.length!==1||BigInt(sources[0].version)>=maxRevision){await connection.rollback();continue;}
+  if(jobs.length!==1||sources.length!==1||BigInt(sources[0].version)>=maxRevision){await connection.rollback();return;}
   await reconcileInterrupted(connection,{...row,version:sources[0].version},jobs[0]);await connection.commit();
- }catch{await connection.rollback();}finally{connection.release();}}
+ },async()=>undefined);}
 }
