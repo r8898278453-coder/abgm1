@@ -1409,7 +1409,7 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
     reply_text: review.reply_text || undefined,
     reply_date: review.reply_date || undefined,
     source: review.source || 'manual',
-    provenance_status: (review as any).provenance_status || (review.source === 'google' ? 'GOOGLE_VERIFIED' : review.source === 'facebook' ? 'FACEBOOK_VERIFIED' : 'USER_ENTERED'),
+    provenance_status: review.provenance_status || 'USER_ENTERED',
     created_at: new Date().toISOString(),
   };
 
@@ -1417,8 +1417,8 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
     const db = await getDbPool();
     if (db) {
       await db.query(
-        `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, reply_text, reply_date, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, reply_text, reply_date, source, provenance_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           newReview.id,
           newReview.company_id || null,
@@ -1434,6 +1434,7 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
           newReview.reply_text || null,
           newReview.reply_date || null,
           newReview.source,
+          newReview.provenance_status,
         ]
       );
       return newReview;
