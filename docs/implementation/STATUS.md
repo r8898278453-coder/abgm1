@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-12-10 IST. Do not edit counts manually; run np
 
 Schema target: 069_sales_prospect_email_approvals; 114 canonical tables. Registered default regression programs: 175 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 76 / 4 / 1 / 12.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 77 / 4 / 1 / 11.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -14,7 +14,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | --- | ---: | ---: | ---: | ---: |
 | P00 | 5 | 0 | 1 | 0 |
 | P01 | 10 | 0 | 0 | 0 |
-| P02 | 7 | 0 | 0 | 1 |
+| P02 | 8 | 0 | 0 | 0 |
 | P03 | 6 | 1 | 0 | 0 |
 | P04 | 9 | 0 | 0 | 0 |
 | P05 | 7 | 2 | 0 | 2 |
@@ -34,7 +34,7 @@ A gate is accepted only when its own tracker status is validated and its require
 
 - P00-06: validated — Baseline and contract-decision gate.
 - P01-10: validated — Reliability and isolation gate.
-- P02-08: planned — Canonical architecture compatibility gate.
+- P02-08: validated — Canonical architecture compatibility gate.
 - P03-07: validated — Agency and client isolation gate.
 - P04-03: validated — Implement PDF TXT Markdown DOCX extraction and OCR gate.
 - P04-09: validated — Business memory and onboarding gate.
@@ -75,14 +75,14 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P02-05 | validated | Implement session revocation CSRF and persistent limit policy | — |
 | P02-06 | validated | Create canonical integration registry and legacy alias mapping | — |
 | P02-07 | validated | Implement reusable OAuth lifecycle and safe network primitives | — |
-| P02-08 | planned | Canonical architecture compatibility gate | — |
-| P03-01 | validated | Add agency memberships and backfill existing owners | P02-08 |
-| P03-02 | in_progress | Apply canonical RBAC to every tenant operation | P02-08 |
-| P03-03 | validated | Persist locations geography locale and client lifecycle under fixed IST policy | P02-08, P03-02 |
-| P03-04 | validated | Replace local agency branch UI and establish scoped app shell | P02-08 |
-| P03-05 | validated | Define capability packs goals and operational limits | P02-08 |
-| P03-06 | validated | Secure PWA and client browser storage boundaries | P02-08 |
-| P03-07 | validated | Agency and client isolation gate | P02-08 |
+| P02-08 | validated | Canonical architecture compatibility gate | — |
+| P03-01 | validated | Add agency memberships and backfill existing owners | — |
+| P03-02 | in_progress | Apply canonical RBAC to every tenant operation | — |
+| P03-03 | validated | Persist locations geography locale and client lifecycle under fixed IST policy | P03-02 |
+| P03-04 | validated | Replace local agency branch UI and establish scoped app shell | — |
+| P03-05 | validated | Define capability packs goals and operational limits | — |
+| P03-06 | validated | Secure PWA and client browser storage boundaries | — |
+| P03-07 | validated | Agency and client isolation gate | — |
 | P04-01 | validated | Implement private source storage and truthful ingestion runs | — |
 | P04-02 | validated | Implement bounded website importer and extracted fact provenance | — |
 | P04-03 | validated | Implement PDF TXT Markdown DOCX extraction and OCR gate | — |
