@@ -14,6 +14,8 @@ import {
   createInternalCampaign,
   createUser,
   createCompany,
+  saveCompanyDataPayload,
+  getCompetitorObservationHistory,
 } from '../server/db';
 import { executeJob, tickJobQueue } from '../server/jobQueueService';
 import { runSchedulerTick } from '../server/scheduler';
@@ -35,6 +37,27 @@ async function main() {
   const testRunId = Date.now();
   const testCompanyId = `comp_p1_queue_${testRunId}`;
   const testCompanyBId = `comp_p1_queue_isolated_${testRunId}`;
+
+  const queueOwner = await createUser({
+    email: `queue_owner_${testRunId}@example.test`,
+    password: 'QueueTestPassword123!',
+    full_name: 'Queue Test Owner',
+    role: 'owner',
+  });
+  await createCompany({
+    id: testCompanyId, user_id: queueOwner.id, name: 'Queue Test Tenant',
+    category: 'Testing', city: 'Pune',
+  });
+  await createCompany({
+    id: testCompanyBId, user_id: queueOwner.id, name: 'Other Queue Tenant',
+    category: 'Testing', city: 'Mumbai',
+  });
+  await saveCompanyDataPayload(testCompanyId, {
+    competitors: [{ id: 'queue_regression_competitor', name: 'Queue regression competitor' }],
+  });
+  await saveCompanyDataPayload(testCompanyBId, {
+    competitors: [{ id: 'foreign_competitor', name: 'Foreign tenant competitor' }],
+  });
 
   // Regression coverage for worker-level tenant isolation and provider truth.
   await runTest('Publishing worker rejects a post owned by another tenant', async () => {
@@ -94,6 +117,21 @@ async function main() {
     const persisted = await getJobById(job.id);
     assert.strictEqual(persisted?.status, 'FAILED');
     assert.strictEqual(persisted?.error_message, 'COMPETITOR_PROVIDER_NOT_CONFIGURED');
+  });
+
+  await runTest('Competitor queue cannot scan another tenant tracked competitor', async () => {
+    const job = await enqueueJob({
+      company_id: testCompanyId,
+      job_type: 'competitor_scan',
+      payload: { competitorId: 'foreign_competitor', competitorName: 'Foreign tenant competitor' },
+    });
+    const claimed = await claimNextJob('test_worker_foreign_competitor', ['competitor_scan']);
+    assert.ok(claimed);
+    assert.strictEqual(claimed.id, job.id);
+    const result = await executeJob(claimed);
+    assert.strictEqual(result.error, 'TRACKED_COMPETITOR_NOT_FOUND');
+    assert.strictEqual((await getJobById(job.id))?.status, 'FAILED');
+    assert.deepStrictEqual(await getCompetitorObservationHistory(testCompanyId, 'foreign_competitor'), []);
   });
 
   // --------------------------------------------------------------------------
