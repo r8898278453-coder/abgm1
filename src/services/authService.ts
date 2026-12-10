@@ -167,10 +167,10 @@ export async function createCompanyApi(data: {
   phone?: string;
   website?: string;
   google_place_id?: string;
-}): Promise<CompanyRecord> {
+},signal?:AbortSignal): Promise<CompanyRecord> {
   const res = await apiRequest<{ success: boolean; company: CompanyRecord }>('/api/companies', {
     method: 'POST',
-    body: JSON.stringify(data),
+    body: JSON.stringify(data),signal,
   });
   if(res.success!==true||typeof res.company?.id!=='string'||!res.company.id||res.company.id.length>64)throw new Error('Company creation acknowledgement unconfirmed');
   return res.company;
