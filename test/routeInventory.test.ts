@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {assertUniqueRoutes,inventoryRoutes} from '../server/scripts/routeInventory';
+import {assertUniqueRoutes,inventoryRoutes,assertRouteCompatibility} from '../server/scripts/routeInventory';
 assert.throws(()=>assertUniqueRoutes([{method:'GET',path:'/api/items/:id',owner:'first'},{method:'GET',path:'/api/items/:itemId/',owner:'second'}]),/ROUTE_COLLISION/);
 const chain=await inventoryRoutes("app.post(['/a'],limit,requireAiWorkspace({}));app.post('/a',()=>{});",async()=>({}));assert.equal(chain.routes.filter(row=>row.kind==='middleware-chain').length,1);
 const test=await inventoryRoutes("import {registerFixture} from './server/fixture'; app.get(['/a','/b'],()=>{throw Error('handler ran')});registerFixture(app,{});",async()=>({registerFixture:(app:any)=>{for(const method of ['get','post'])app[method]('/fixture',()=>{throw Error('handler ran');});}}));assert.equal(test.routes.length,4);assert.equal(test.registrationCount,1);
@@ -11,3 +11,16 @@ await assert.rejects(inventoryRoutes("import{registerFixture}from'./server/fixtu
 const source=await readFile('server.ts','utf8'),actual=await inventoryRoutes(source,module=>import(pathToFileURL(path.resolve(module+'.ts')).href));assert.ok(actual.routes.length>100);assert.ok(actual.registrationCount>20);assert.equal(actual.routes.filter(row=>row.method==='POST'&&row.path==='/api/companies/:id/competitors').length,1);
 const recorded=JSON.parse(await readFile('docs/implementation/evidence/route-contract-inventory.json','utf8'));assert.deepEqual(actual.routes,recorded.routes,'Review and regenerate the route inventory after endpoint ownership changes.');
 console.log('Route contracts: source inline arrays, dynamic module registrations, param-alias collisions, unresolved declarations and registration side effects checked; no request handlers executed.');
+
+const frozen=JSON.parse(await readFile('docs/implementation/evidence/p02-route-surface-baseline.json','utf8'));
+assert.equal(frozen.sourceCommit,'33f024ddad8c7ac131a30f574e8ee54bbff84c25');assert.equal(frozen.contracts.length,323);
+assertRouteCompatibility(actual.routes,frozen.contracts);
+const fixture=[{method:'GET',path:'/api/fixture',owner:'new-owner'}];assertRouteCompatibility(fixture,['GET /api/fixture handler']);
+assert.throws(()=>assertRouteCompatibility(fixture,['POST /api/fixture handler']),/ROUTE_COMPATIBILITY_DRIFT/);
+assert.throws(()=>assertRouteCompatibility(fixture,['GET /api/old-fixture handler']),/ROUTE_COMPATIBILITY_DRIFT/);
+assert.throws(()=>assertRouteCompatibility([{...fixture[0],kind:'middleware-chain'}],['GET /api/fixture handler']),/ROUTE_COMPATIBILITY_DRIFT/);
+assert.throws(()=>assertRouteCompatibility(fixture,[]),/ROUTE_BASELINE_INVALID/);
+const inline=actual.routes.filter(row=>row.owner==='server.ts'&&row.kind!=='middleware-chain'&&row.path!=='*');
+assert.equal(inline.length,10);assert.ok(inline.every(row=>/^\\/api\\/(?:razorpay\\/|invoices\\/|companies\\/:id\\/(?:invoices|subscription)(?:\\/|$))/.test(row.path)));
+for(const route of actual.routes.filter(row=>row.kind==='middleware-chain'))assert.equal(actual.routes.filter(row=>row.kind!=='middleware-chain'&&row.method===route.method&&row.path===route.path).length,1);
+console.log('P02 compatibility: 323 original route method/path/role contracts unchanged; explicit billing/SPA exceptions and unique terminal AI handlers verified.');
