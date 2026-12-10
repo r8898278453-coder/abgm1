@@ -1,3 +1,4 @@
+import {queuedActorAllowed} from './queueActorPolicy';
 import {withSqlTransactionConnection} from './core/transactions';
 import type {JobExecutionResult} from './jobQueueService';
 import crypto from 'node:crypto';
@@ -15,7 +16,7 @@ const maxRevision=18446744073709551615n;
 
 async function reconcileInterrupted(connection:PoolConnection,source:any,job:any){
  if(BigInt(source.version)>=maxRevision)throw new KnowledgeError(409,'SOURCE_REVISION_EXHAUSTED');
- const version=String(BigInt(source.version)+1n),code=job.error_message==='SOURCE_CONTENT_CHANGED'?'SOURCE_CONTENT_CHANGED':job.status==='CANCELLED'?'INGESTION_CANCELLED':'INGESTION_INTERRUPTED';
+ const version=String(BigInt(source.version)+1n),code=job.error_message==='QUEUE_ACTOR_REVOKED'?'QUEUE_ACTOR_REVOKED':job.error_message==='SOURCE_CONTENT_CHANGED'?'SOURCE_CONTENT_CHANGED':job.status==='CANCELLED'?'INGESTION_CANCELLED':'INGESTION_INTERRUPTED';
  const [write]:any=await connection.query("UPDATE knowledge_sources SET extraction_state='FAILED',extraction_code=?,revision=?,claimed_at=NULL WHERE id=? AND company_id=? AND extraction_job_id=? AND revision=CAST(? AS UNSIGNED)",[code,version,source.id,source.company_id,source.extraction_job_id,source.version]);
  if(write.affectedRows!==1)throw new KnowledgeError(409,'SOURCE_EXTRACTION_CHANGED');
  await appendKnowledgeHistory(connection,source.company_id,source.id,'KNOWLEDGE_EXTRACTION_SETTLED',version,'FAILED','system',{jobId:source.extraction_job_id,attempt:Number(job.attempts)});return version;
@@ -45,6 +46,7 @@ async function claimSource(pool:Pool,job:DbJobQueue,lease:QueueLease){
  return withSqlTransactionConnection(pool,async connection=>{
   const [owned]:any=await connection.query("SELECT id FROM job_queue WHERE id=? AND company_id=? AND job_type='knowledge_extract' AND status='RUNNING' AND locked_by=? AND attempts=? AND locked_at>=DATE_SUB(NOW(),INTERVAL 5 MINUTE) FOR UPDATE",[job.id,job.company_id,lease.workerId,lease.attempt]);
   if(owned.length!==1)throw new KnowledgeError(409,'JOB_LEASE_LOST');
+  if(!await queuedActorAllowed(connection,job))throw new KnowledgeError(403,'QUEUE_ACTOR_REVOKED');
   const input=job.payload;if(typeof input?.sourceId!=='string'||input.sourceId.length>64||!validWorkspaceRevision(input.sourceVersion))throw new KnowledgeError(400,'SOURCE_JOB_PAYLOAD_INVALID');
   const [rows]:any=await connection.query('SELECT *,CAST(revision AS CHAR) version FROM knowledge_sources WHERE company_id=? AND id=? FOR UPDATE',[job.company_id,input.sourceId]);
   if(rows.length!==1)throw new KnowledgeError(404,'SOURCE_NOT_FOUND');const source=rows[0];const bytes=originalKnowledgeBytes(source);
@@ -69,6 +71,7 @@ export async function executeKnowledgeExtractionJob(pool:Pool,job:DbJobQueue,ext
   if(!['EXTRACTED','FAILED','UNSUPPORTED','NEEDS_OCR'].includes(outcome.state)||outcome.state==='EXTRACTED'&&(!outcome.text?.trim()||!outcome.chunks.length))throw new KnowledgeError(400,'SOURCE_OUTCOME_INVALID');
   const result={sourceId:job.payload.sourceId,sourceVersion:String(BigInt(source.version)+1n),state:outcome.state,code:outcome.code};
   const project=async(connection:PoolConnection)=>{
+   if(!await queuedActorAllowed(connection,job))throw new KnowledgeError(403,'QUEUE_ACTOR_REVOKED');
    const [write]:any=await connection.query("UPDATE knowledge_sources SET extraction_state=?,extraction_code=?,extracted_text=?,chunks_json=?,revision=revision+1,claimed_at=NULL WHERE company_id=? AND id=? AND revision=CAST(? AS UNSIGNED) AND extraction_state='PROCESSING' AND extraction_job_id=? AND extraction_attempt=? AND content_sha=? AND CAST(content_sha AS BINARY)=CAST(SHA2(content_bytes,256) AS BINARY) AND byte_size=OCTET_LENGTH(content_bytes)",[outcome.state,outcome.code,outcome.text,outcome.chunks.length?JSON.stringify(outcome.chunks):null,job.company_id,job.payload.sourceId,source.version,job.id,lease.attempt,source.contentSha]);
    if(write.affectedRows!==1)throw new KnowledgeError(409,'SOURCE_EXTRACTION_CHANGED');
    await appendKnowledgeHistory(connection,job.company_id,job.payload.sourceId,'KNOWLEDGE_EXTRACTION_SETTLED',result.sourceVersion,outcome.state,'system',{jobId:job.id,attempt:lease.attempt});
