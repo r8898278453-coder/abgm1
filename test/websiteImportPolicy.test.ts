@@ -57,3 +57,26 @@ for(const [provider,url] of fixedAdapterCases){
  assert.equal(calls,1);
 }
 console.log('Existing fixed provider adapters: Meta, Places, Telegram, SerpAPI and DataForSEO refuse redirects and foreign origins without a second dispatch.');
+
+const moreFixedAdapters=[
+ ['googlePlacesSearch','https://maps.googleapis.com/maps/api/place/findplacefromtext/json?input=fixture'],
+ ['serpSearch','https://serpapi.com/search.json?q=fixture'],
+ ['resendSend','https://api.resend.com/emails'],
+ ['resendKeys','https://api.resend.com/api-keys'],
+ ['resendDomain','https://api.resend.com/domains/fixture'],
+ ['sendgridSend','https://api.sendgrid.com/v3/mail/send'],
+ ['sendgridProfile','https://api.sendgrid.com/v3/user/profile'],
+ ['postmarkSend','https://api.postmarkapp.com/email'],
+ ['postmarkServer','https://api.postmarkapp.com/server'],
+ ['whatsappMediaFacebook','https://lookaside.fbsbx.com/whatsapp_business/attachments/fixture'],
+ ['whatsappMedia','https://lookaside.whatsapp.net/whatsapp_business/attachments/fixture'],
+] as const;
+for(const [provider,url] of moreFixedAdapters){
+ let calls=0;
+ const fixture:typeof fetch=async(input,options)=>{calls++;assert.equal(String(input),url);assert.equal(options?.redirect,'error');assert.ok(options?.signal);return new Response(null,{status:308,headers:{Location:'https://127.0.0.1/private'}});};
+ await assert.rejects(fixedProviderRequest(provider,url,{headers:{Authorization:'Bearer fixture'},redirect:'follow'},fixture),/PROVIDER_REDIRECT_REFUSED/);
+ assert.equal(calls,1);
+ await assert.rejects(fixedProviderRequest(provider,url.replace(new URL(url).hostname,'foreign.invalid'),{},fixture),/PROVIDER_URL_REFUSED/);
+ assert.equal(calls,1);
+}
+console.log('Rank, email and private media transport: fixed origins and redirect refusal verified without live provider calls.');
