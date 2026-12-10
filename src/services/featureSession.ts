@@ -16,3 +16,6 @@ export function subscribeFeatureSession(listener:()=>void){
  window.addEventListener('storage',storage);window.addEventListener(FEATURE_SESSION_EVENT,listener);
  return()=>{window.removeEventListener('storage',storage);window.removeEventListener(FEATURE_SESSION_EVENT,listener);};
 }
+
+/** Capture a request identity without retaining or exposing credentials. */
+export function captureFeatureSession(signal?:AbortSignal){const revision=featureSessionRevision();const isCurrent=()=>!signal?.aborted&&featureSessionRevision()===revision;return {isCurrent,assertCurrent(){if(!isCurrent())throw new Error('Session changed or request cancelled');}};}
