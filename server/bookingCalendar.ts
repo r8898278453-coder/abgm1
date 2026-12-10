@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import { calendarSlotConflicts, readCalendarSlotPolicy } from './calendarSlotPolicy';
 import { latestBookingEvidence } from './bookingEvidence';
 import { ensureCalendarOAuth } from './calendarOAuth';
@@ -45,7 +46,7 @@ export function googleCalendarRequest(binding: GoogleCalendarBinding): RequestIn
 export async function readGoogleCalendarEvent(binding: GoogleCalendarBinding, eventId: string, transport: typeof fetch) {
   const url = googleCalendarEventUrl(binding, eventId);
   url.searchParams.set('fields','id,etag,status,start(dateTime),end(dateTime),extendedProperties(private),reminders,attendees(self),recurringEventId,recurrence');
-  return calendarProviderJson(await transport(url, googleCalendarRequest(binding)));
+  return calendarProviderJson(await fixedProviderRequest('googleCalendar',url,googleCalendarRequest(binding),transport));
 }
 export async function readCreatedCalendarEvent(sql: ReadOnlySql, company: string, lead: string, eventId: string) {
   const [rows] = await sql.query(
@@ -114,14 +115,14 @@ export async function observeCalendar(
         end <= start || end - start > DAY_MS + 2 * maximumPadding || end > now + 60 * DAY_MS + maximumPadding) {
         throw new SalesError(400, 'CALENDAR_WINDOW_INVALID');
       }
-      const response = await transport(new URL(CALENDAR_API + '/freeBusy'), {
+      const response = await fixedProviderRequest('googleCalendar',new URL(CALENDAR_API + '/freeBusy'), {
         ...request, method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           timeMin: new Date(start).toISOString(), timeMax: new Date(end).toISOString(),
           timeZone: 'UTC', items: [{ id: binding.calendarId }],
         }),
-      });
+      },transport);
       const body = await calendarProviderJson(response);
       if (calendarProviderDate(body?.timeMin) !== start || calendarProviderDate(body?.timeMax) !== end ||
           !body?.calendars || !Object.hasOwn(body.calendars, binding.calendarId)) {
@@ -149,7 +150,7 @@ export async function observeCalendar(
 
     const url = googleCalendarEventUrl(binding, command.eventId);
     url.searchParams.set('fields', 'id,status,start(dateTime),end(dateTime)');
-    const response = await transport(url, request);
+    const response = await fixedProviderRequest('googleCalendar',url,request,transport);
     if (response.status === 404 || response.status === 410) throw new SalesError(404, 'CALENDAR_EVENT_NOT_FOUND');
     const body = await calendarProviderJson(response);
     if (body?.id !== command.eventId) throw new SalesError(503, 'CALENDAR_PROVIDER_UNAVAILABLE');
