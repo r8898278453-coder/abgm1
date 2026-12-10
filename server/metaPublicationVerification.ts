@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import type { DbContentPost } from './db';
 import { metaPublishingText } from './metaPublishingText';
 export type MetaCheckStatus='MATCHED'|'MISMATCH'|'UNAVAILABLE'|'STALE';
@@ -18,7 +19,7 @@ export async function verifyMetaPublication(input:{company:string;platform:'face
   if(!Number.isFinite(input.startedAtMs)||input.startedAtMs<=0)return result('UNAVAILABLE','ATTEMPT_TIME_UNAVAILABLE');
   const signal=AbortSignal.timeout(5000);
   async function get(id:string,fields:string){
-    const response=await fetcher(`https://graph.facebook.com/v21.0/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`,{method:'GET',headers:{Authorization:`Bearer ${token}`},signal,redirect:'error'});
+    const response=await fixedProviderRequest('metaGraph',`https://graph.facebook.com/v21.0/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`,{method:'GET',headers:{Authorization:`Bearer ${token}`},signal,redirect:'error'},fetcher);
     if(!response.ok)throw new Error('PROVIDER_UNAVAILABLE');
     const body=await response.json();
     if(!body || body.error || typeof body!=='object')throw new Error('PROVIDER_UNAVAILABLE');
