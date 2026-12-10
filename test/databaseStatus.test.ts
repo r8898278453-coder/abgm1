@@ -47,3 +47,11 @@ assert.equal(await withSqlTransactionConnection(fixturePool,work,async(c,error)=
 assert.deepEqual(events,['acquire','begin','work','rollback','recover','release']);
 events=[];await assert.rejects(withSqlTransactionConnection(fixturePool,work,async()=>{events.push('recover');throw originalError;}),error=>error===originalError);
 assert.deepEqual(events,['acquire','begin','work','rollback','recover','release']);
+
+// Multi-stage provider owners return a continuation, not a nested pool operation while retaining a connection.
+failAt='';events=[];
+const afterCommit=await withSqlTransactionConnection(fixturePool,async c=>{await c.commit();return async()=>{assert.deepEqual(events,['acquire','begin','commit','release']);events.push('reconcile');return 'done';};});
+assert.equal(await afterCommit(),'done');assert.deepEqual(events,['acquire','begin','commit','release','reconcile']);
+events=[];
+const afterRollback=await withSqlTransactionConnection<()=>Promise<string>>(fixturePool,async()=>{throw originalError;},async(c,error)=>{assert.equal(c,connection);assert.equal(error,originalError);return async()=>{assert.deepEqual(events,['acquire','begin','rollback','release']);events.push('reconcile');return 'observed';};});
+assert.equal(await afterRollback(),'observed');assert.deepEqual(events,['acquire','begin','rollback','release','reconcile']);
