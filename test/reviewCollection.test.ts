@@ -16,14 +16,14 @@ assert.equal(reviewCollectionUrl({google_review_url:'https://g.page/r/fixture/re
 const qr=await createReviewQr(url);assert.match(qr.svg,/<svg/);
 const {PNG}=createRequire(import.meta.url)('pngjs');const png=PNG.sync.read(Buffer.from(qr.image.split(',')[1],'base64'));
 assert.equal(jsQR(new Uint8ClampedArray(png.data),png.width,png.height)?.data,url);
-const app=express();app.use(express.json());let writes=0,fail=false,allow=true;
-registerReviewReplyRoutes(app,{validate:validateBody(replyReviewSchema),auth:async req=>req.headers.authorization?{id:'owner'} as any:null,companyForReview:async id=>id==='missing'?null:'A',access:async()=>({authorized:allow,status:403}),remove:async()=>{writes++;if(fail)throw new Error('private-db-secret');return true;},save:async()=>{writes++;if(fail)throw new Error('private-db-secret');return true;}});
+const app=express();app.use(express.json());let writes=0,fail=false,allow=true,role='owner';
+registerReviewReplyRoutes(app,{validate:validateBody(replyReviewSchema),auth:async req=>req.headers.authorization?{id:'owner'} as any:null,companyForReview:async id=>id==='missing'?null:'A',access:async(_,company,operation)=>{assert.equal(company,'A');assert.ok(['write','manage'].includes(operation));return {authorized:allow&&(role==='owner'||role==='staff'&&operation==='write'),status:403};},remove:async()=>{writes++;if(fail)throw new Error('private-db-secret');return true;},save:async()=>{writes++;if(fail)throw new Error('private-db-secret');return true;}});
 let collectionReads=0,collectionWrites=0;
 registerReviewCollectionRoutes(app,{
  getAuthUserFromRequest:async req=>req.headers.authorization?{id:'owner'} as any:null,
- resolveUserCompanyId:async(_,company)=>company==='B'?{status:403,error:'Denied'}:{status:200,companyId:'A'},
+ resolveUserCompanyId:async(_,company,operation)=>{assert.ok(['read','write'].includes(operation!));return company==='B'||role==='viewer'&&operation==='write'?{status:403,error:'Denied'}:{status:200,companyId:'A'};},
  getCompanyReviews:async company=>{assert.equal(company,'A');collectionReads++;return [] as any;},
- createReview:async input=>{assert.equal(input.company_id,'A');collectionWrites++;return {id:'saved-review',...input} as any;}
+ createReview:async input=>{assert.equal(input.company_id,'A');assert.equal(input.provenance_status,'USER_ENTERED');collectionWrites++;return {id:'saved-review',...input} as any;}
 });
 const server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
 try{
@@ -35,10 +35,16 @@ try{
  assert.deepEqual(await (await fetch(reviewBase+'?company_id=A',{headers:{Authorization:'fixture'}})).json(),{success:true,companyId:'A',reviews:[]});
  const create=async(company:string)=>fetch(reviewBase,{method:'POST',headers:{Authorization:'fixture','Content-Type':'application/json'},body:JSON.stringify({...createInput,companyId:company})});
  assert.equal((await create('B')).status,403);const created=await create('A');assert.equal(created.status,201);assert.equal((await created.json()).review.id,'saved-review');assert.equal(collectionReads,1);assert.equal(collectionWrites,1);
+ for(const query of ['?companyId=A&company_id=B','?companyId=A&companyId=B','?companyId='])assert.equal((await fetch(reviewBase+query,{headers:{Authorization:'fixture'}})).status,400);
+ assert.equal((await fetch(reviewBase+'?companyId=B',{method:'POST',headers:{Authorization:'fixture','Content-Type':'application/json'},body:JSON.stringify({...createInput,companyId:'A'})})).status,400);
+ role='viewer';assert.equal((await create('A')).status,403);await post('review/reply',{replyText:'Hello'},403);role='owner';
+ const entered=await fetch(reviewBase,{method:'POST',headers:{Authorization:'fixture','Content-Type':'application/json'},body:JSON.stringify({...createInput,companyId:'A',source:'google',provenance_status:'GOOGLE_VERIFIED'})});assert.equal(entered.status,201);assert.equal((await entered.json()).review.provenance_status,'USER_ENTERED');
+ assert.equal(collectionWrites,2);
  await post('review/reply',{replyText:'Hello'},401,false);await post('missing/reply',{replyText:'Hello'},404);
  await post('review/reply',{replyText:'Hello',companyId:'B'},403);allow=false;await post('review/reply',{replyText:'Hello',companyId:'A'},403);allow=true;
  await post('review/reply',{replyText:' '},400);assert.equal(writes,0);
- const saved=await post('review/reply',{replyText:'Hello',companyId:'A'},200);assert.equal(saved.providerPublication,'NOT_VERIFIED');
+ role='staff';assert.equal((await fetch(reviewBase+'/review',{method:'DELETE',headers:{Authorization:'fixture'}})).status,403);
+ const saved=await post('review/reply',{replyText:'Hello',companyId:'A'},200);role='owner';assert.equal(saved.providerPublication,'NOT_VERIFIED');
  await post('review/replyText',{replyText:'Legacy compatible'},200);assert.equal(writes,2);
  const deleted=await fetch(`http://127.0.0.1:${port}/api/reviews/review?companyId=B`,{method:'DELETE',headers:{Authorization:'fixture'}});assert.equal(deleted.status,403);assert.equal(writes,2);
  for(const query of ['?companyId=A&companyId=B','?companyId=A&actor=x'])assert.equal((await fetch(`http://127.0.0.1:${port}/api/reviews/review${query}`,{method:'DELETE',headers:{Authorization:'fixture'}})).status,400);
