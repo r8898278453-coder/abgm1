@@ -167,6 +167,7 @@ import {
   getGoogleProfileCache,
   saveGoogleProfileCache,
   syncGoogleReviewsToDatabase,
+  syncGoogleOwnerReviews,
   createCompanyAsset,
   getCompanyAssets,
   getCompanyAssetById,
@@ -561,7 +562,7 @@ registerRevenueAttributionRoutes(app,{auth:getAuthUserFromRequest,resolve:resolv
 
 registerBrandAssetRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,runAssetUpload,createCompanyAsset,getCompanyAssets,getCompanyAssetById,deleteCompanyAsset});
 
-registerGoogleProfileRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getCompanyIntegration,getGoogleProfileCache,saveGoogleProfileCache,syncGoogleReviewsToDatabase,fetch});
+registerGoogleProfileRoutes(app,{getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getCompanyIntegration,getGoogleProfileCache,saveGoogleProfileCache,syncGoogleReviewsToDatabase,syncGoogleOwnerReviews,fetch});
 
 // ---------------- LOCAL SEO & GOOGLE MAPS RANK RADAR ENGINE ---------------- //
 
