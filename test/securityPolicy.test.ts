@@ -12,3 +12,14 @@ try{const cookie='__Host-abgm1_session='+token;assert.equal(browserRequestAllowe
  assert.deepEqual(decryptCredentialsObject({apiKey:'enc:v2:fixture',label:'enc:v2:label'}),{apiKey:'',label:'enc:v2:label'});
  console.log('Security policy: opt-in cookie CSRF/origin/duplicate rejection, explicit bearer path, metadata aliases/masking/conflicts, tenant/revision retrieval fingerprints and bounded previous-key decryption passed.');
 }finally{await new Promise<void>(r=>server.close(()=>r()));if(originalFlag===undefined)delete process.env.AUTH_COOKIE_ENABLED;else process.env.AUTH_COOKIE_ENABLED=originalFlag;if(originalOrigin===undefined)delete process.env.PUBLIC_APP_URL;else process.env.PUBLIC_APP_URL=originalOrigin;}
+
+import {encryptCredential as vaultEncrypt,decryptCredential as vaultDecrypt,rotateCredentialEnvelope} from '../server/core/credentialVault';
+import {encryptCredential as facadeEncrypt} from '../server/db';
+assert.equal(vaultEncrypt,facadeEncrypt);assert.equal(vaultDecrypt,decryptCredential);
+{
+ const oldSecret='rotation-fixture-old-key-123456',key=crypto.createHash('sha256').update(oldSecret).digest(),iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',key,iv);
+ const ciphertext=cipher.update('rotation-fixture-value','utf8','hex')+cipher.final('hex'),envelope='enc:v1:'+iv.toString('hex')+':'+cipher.getAuthTag().toString('hex')+':'+ciphertext;
+ const previous=process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;
+ try{process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS=JSON.stringify([oldSecret]);const rotated=rotateCredentialEnvelope(envelope);assert.notEqual(rotated,envelope);assert.equal(vaultDecrypt(rotated),'rotation-fixture-value');assert.throws(()=>rotateCredentialEnvelope('legacy-plaintext'),/invalid/);assert.throws(()=>rotateCredentialEnvelope(envelope.slice(0,-1)+(envelope.endsWith('0')?'1':'0')),/unreadable/);delete process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;assert.equal(vaultDecrypt(envelope),'');assert.equal(vaultDecrypt(rotated),'rotation-fixture-value');}finally{if(previous===undefined)delete process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS;else process.env.CREDENTIAL_ENCRYPTION_PREVIOUS_KEYS=previous;}
+}
+console.log('Credential vault: facade identity, authenticated prior-key read, active-key re-seal and old-key retirement verified.');
