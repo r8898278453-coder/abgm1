@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import type {Pool,PoolConnection} from 'mysql2/promise';
 import type {DbJobQueue} from './db';
 import type {JobExecutionResult} from './jobQueueService';
@@ -30,7 +31,7 @@ async function lockCompany(sql:PoolConnection,company:string){
  const [[row]]:any=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
  if(row?.id!==company)invalid('DISCOVERY_SCOPE_INVALID',404);
 }
-async function transaction<T>(pool:Pool,work:(sql:PoolConnection)=>Promise<T>){const sql=await pool.getConnection();try{await sql.beginTransaction();const value=await work(sql);await sql.commit();return value;}catch(e){await sql.rollback();throw e;}finally{sql.release();}}
+async function transaction<T>(pool:Pool,work:(sql:PoolConnection)=>Promise<T>){return withSqlTransactionConnection(pool,async sql=>{const value=await work(sql);await sql.commit();return value;});}
 function sourceDto(row:any,company:string,sourceId:string,now:number):SavedDiscoverySource{
  if(row.company_id!==company||row.source_id!==sourceId||typeof row.contract_json!=='string'||Buffer.byteLength(row.contract_json)>16384)return invalid('DISCOVERY_SOURCE_INVALID',503);
  const raw=JSON.parse(row.contract_json),revision=Number(row.revision),nextAllowedAtMs=Number(row.next_allowed_at_ms);
