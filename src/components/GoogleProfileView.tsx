@@ -1,3 +1,4 @@
+import {captureFeatureSession} from '../services/featureSession';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   MapPin,
@@ -21,7 +22,6 @@ import {
 } from 'lucide-react';
 import { BusinessProfile, CompanyAsset } from '../types';
 import {
-  getStoredToken,
   getGoogleProfileApi,
   syncGoogleProfileApi,
   GoogleProfileData,
@@ -41,7 +41,7 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
   onUpdateBusiness,
   onNavigate,
 }) => {
-  const loadSequence=useRef(0);
+  const loadSequence=useRef(0),profileRequest=useRef<AbortController|null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [newService, setNewService] = useState('');
   const [servicesList, setServicesList] = useState(business.services || []);
@@ -73,17 +73,19 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
       setIsConfigured(false);
       return;
     }
-    setGoogleData(null);void loadGoogleProfile(false);return()=>{loadSequence.current++;};
+    setGoogleData(null);void loadGoogleProfile(false);return()=>{loadSequence.current++;profileRequest.current?.abort();};
   }, [companyId]);
 
   // Fetch real uploaded brand assets
   useEffect(() => {
     const targetId = companyId || business.id;
+    const controller=new AbortController(),session=captureFeatureSession(controller.signal);setBrandAssets([]);
     if (targetId) {
-      fetchCompanyAssetsApi(targetId)
-        .then((items) => setBrandAssets(items || []))
+      fetchCompanyAssetsApi(targetId,controller.signal)
+        .then((items) => {if(session.isCurrent())setBrandAssets(items || []);})
         .catch(() => {});
     }
+    return()=>controller.abort();
   }, [companyId, business.id]);
 
   const loadGoogleProfile = async (refresh = false) => {
@@ -97,10 +99,11 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
     setWarningNotice(null);
     setSuccessNotice(null);
 
-    const request=++loadSequence.current,token=getStoredToken();setGoogleData(null);
+    profileRequest.current?.abort();const controller=new AbortController();profileRequest.current=controller;
+    const request=++loadSequence.current,session=captureFeatureSession(controller.signal);setGoogleData(null);
     try {
-      const res = refresh ? await syncGoogleProfileApi(companyId) : await getGoogleProfileApi(companyId, false);
-      if(request!==loadSequence.current||token!==getStoredToken())return;
+      const res = refresh ? await syncGoogleProfileApi(companyId,controller.signal) : await getGoogleProfileApi(companyId, false,controller.signal);
+      if(request!==loadSequence.current||!session.isCurrent())return;
       if (res.success && res.configured !== false && res.data) {
         setIsConfigured(true);
         setGoogleData(res.data);
@@ -128,9 +131,9 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
         setErrorNotice(res.error || res.message || 'Unable to load Google Profile details');
       }
     } catch (err: any) {
-      if(request===loadSequence.current&&token===getStoredToken())setErrorNotice('Google profile unavailable; no connection or score is inferred.');
+      if(request===loadSequence.current&&session.isCurrent())setErrorNotice('Google profile unavailable; no connection or score is inferred.');
     } finally {
-      if(request===loadSequence.current&&token===getStoredToken()){setIsLoading(false);setIsRefreshing(false);}
+      if(request===loadSequence.current&&session.isCurrent()){setIsLoading(false);setIsRefreshing(false);}
     }
   };
 
