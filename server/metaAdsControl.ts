@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {withSqlConnection} from './core/transactions';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
@@ -46,7 +47,7 @@ export async function verifyMetaCampaignClaim(company:string,actionId:string,inp
  if(!expected||!parsed.success||!credentials||!claim||typeof claim!=='object'||!('kind' in claim)||claim.kind!==expected.kind||!('fingerprint' in claim)||claim.fingerprint!==expected.fingerprint)return null;
  try{
   const target=parsed.data.externalCampaignId;
-  const response=await transport('https://graph.facebook.com/v21.0/'+target+'?fields=id,account_id,configured_status',{headers:{Authorization:'Bearer '+credentials.token},redirect:'error',signal:AbortSignal.timeout(5000)});
+  const response=await fixedProviderRequest('metaGraph','https://graph.facebook.com/v21.0/'+target+'?fields=id,account_id,configured_status',{headers:{Authorization:'Bearer '+credentials.token},redirect:'error',signal:AbortSignal.timeout(5000)},transport);
   if(!response.ok||response.redirected)return null;const value=await response.json();
   if(value.id!==target||String(value.account_id)!==credentials.account||value.configured_status!==parsed.data.status)return null;
   return {provider:'meta_marketing_api',status:'VERIFIED',code:'CAMPAIGN_STATUS_VERIFIED',verified:true,targetId:target,configuredStatus:parsed.data.status,claimFingerprint:expected.fingerprint};
@@ -58,7 +59,7 @@ export async function changeMetaCampaignStatus(company:string,input:unknown,inte
  const credentials=tenantMetaAdsCredentials(company,integration);
  if(!credentials)return {status:'BLOCKED',code:'PROVIDER_NOT_CONFIGURED',verified:false};
  const target=parsed.data.externalCampaignId,url=`https://graph.facebook.com/v21.0/${target}`;
- const read=async()=>{const response=await transport(`${url}?fields=id,account_id,configured_status`,{headers:{Authorization:`Bearer ${credentials.token}`},signal:AbortSignal.timeout(5000)});if(!response.ok)throw new Error('Campaign inspection unavailable');const value=await response.json();if(value.id!==target||String(value.account_id)!==credentials.account)throw new Error('Campaign account mismatch');return value;};
+ const read=async()=>{const response=await fixedProviderRequest('metaGraph',`${url}?fields=id,account_id,configured_status`,{headers:{Authorization:`Bearer ${credentials.token}`},signal:AbortSignal.timeout(5000)},transport);if(!response.ok)throw new Error('Campaign inspection unavailable');const value=await response.json();if(value.id!==target||String(value.account_id)!==credentials.account)throw new Error('Campaign account mismatch');return value;};
  const allowed=async()=>{try{return await(canExecute?canExecute():clientActiveForExecution(company))&&await runtimeExecutionAllowed(company,['facebook']);}catch{return false;}};if(!await allowed())return{status:'PAUSED',code:'CLIENT_EXECUTION_PAUSED',verified:false};
  try{await read();}catch{return {status:'BLOCKED',code:'CAMPAIGN_SCOPE_UNCONFIRMED',verified:false};}
  if(!await allowed())return{status:'PAUSED',code:'CLIENT_EXECUTION_PAUSED',verified:false};
@@ -66,7 +67,7 @@ export async function changeMetaCampaignStatus(company:string,input:unknown,inte
  if(beforeWrite){try{if(!await beforeWrite())return {status:'PAUSED',code:'CAMPAIGN_WRITE_ADMISSION_UNCONFIRMED',verified:false};}catch{return {status:'PAUSED',code:'CAMPAIGN_WRITE_ADMISSION_UNCONFIRMED',verified:false};}}
  if(!await allowed()||isGlobalEmergencyStopActive())return {status:'PAUSED',code:'CLIENT_EXECUTION_PAUSED',verified:false};
  let response:Response;
- try{response=await transport(url,{method:'POST',headers:{Authorization:`Bearer ${credentials.token}`,'Content-Type':'application/json'},body:JSON.stringify({status:parsed.data.status}),signal:AbortSignal.timeout(5000)});}catch{return {status:'UNKNOWN',code:'CAMPAIGN_WRITE_UNCONFIRMED',verified:false};}
+ try{response=await fixedProviderRequest('metaGraph',url,{method:'POST',headers:{Authorization:`Bearer ${credentials.token}`,'Content-Type':'application/json'},body:JSON.stringify({status:parsed.data.status}),signal:AbortSignal.timeout(5000)},transport);}catch{return {status:'UNKNOWN',code:'CAMPAIGN_WRITE_UNCONFIRMED',verified:false};}
  if(!response.ok)return {status:response.status>=500?'UNKNOWN':'REJECTED',code:'CAMPAIGN_WRITE_NOT_ACCEPTED',verified:false};
  try{if((await response.json()).success!==true)return {status:'UNKNOWN',code:'CAMPAIGN_ACK_UNCONFIRMED',verified:false};}catch{return {status:'UNKNOWN',code:'CAMPAIGN_ACK_UNCONFIRMED',verified:false};}
  try{const value=await read();if(value.configured_status===parsed.data.status)return {status:'VERIFIED',code:'CAMPAIGN_STATUS_VERIFIED',verified:true,targetId:target,configuredStatus:parsed.data.status};}catch{/* Accepted write is separate from read-back verification. */}
