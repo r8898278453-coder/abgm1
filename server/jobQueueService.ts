@@ -9,7 +9,7 @@ import {
   getAllLeads,
   getCompanyIntegrations,
   saveRankObservations,
-  saveCompetitorObservation,
+  DbCompetitorObservation,
   getCompetitorObservationHistory,
   updateTrackedCompetitorSnapshot,
   DbJobQueue,
@@ -241,7 +241,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
             typeof previous?.reviews_count === 'number'
             ? obsResult.reviewsCount - previous.reviews_count : null;
 
-          await saveCompetitorObservation({
+          const observation: DbCompetitorObservation = {
               id: obsResult.id || `cobs_${crypto.randomUUID().replace(/-/g, '')}`,
               company_id: companyId,
               competitor_id: competitorId,
@@ -257,7 +257,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
               timestamp: obsResult.timestamp,
               status: verified ? obsResult.dataClassification : 'UNAVAILABLE',
               raw_payload: obsResult.rawPayload ? JSON.stringify(obsResult.rawPayload) : null,
-          });
+          };
 
           const snapshotStatus = await updateTrackedCompetitorSnapshot(companyId, competitorId, expectedSnapshot, {
             placeId: verified ? obsResult.placeId : placeId,
@@ -271,7 +271,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
             provider: obsResult.provider,
             lastObservedAt: obsResult.timestamp,
             dataClassification: verified ? obsResult.dataClassification : 'UNAVAILABLE',
-          });
+          }, observation);
           if (snapshotStatus !== 'UPDATED') {
             const error = snapshotStatus === 'CHANGED' ? 'TRACKED_COMPETITOR_CHANGED' : 'COMPETITOR_SNAPSHOT_CONFLICT';
             await failJob(jobId, error, snapshotStatus === 'CONFLICT');
