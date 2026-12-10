@@ -142,6 +142,24 @@ export function generate3x3GridCoordinates(centerLat: number, centerLng: number,
   }));
 }
 
+function missingRankIdentity(context: RankScanContext, provider: string): RankScanResult {
+  const timestamp = new Date().toISOString();
+  const evidenceNotes = 'A tracked Google Place ID is required for identity-safe rank measurement.';
+  return {
+    provider, overallRank: null, searchVolume: null, status: 'UNAVAILABLE', topCompetitors: [], evidenceNotes,
+    observations: context.coordinates.map((coord) => ({
+      id: `obs_${crypto.randomUUID().slice(0, 10)}`,
+      companyId: context.companyId, keyword: context.keyword,
+      latitude: coord.lat, longitude: coord.lng, gridIndex: coord.gridIndex, gridLabel: coord.label,
+      timestamp, provider, position: null, status: 'UNAVAILABLE', sourceEvidence: evidenceNotes,
+    })),
+  };
+}
+
+function observedRank(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 /**
  * Provider 1: DataForSEO Google Maps SERP API Adapter
  */
@@ -163,6 +181,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
       throw new Error('DataForSEO API login and password not configured for tenant');
     }
 
+    if (!context.placeId?.trim()) return missingRankIdentity(context, this.providerId);
     const authHeader = 'Basic ' + Buffer.from(`${login}:${password}`).toString('base64');
     const nowIso = new Date().toISOString();
     const observations: RankObservation[] = [];
@@ -174,7 +193,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
         const postData = [
           {
             keyword: context.keyword,
-            location_coordinate: `${coord.lat},${coord.lng}`,
+            location_coordinate: `${coord.lat},${coord.lng},14z`,
             language_code: 'en',
             depth: 20,
           },
@@ -192,7 +211,12 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
 
         if (response.ok) {
           const resJson: any = await response.json();
-          const items = resJson?.tasks?.[0]?.result?.[0]?.items || [];
+          const task = resJson?.tasks?.[0];
+          if (resJson?.status_code !== 20000 || task?.status_code !== 20000 ||
+              !Array.isArray(task?.result?.[0]?.items)) {
+            throw new Error('DataForSEO returned an unsuccessful or malformed task');
+          }
+          const items = task.result[0].items.filter((item: any) => item?.type === 'maps_search' && observedRank(item.rank_group) !== null);
           let nodeRank: number | null = null;
           let matchedEvidence = '';
 
@@ -214,18 +238,14 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
             continue;
           }
 
-          const cleanBizName = context.businessName.toLowerCase().replace(/[^a-z0-9]/g, '');
+          items.forEach((item: any) => {
+            const rank = observedRank(item.rank_group);
+            if (rank === null) return;
+            const isMatch = typeof item.place_id === 'string' && item.place_id.trim() === context.placeId!.trim();
 
-          items.forEach((item: any, idx: number) => {
-            const itemClean = (item.title || item.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-            const isMatch =
-              (context.placeId && item.place_id === context.placeId) ||
-              (cleanBizName.length > 3 && itemClean.includes(cleanBizName)) ||
-              (itemClean.length > 3 && cleanBizName.includes(itemClean));
-
-            if (isMatch && nodeRank === null) {
-              nodeRank = idx + 1;
-              matchedEvidence = `DataForSEO SERP matched position #${idx + 1} (${item.title || item.name})`;
+            if (isMatch && (nodeRank === null || rank < nodeRank)) {
+              nodeRank = rank;
+              matchedEvidence = `DataForSEO Place ID matched at position #${rank} (${item.title || item.name})`;
             } else if (!isMatch && allCompetitors.size < 6) {
               const compName = item.title || item.name || 'Local Competitor';
               if (!allCompetitors.has(compName)) {
@@ -233,7 +253,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
                   name: compName,
                   rating: typeof item.rating?.value === 'number' ? item.rating.value : (typeof item.rating === 'number' ? item.rating : (null as any)),
                   reviewsCount: typeof (item.rating?.votes_count ?? item.reviews_count) === 'number' ? (item.rating?.votes_count ?? item.reviews_count) : (null as any),
-                  position: idx + 1,
+                  position: rank,
                 });
               }
             }
@@ -251,7 +271,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
             provider: this.providerId,
             position: nodeRank,
             status: 'LIVE',
-            sourceEvidence: matchedEvidence || `DataForSEO observed 20 SERP listings; business not ranked in top 20 at @${coord.lat},${coord.lng}`,
+            sourceEvidence: matchedEvidence || `DataForSEO returned ${items.length} ranked listings; tracked Place ID not found at @${coord.lat},${coord.lng}`,
           });
         } else {
           observations.push({
@@ -287,8 +307,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
       }
     }
 
-    const centerObs = observations.find((o) => o.gridIndex === 4) || observations[0];
-    const validPositions = observations.map((o) => o.position).filter((p): p is number => typeof p === 'number');
+    const centerObs = observations.find((o) => o.gridIndex === 4);
     const successCount = observations.filter((o) => o.status === 'LIVE' || o.status === 'VERIFIED').length;
 
     let overallStatus: 'LIVE' | 'PARTIAL' | 'FAILED' = 'FAILED';
@@ -300,9 +319,8 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
       overallStatus = 'FAILED';
     }
 
-    const overallRank = overallStatus === 'FAILED'
-      ? null
-      : (centerObs?.position ?? (validPositions.length > 0 ? Math.round(validPositions.reduce((a, b) => a + b, 0) / validPositions.length) : null));
+    const overallRank = centerObs && (centerObs.status === 'LIVE' || centerObs.status === 'VERIFIED')
+      ? centerObs.position : null;
 
     return {
       provider: this.providerId,
@@ -312,10 +330,10 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
       status: overallStatus,
       topCompetitors: Array.from(allCompetitors.values()),
       evidenceNotes: overallStatus === 'LIVE'
-        ? `Live 9-node geolocated DataForSEO scan completed at ${nowIso}.`
+        ? `Live ${observations.length}-node geolocated DataForSEO scan completed at ${nowIso}.`
         : overallStatus === 'PARTIAL'
         ? `Partial DataForSEO scan (${successCount}/${observations.length} nodes succeeded).`
-        : `DataForSEO scan failed for all 9 coordinates.`,
+        : `DataForSEO scan failed for all ${observations.length} coordinates.`,
     };
   }
 }
@@ -337,6 +355,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
     if (!apiKey) {
       throw new Error('SerpApi API Key not configured for tenant');
     }
+    if (!context.placeId?.trim()) return missingRankIdentity(context, this.providerId);
 
     const nowIso = new Date().toISOString();
     const observations: RankObservation[] = [];
@@ -353,7 +372,10 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
         const res = await fetch(serpUrl.toString(), { signal: AbortSignal.timeout(10000) });
         if (res.ok) {
           const data: any = await res.json();
-          const localResults = data.local_results || [];
+          if (data?.error || data?.search_metadata?.status !== 'Success' || !Array.isArray(data.local_results)) {
+            throw new Error('SerpApi returned an unsuccessful or malformed search');
+          }
+          const localResults = data.local_results.filter((item: any) => item && observedRank(item.position) !== null);
           let nodeRank: number | null = null;
           let matchedEvidence = '';
 
@@ -375,18 +397,14 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
             continue;
           }
 
-          const cleanBizName = context.businessName.toLowerCase().replace(/[^a-z0-9]/g, '');
+          localResults.forEach((item: any) => {
+            const rank = observedRank(item.position);
+            if (rank === null) return;
+            const isMatch = typeof item.place_id === 'string' && item.place_id.trim() === context.placeId!.trim();
 
-          localResults.forEach((item: any, idx: number) => {
-            const itemClean = (item.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-            const isMatch =
-              (context.placeId && item.place_id === context.placeId) ||
-              (cleanBizName.length > 3 && itemClean.includes(cleanBizName)) ||
-              (itemClean.length > 3 && cleanBizName.includes(itemClean));
-
-            if (isMatch && nodeRank === null) {
-              nodeRank = idx + 1;
-              matchedEvidence = `SerpApi verified listing at position #${idx + 1} (${item.title})`;
+            if (isMatch && (nodeRank === null || rank < nodeRank)) {
+              nodeRank = rank;
+              matchedEvidence = `SerpApi Place ID matched at position #${rank} (${item.title})`;
             } else if (!isMatch && allCompetitors.size < 6) {
               const compName = item.title || 'Local Competitor';
               if (!allCompetitors.has(compName)) {
@@ -394,7 +412,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
                   name: compName,
                   rating: typeof item.rating === 'number' ? item.rating : (null as any),
                   reviewsCount: typeof item.reviews === 'number' ? item.reviews : (null as any),
-                  position: idx + 1,
+                  position: rank,
                 });
               }
             }
@@ -412,7 +430,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
             provider: this.providerId,
             position: nodeRank,
             status: 'LIVE',
-            sourceEvidence: matchedEvidence || `SerpApi scan at @${coord.lat},${coord.lng}`,
+            sourceEvidence: matchedEvidence || `SerpApi returned ${localResults.length} ranked listings; tracked Place ID not found at @${coord.lat},${coord.lng}`,
           });
         } else {
           observations.push({
@@ -448,8 +466,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
       }
     }
 
-    const centerObs = observations.find((o) => o.gridIndex === 4) || observations[0];
-    const validPositions = observations.map((o) => o.position).filter((p): p is number => typeof p === 'number');
+    const centerObs = observations.find((o) => o.gridIndex === 4);
     const successCount = observations.filter((o) => o.status === 'LIVE' || o.status === 'VERIFIED').length;
 
     let overallStatus: 'LIVE' | 'PARTIAL' | 'FAILED' = 'FAILED';
@@ -461,9 +478,8 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
       overallStatus = 'FAILED';
     }
 
-    const overallRank = overallStatus === 'FAILED'
-      ? null
-      : (centerObs?.position ?? (validPositions.length > 0 ? Math.round(validPositions.reduce((a, b) => a + b, 0) / validPositions.length) : null));
+    const overallRank = centerObs && (centerObs.status === 'LIVE' || centerObs.status === 'VERIFIED')
+      ? centerObs.position : null;
 
     return {
       provider: this.providerId,
@@ -476,7 +492,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
         ? `Live SerpApi geolocated scan completed at ${nowIso}.`
         : overallStatus === 'PARTIAL'
         ? `Partial SerpApi scan (${successCount}/${observations.length} nodes succeeded).`
-        : `SerpApi scan failed for all 9 coordinates.`,
+        : `SerpApi scan failed for all ${observations.length} coordinates.`,
     };
   }
 }
