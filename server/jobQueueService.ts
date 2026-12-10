@@ -10,6 +10,8 @@ import {
   getCompanyIntegrations,
   saveRankObservations,
   saveCompetitorObservation,
+  getCompetitorObservationHistory,
+  updateTrackedCompetitorSnapshot,
   DbJobQueue,
 } from './db';
 import { executePublishingJob } from './publishingEngine';
@@ -172,6 +174,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           await failJob(jobId, error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
+        const expectedSnapshot = JSON.stringify(tracked);
         const competitorName = tracked.name.trim();
         const placeId = typeof tracked.placeId === 'string' ? tracked.placeId.trim() || null : null;
 
@@ -206,8 +209,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const current = Array.isArray(currentData?.competitors)
           ? currentData.competitors.find((c) => c?.id === competitorId && !c.isSelf)
           : null;
-        if (!current || current.name?.trim() !== competitorName ||
-            (typeof current.placeId === 'string' ? current.placeId.trim() || null : null) !== placeId) {
+        if (!current || JSON.stringify(current) !== expectedSnapshot) {
           const error = 'TRACKED_COMPETITOR_CHANGED';
           await failJob(jobId, error, false);
           return { jobId, jobType, status: 'FAILED', error };
@@ -216,8 +218,29 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const verified = Boolean(obsResult && !obsResult.candidate &&
           (obsResult.dataClassification === 'LIVE' || obsResult.dataClassification === 'VERIFIED') &&
           obsResult.companyId === companyId && obsResult.competitorId === competitorId &&
+          obsResult.provider === provider.providerName &&
           obsResult.placeId && (!placeId || obsResult.placeId === placeId));
         if (obsResult && obsResult.companyId === companyId && obsResult.competitorId === competitorId) {
+          const observedAt = Date.parse(obsResult.timestamp);
+          const lastObservedAt = Date.parse(current.lastObservedAt || '');
+          if (!Number.isFinite(observedAt) ||
+              (Number.isFinite(lastObservedAt) && observedAt < lastObservedAt)) {
+            const error = 'COMPETITOR_OBSERVATION_STALE_OR_INVALID';
+            await failJob(jobId, error, false);
+            return { jobId, jobType, status: 'FAILED', error };
+          }
+
+          const history = verified ? await getCompetitorObservationHistory(companyId, competitorId, 50) : [];
+          const previous = history.find((row) =>
+            row.id !== obsResult.id &&
+            (row.status === 'LIVE' || row.status === 'VERIFIED') &&
+            row.place_id === obsResult.placeId && row.provider === obsResult.provider &&
+            Date.parse(row.timestamp) < observedAt
+          );
+          const reviewGrowth = verified && typeof obsResult.reviewsCount === 'number' &&
+            typeof previous?.reviews_count === 'number'
+            ? obsResult.reviewsCount - previous.reviews_count : null;
+
           await saveCompetitorObservation({
               id: obsResult.id || `cobs_${crypto.randomUUID().replace(/-/g, '')}`,
               company_id: companyId,
@@ -231,10 +254,29 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
               posts_per_week: verified ? obsResult.postsPerWeek : null,
               rank_position: verified ? obsResult.rankPosition : null,
               provider: obsResult.provider,
-              timestamp: obsResult.timestamp || new Date().toISOString(),
+              timestamp: obsResult.timestamp,
               status: verified ? obsResult.dataClassification : 'UNAVAILABLE',
               raw_payload: obsResult.rawPayload ? JSON.stringify(obsResult.rawPayload) : null,
           });
+
+          const snapshotStatus = await updateTrackedCompetitorSnapshot(companyId, competitorId, expectedSnapshot, {
+            placeId: verified ? obsResult.placeId : placeId,
+            address: verified ? obsResult.address : current.address ?? null,
+            rating: verified ? obsResult.rating : null,
+            reviewsCount: verified ? obsResult.reviewsCount : null,
+            reviewGrowthThisMonth: reviewGrowth,
+            photosCount: verified ? obsResult.photosCount : null,
+            postsPerWeek: verified ? obsResult.postsPerWeek : null,
+            localVisibilityRank: verified ? obsResult.rankPosition : null,
+            provider: obsResult.provider,
+            lastObservedAt: obsResult.timestamp,
+            dataClassification: verified ? obsResult.dataClassification : 'UNAVAILABLE',
+          });
+          if (snapshotStatus !== 'UPDATED') {
+            const error = snapshotStatus === 'CHANGED' ? 'TRACKED_COMPETITOR_CHANGED' : 'COMPETITOR_SNAPSHOT_CONFLICT';
+            await failJob(jobId, error, snapshotStatus === 'CONFLICT');
+            return { jobId, jobType, status: 'FAILED', error };
+          }
         }
 
         if (!verified) {
