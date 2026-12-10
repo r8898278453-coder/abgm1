@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {scopedExecutionBlock} from './scopedExecutionStop';
 import {isGlobalEmergencyStopActive} from './executionStop';
 import {createHash} from 'node:crypto';
@@ -13,9 +14,7 @@ export interface PublishingClaimResult { acquired: boolean; status: string }
 export type PublicationActionOwner = Pick<DbAutonomousAction,'id'|'approval_status'>;
 export async function claimSqlPublishing(pool: Pool, claim: PublishingClaim, expectedVersion?:string, action?:PublicationActionOwner): Promise<PublishingClaimResult> {
   if (![claim.postId,claim.companyId,claim.token].every(value => typeof value === 'string' && value.length > 0 && value.length <= 64)) throw new Error('INVALID_PUBLISHING_CLAIM');
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     const [company]:any=await connection.query('SELECT id FROM companies WHERE id = ? FOR UPDATE',[claim.companyId]);
     if(!company.length)throw new Error('PUBLISHING_COMPANY_SCOPE_MISMATCH');
     const [source]:any=await connection.query('SELECT * FROM content_posts WHERE id = ? FOR UPDATE',[claim.postId]);
@@ -58,7 +57,7 @@ export async function claimSqlPublishing(pool: Pool, claim: PublishingClaim, exp
       if (bound.affectedRows!==1) throw new Error('PUBLICATION_ACTION_BINDING_CHANGED');
     }
     await connection.commit();return {acquired:true,status:'IN_PROGRESS'};
-  } catch(error){await connection.rollback();throw error;} finally{connection.release();}
+  });
 }
 export async function ownsSqlPublishing(pool: Pool, claim: PublishingClaim): Promise<boolean> {
   const [rows]: any = await pool.query("SELECT post_id FROM publishing_dispatch_claims WHERE post_id = ? AND company_id = ? AND claim_token = ? AND status = 'IN_PROGRESS'",[claim.postId,claim.companyId,claim.token]);
@@ -66,9 +65,7 @@ export async function ownsSqlPublishing(pool: Pool, claim: PublishingClaim): Pro
 }
 export async function settleSqlPublishing(pool: Pool, claim: PublishingClaim, status: 'PUBLISHED'|'FAILED'|'UNKNOWN',outcomes:readonly PlatformOutcome[]=[]): Promise<boolean> {
   if(!['PUBLISHED','FAILED','UNKNOWN'].includes(status)) throw new Error('INVALID_PUBLISHING_SETTLEMENT');
-  const connection=await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     const [post]:any=await connection.query('SELECT company_id FROM content_posts WHERE id = ? FOR UPDATE',[claim.postId]);
     if(post[0]?.company_id!==claim.companyId) throw new Error('PUBLISHING_POST_SCOPE_MISMATCH');
     const [result]:any=await connection.query("UPDATE publishing_dispatch_claims SET status = ? WHERE post_id = ? AND company_id = ? AND claim_token = ? AND status = 'IN_PROGRESS'",[status,claim.postId,claim.companyId,claim.token]);
@@ -76,7 +73,7 @@ export async function settleSqlPublishing(pool: Pool, claim: PublishingClaim, st
     await connection.query('UPDATE content_posts SET status = ? WHERE id = ? AND company_id = ?',[status.toLowerCase(),claim.postId,claim.companyId]);
     await recordPlatformSettlement(connection,claim,outcomes);
     await connection.commit();return true;
-  } catch(error){await connection.rollback();throw error;} finally{connection.release();}
+  });
 }
 
 
