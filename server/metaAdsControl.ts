@@ -1,3 +1,4 @@
+import {withSqlConnection} from './core/transactions';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import {reserveClientActionLocked} from './clientPolicy';
@@ -23,7 +24,7 @@ export function metaCampaignClaim(company:string,actionId:string,input:unknown,i
 /** One write admission: company lock, current action, budget, marker and audit commit together. */
 export async function claimMetaCampaignWrite(pool:Pool,company:string,actionId:string,input:unknown,integration:any,actor:string){
  const claim=metaCampaignClaim(company,actionId,input,integration);if(!claim||!actor||actor.length>64)return false;
- const sql=await pool.getConnection();
+ return withSqlConnection(pool,async sql=>{
  try{
   await sql.beginTransaction();
   const [[owner]]:any=await sql.query('SELECT id,autopilot_enabled FROM companies WHERE id=? FOR UPDATE',[company]);
@@ -37,7 +38,7 @@ export async function claimMetaCampaignWrite(pool:Pool,company:string,actionId:s
   if(changed.affectedRows!==1)throw Error('CAMPAIGN_ACTION_CHANGED');
   await sql.query('INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',[randomUUID(),company,actionId,actor,'CAMPAIGN_STATUS_WRITE_CLAIMED',JSON.stringify(claim)]);
   await sql.commit();return true;
- }catch{await sql.rollback().catch(()=>{});return false;}finally{sql.release();}
+ }catch{await sql.rollback().catch(()=>{});return false;}});
 }
 /** Recovery is read-only, never a second status write. Current exact account and status must match. */
 export async function verifyMetaCampaignClaim(company:string,actionId:string,input:unknown,integration:any,claim:unknown,transport:typeof fetch=fetch){
