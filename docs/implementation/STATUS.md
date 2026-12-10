@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-12-10 IST. Do not edit counts manually; run np
 
 Schema target: 069_sales_prospect_email_approvals; 114 canonical tables. Registered default regression programs: 175 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 74 / 6 / 1 / 12.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 75 / 5 / 1 / 12.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -14,7 +14,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | --- | ---: | ---: | ---: | ---: |
 | P00 | 5 | 0 | 1 | 0 |
 | P01 | 10 | 0 | 0 | 0 |
-| P02 | 5 | 2 | 0 | 1 |
+| P02 | 6 | 1 | 0 | 1 |
 | P03 | 6 | 1 | 0 | 0 |
 | P04 | 9 | 0 | 0 | 0 |
 | P05 | 7 | 2 | 0 | 2 |
@@ -70,8 +70,8 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P01-10 | validated | Reliability and isolation gate | — |
 | P02-01 | validated | Freeze shared contracts and route compatibility map | — |
 | P02-02 | validated | Extract route modules and database seams mechanically | — |
-| P02-03 | in_progress | Extract workspace state request transport and typed feature clients | — |
-| P02-04 | validated | Make forward migrations the sole schema authority | P02-03 |
+| P02-03 | validated | Extract workspace state request transport and typed feature clients | — |
+| P02-04 | validated | Make forward migrations the sole schema authority | — |
 | P02-05 | validated | Implement session revocation CSRF and persistent limit policy | — |
 | P02-06 | validated | Create canonical integration registry and legacy alias mapping | — |
 | P02-07 | in_progress | Implement reusable OAuth lifecycle and safe network primitives | — |
