@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createWorkspaceRequestScope} from '../src/services/workspaceRequestScope';
-import {featureSessionRevision,notifyFeatureSessionChanged,subscribeFeatureSession,USER_SESSION_KEY,ACTIVE_COMPANY_STORAGE_KEY,FEATURE_SESSION_EVENT} from '../src/services/featureSession';
+import {captureFeatureSession,featureSessionRevision,notifyFeatureSessionChanged,subscribeFeatureSession,USER_SESSION_KEY,ACTIVE_COMPANY_STORAGE_KEY,FEATURE_SESSION_EVENT} from '../src/services/featureSession';
 const original={window:(globalThis as any).window,localStorage:(globalThis as any).localStorage};const values=new Map<string,string>(),storage={getItem:(k:string)=>values.get(k)??null,setItem:(k:string,v:string)=>values.set(k,v),removeItem:(k:string)=>values.delete(k)},target=new EventTarget();(globalThis as any).window=target;(globalThis as any).localStorage=storage;
 try{const initial=featureSessionRevision();assert.equal(featureSessionRevision(),initial);let notices=0;const unsubscribe=subscribeFeatureSession(()=>notices++);let eventPayload:any;target.addEventListener(FEATURE_SESSION_EVENT,(e:any)=>eventPayload=e.detail);
  for(const [key,value]of [['abga_auth_token','PRIVATE_TOKEN'],[USER_SESSION_KEY,JSON.stringify({id:'A'})]]){const before=featureSessionRevision();storage.setItem(key,value);notifyFeatureSessionChanged();assert.ok(featureSessionRevision()>before);assert.equal(featureSessionRevision(),featureSessionRevision());}assert.equal(notices,2);const clientIndependent=featureSessionRevision();storage.setItem(ACTIVE_COMPANY_STORAGE_KEY,'other-tab-client');assert.equal(featureSessionRevision(),clientIndependent);assert.equal(eventPayload,undefined);assert.equal(typeof featureSessionRevision(),'number');
@@ -11,5 +11,7 @@ try{const initial=featureSessionRevision();assert.equal(featureSessionRevision()
  first.cancel();assert.equal(first.signal.aborted,true);assert.equal(first.isCurrent(),false);
  const next=createWorkspaceRequestScope('company-b');storage.setItem(USER_SESSION_KEY,JSON.stringify({id:'B'}));notifyFeatureSessionChanged();assert.equal(next.signal.aborted,true);assert.equal(next.isCurrent(),false);
  const last=createWorkspaceRequestScope('company-b');storage.setItem('abga_auth_token','new-session');notifyFeatureSessionChanged();assert.equal(last.signal.aborted,true);assert.equal(last.isCurrent(),false);
+ const abort=new AbortController(),captured=captureFeatureSession(abort.signal);captured.assertCurrent();abort.abort();assert.throws(()=>captured.assertCurrent(),/cancelled/);
+ const actorFence=captureFeatureSession();storage.setItem(USER_SESSION_KEY,JSON.stringify({id:'C'}));assert.throws(()=>actorFence.assertCurrent(),/Session changed/);
  console.log('Feature session: stable numeric scope, token/actor rotations and independent client tabs, same-tab and filtered cross-tab events, no credential event payload, subscription cleanup and corrupt storage tolerance passed.');
 }finally{for(const [key,value]of Object.entries(original))if(value===undefined)delete(globalThis as any)[key];else(globalThis as any)[key]=value;}
