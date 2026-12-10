@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import type {DbJobQueue} from './db';
@@ -24,8 +25,7 @@ export function validWebsiteRunId(id:unknown):id is string{return typeof id==='s
 
 /** Company lock serializes repeated clicks/reconnects into one active import; no network here. */
 export async function enqueueWebsiteImport(pool:Pool,company:string,registered:string,actor:string){
- const root=websiteImportUrl(registered),connection=await pool.getConnection();try{
-  await connection.beginTransaction();
+ const root=websiteImportUrl(registered);return withSqlTransactionConnection(pool,async connection=>{
   const [owners]:any=await connection.query('SELECT website FROM companies WHERE id=? FOR UPDATE',[company]);
   if(owners.length!==1)throw new KnowledgeError(404,'WORKSPACE_NOT_FOUND');
   let current:URL;try{current=websiteImportUrl(owners[0].website);}catch{throw new KnowledgeError(409,'REGISTERED_WEBSITE_UNSUPPORTED');}
@@ -37,7 +37,7 @@ export async function enqueueWebsiteImport(pool:Pool,company:string,registered:s
   await appendQueueEvent(connection,id,'JOB_QUEUED',{userId:actor});
   const [rows]:any=await connection.query(`SELECT ${columns} FROM job_queue WHERE id=? AND company_id=?`,[id,company]);
   await connection.commit();return{run:dto(rows[0]),reused:false};
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
 
 /** Bounded authenticated metadata, including failed runs which never created a source. */
@@ -54,11 +54,10 @@ export async function readWebsiteImports(pool:Pool,company:string,before?:string
 /** Cancelling a running fetch fences persistence; it cannot recall an already-open HTTP request. */
 export async function cancelWebsiteImport(pool:Pool,company:string,id:string,actor:string){
  if(!validWebsiteRunId(id))throw new KnowledgeError(400,'WEBSITE_RUN_ID_INVALID');
- const connection=await pool.getConnection();try{
-  await connection.beginTransaction();const [write]:any=await connection.query("UPDATE job_queue SET status='CANCELLED',locked_at=NULL,locked_by=NULL,updated_at=NOW() WHERE id=? AND company_id=? AND job_type=? AND status IN ('QUEUED','RUNNING','RETRY_WAIT')",[id,company,type]);
+ return withSqlTransactionConnection(pool,async connection=>{const [write]:any=await connection.query("UPDATE job_queue SET status='CANCELLED',locked_at=NULL,locked_by=NULL,updated_at=NOW() WHERE id=? AND company_id=? AND job_type=? AND status IN ('QUEUED','RUNNING','RETRY_WAIT')",[id,company,type]);
   if(write.affectedRows!==1)throw new KnowledgeError(409,'WEBSITE_RUN_CHANGED');
   await appendQueueEvent(connection,id,'JOB_CANCELLED',{userId:actor});await connection.commit();
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
 
 export async function executeWebsiteImportJob(pool:Pool,job:DbJobQueue,preview:typeof previewWebsiteImport=previewWebsiteImport):Promise<JobExecutionResult>{
