@@ -9,6 +9,7 @@ import {
   cancelJob,
   getPendingJobsCount,
   createContentPost,
+  getPostById,
   getCompanyPostsByCampaignId,
   createInternalCampaign,
   createUser,
@@ -34,6 +35,66 @@ async function main() {
   const testRunId = Date.now();
   const testCompanyId = `comp_p1_queue_${testRunId}`;
   const testCompanyBId = `comp_p1_queue_isolated_${testRunId}`;
+
+  // Regression coverage for worker-level tenant isolation and provider truth.
+  await runTest('Publishing worker rejects a post owned by another tenant', async () => {
+    const foreignPost = await createContentPost({
+      company_id: testCompanyBId,
+      caption: 'Cross-tenant publishing must never occur',
+      channel: 'google',
+      status: 'draft',
+    });
+    const job = await enqueueJob({
+      company_id: testCompanyId,
+      job_type: 'publishing',
+      payload: { postId: foreignPost.id },
+    });
+    const claimed = await claimNextJob('test_worker_tenant_guard', ['publishing']);
+    assert.ok(claimed);
+    assert.strictEqual(claimed.id, job.id);
+    const result = await executeJob(claimed);
+    assert.strictEqual(result.status, 'FAILED');
+    assert.strictEqual(result.error, 'Post not found');
+    const persisted = await getJobById(job.id);
+    assert.strictEqual(persisted?.status, 'FAILED');
+    assert.ok(persisted?.error_message?.startsWith('POST_NOT_FOUND:'));
+    const unchanged = await getPostById(foreignPost.id);
+    assert.strictEqual(unchanged?.status, 'draft');
+  });
+
+  await runTest('SEO job without configured provider is permanently failed, never succeeded', async () => {
+    const job = await enqueueJob({
+      company_id: testCompanyId,
+      job_type: 'seo_scan',
+      payload: { keyword: 'queue regression', city: 'Mumbai', centerLat: 19.076, centerLng: 72.8777 },
+    });
+    const claimed = await claimNextJob('test_worker_no_seo', ['seo_scan']);
+    assert.ok(claimed);
+    assert.strictEqual(claimed.id, job.id);
+    const result = await executeJob(claimed);
+    assert.strictEqual(result.status, 'FAILED');
+    assert.strictEqual(result.error, 'SEO_PROVIDER_NOT_CONFIGURED');
+    const persisted = await getJobById(job.id);
+    assert.strictEqual(persisted?.status, 'FAILED');
+    assert.strictEqual(persisted?.error_message, 'SEO_PROVIDER_NOT_CONFIGURED');
+  });
+
+  await runTest('Competitor job without configured provider is permanently failed, never succeeded', async () => {
+    const job = await enqueueJob({
+      company_id: testCompanyId,
+      job_type: 'competitor_scan',
+      payload: { competitorId: 'queue_regression_competitor', competitorName: 'Queue regression competitor' },
+    });
+    const claimed = await claimNextJob('test_worker_no_competitor', ['competitor_scan']);
+    assert.ok(claimed);
+    assert.strictEqual(claimed.id, job.id);
+    const result = await executeJob(claimed);
+    assert.strictEqual(result.status, 'FAILED');
+    assert.strictEqual(result.error, 'COMPETITOR_PROVIDER_NOT_CONFIGURED');
+    const persisted = await getJobById(job.id);
+    assert.strictEqual(persisted?.status, 'FAILED');
+    assert.strictEqual(persisted?.error_message, 'COMPETITOR_PROVIDER_NOT_CONFIGURED');
+  });
 
   // --------------------------------------------------------------------------
   // 1. Persistent Job Queue State Machine Tests
