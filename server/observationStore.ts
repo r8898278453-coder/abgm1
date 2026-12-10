@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import {withReadOnlySqlDeadline} from './readOnlySqlDeadline';
@@ -58,19 +59,17 @@ export async function saveRanksInTransaction(conn:Pick<Pool,'query'>,records:DbR
   if(fresh.length){const tuples=fresh.map(()=>'(?,?,?,?,?,?,?,FROM_UNIXTIME(?),?,?,?,?,?)').join(',');const values=fresh.flatMap(row=>[row.id,row.company_id,row.keyword,row.latitude,row.longitude,row.grid_index,row.grid_label??null,Date.parse(row.timestamp)/1000,row.provider,row.position,row.status,row.source_evidence??null,row.top_competitors_json??null]);await conn.query('INSERT INTO rank_observations(id,company_id,keyword,latitude,longitude,grid_index,grid_label,timestamp,provider,position,status,source_evidence,top_competitors_json) VALUES '+tuples,values);}
 }
 export async function saveRanksSql(pool:Pool,records:DbRankObservation[]){
- if(!records.length)return;if(records.length>100||records.some(row=>row.company_id!==records[0].company_id))return fail();const conn=await pool.getConnection();try{
-  await conn.beginTransaction();const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[records[0].company_id]);if(owner.length!==1)throw new ObservationError('OBSERVATION_WORKSPACE_NOT_FOUND',404);
+ if(!records.length)return;if(records.length>100||records.some(row=>row.company_id!==records[0].company_id))return fail();return withSqlTransactionConnection(pool,async conn=>{const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[records[0].company_id]);if(owner.length!==1)throw new ObservationError('OBSERVATION_WORKSPACE_NOT_FOUND',404);
   await saveRanksInTransaction(conn,records);
   await conn.commit();
- }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+ });
 }
 export async function saveCompetitorSql(pool:Pool,row:DbCompetitorObservation){
- const conn=await pool.getConnection();try{
-  await conn.beginTransaction();const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[row.company_id]);if(owner.length!==1)throw new ObservationError('OBSERVATION_WORKSPACE_NOT_FOUND',404);
+ return withSqlTransactionConnection(pool,async conn=>{const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[row.company_id]);if(owner.length!==1)throw new ObservationError('OBSERVATION_WORKSPACE_NOT_FOUND',404);
   const [existing]:any=await conn.query('SELECT *,UNIX_TIMESTAMP(timestamp)*1000 stamp_ms FROM competitor_observations WHERE id=? FOR UPDATE',[row.id]);
   if(existing.length){if(comparable(competitorRow(existing[0]),competitorFields)!==comparable(row,competitorFields))throw new ObservationError('OBSERVATION_IDENTITY_CONFLICT',409);await conn.commit();return;}
   await conn.query('INSERT INTO competitor_observations(id,company_id,competitor_id,name,place_id,address,rating,reviews_count,photos_count,posts_per_week,rank_position,provider,timestamp,status,raw_payload) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,FROM_UNIXTIME(?),?,?)',[row.id,row.company_id,row.competitor_id,row.name,row.place_id??null,row.address??null,row.rating,row.reviews_count,row.photos_count,row.posts_per_week,row.rank_position,row.provider,Date.parse(row.timestamp)/1000,row.status,row.raw_payload??null]);await conn.commit();
- }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+ });
 }
 export async function readRanksSql(pool:Pool,company:string,keyword?:string,limit?:number){
  scope(company);if(keyword!==undefined)text(keyword,191,true);if(limit!==undefined)observationLimit(limit);
