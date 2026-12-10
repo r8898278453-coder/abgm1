@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {createHash} from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import {z} from 'zod';
@@ -16,9 +17,7 @@ export async function preparePublicationDraft(pool:Pool,company:string,actor:str
  if(!company||company.length>64||!actor||actor.length>64)throw new PublishingReviewError(400,'Invalid draft scope');
  const targets=[...parsed.platforms].sort();
  const hash=createHash('sha256').update(JSON.stringify([parsed.content,parsed.imageUrl || '',targets])).digest('hex');
- const connection=await pool.getConnection();
- try{
-  await connection.beginTransaction();
+ return withSqlTransactionConnection(pool,async connection=>{
   await connection.query(`INSERT INTO publication_draft_intents (company_id,request_key,input_hash,actor_id) VALUES (?,?,?,?)
     ON DUPLICATE KEY UPDATE request_key = VALUES(request_key)`,[company,parsed.requestKey,hash,actor]);
   const [intents]:any=await connection.query('SELECT input_hash,post_id FROM publication_draft_intents WHERE company_id = ? AND request_key = ? FOR UPDATE',[company,parsed.requestKey]);
@@ -42,5 +41,5 @@ export async function preparePublicationDraft(pool:Pool,company:string,actor:str
   if(publishingSourceVersion(intended)!==publishingSourceVersion(post))throw new PublishingReviewError(409,'Stored intent content changed. Review the stored post before publishing.');
   await connection.commit();
   return {post,sourceVersion:publishingSourceVersion(post),reused};
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
