@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import { ensureCalendarOAuth } from './calendarOAuth';
 import crypto from 'node:crypto';
 import type { Pool } from 'mysql2/promise';
@@ -160,9 +161,7 @@ function parseCalendarSignal(headers: Request['headers']) {
 }
 
 async function admitSignal(pool:Pool, signal:NonNullable<ReturnType<typeof parseCalendarSignal>>) {
-  const sql = await pool.getConnection();
-  try {
-    await sql.beginTransaction();
+  return withSqlTransactionConnection(pool,async sql=>{
     const [rows]:any = await sql.query(`SELECT company_id,calendar_hash,token_hash,state,resource_id,expires_at_ms,
       CAST(last_message AS CHAR) lastMessage,last_wake_ms,${currentTimeSql} nowMs
       FROM calendar_push_channels WHERE channel_id=? FOR UPDATE`,[signal.id]);
@@ -197,12 +196,7 @@ async function admitSignal(pool:Pool, signal:NonNullable<ReturnType<typeof parse
     }
     await sql.commit();
     return true;
-  } catch(error) {
-    await sql.rollback();
-    throw error;
-  } finally {
-    sql.release();
-  }
+  });
 }
 
 export function registerCalendarPushCallback(app:Express,poolForRequest:()=>Promise<Pool|null>) {
@@ -258,9 +252,7 @@ export async function runCalendarPushLifecycle(pool:Pool,canStart=()=>true,trans
           await response.body?.cancel();
         }
       }catch{ /* No second stop is dispatched when provider acceptance is uncertain. */ }
-      const sql=await pool.getConnection();
-      try{
-        await sql.beginTransaction();
+      await withSqlTransactionConnection(pool,async sql=>{
         const [settled]:any=await sql.query("UPDATE calendar_push_jobs FORCE INDEX (PRIMARY) SET state=? WHERE channel_id=? AND kind='STOP' AND state='IN_PROGRESS'",[outcome,stop.channel_id]);
         if(settled.affectedRows===1)await agencyAudit(sql,stop.company_id,stop.manager_id,'SALES_CALENDAR_PUSH_STOP_'+outcome,{});
         await sql.commit();
@@ -268,7 +260,7 @@ export async function runCalendarPushLifecycle(pool:Pool,canStart=()=>true,trans
           if(outcome==='STOPPED')result.calendarPushStopped++;
           else result.calendarPushUnconfirmed++;
         }
-      }catch(error){await sql.rollback();throw error;}finally{sql.release();}
+      });
     }
   }
   if(!allowed()||!liveRenewalEnabled())return result;
