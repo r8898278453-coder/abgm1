@@ -221,7 +221,7 @@ export const CompetitorsView: React.FC<CompetitorsViewProps> = ({
     if (!companyId) return;
     setIsRefreshingAll(true);
     try {
-      const data = await apiRequest<{ success: boolean; competitors: CompetitorData[]; message?: string; error?: string }>(
+      const data = await apiRequest<{ success: boolean; competitors: CompetitorData[]; message?: string; error?: string; attemptedCount?: number; verifiedCount?: number; unavailableCount?: number; failedCount?: number }>(
         `/api/companies/${encodeURIComponent(companyId)}/competitors/refresh-all`,
         {
           method: 'POST',
@@ -229,13 +229,20 @@ export const CompetitorsView: React.FC<CompetitorsViewProps> = ({
       );
       if (data.success && data.competitors) {
         onUpdateCompetitors?.(data.competitors);
-        const verifiedCount = data.competitors.filter((c) =>
-          c.dataClassification === 'LIVE' || c.dataClassification === 'VERIFIED'
-        ).length;
-        setStatusMessage({
-          type: verifiedCount === data.competitors.length ? 'success' : 'info',
-          text: `Verified observations: ${verifiedCount}/${data.competitors.length}. Other metrics are unavailable.`,
-        });
+        const attempted = data.attemptedCount;
+        const verified = data.verifiedCount;
+        const unavailable = data.unavailableCount;
+        const failed = data.failedCount;
+        if (typeof attempted === 'number' && typeof verified === 'number' &&
+            typeof unavailable === 'number' && typeof failed === 'number') {
+          setStatusMessage({
+            type: failed > 0 ? 'error' : unavailable > 0 || attempted === 0 ? 'info' : 'success',
+            text: attempted === 0 ? 'No tracked competitors to refresh.'
+              : `Verified: ${verified}/${attempted}. Unavailable: ${unavailable}. Failed: ${failed}.`,
+          });
+        } else {
+          setStatusMessage({ type: 'info', text: data.message || 'Refresh response received; verified counts unavailable.' });
+        }
       } else {
         setStatusMessage({ type: 'error', text: data.error || 'Refresh all failed' });
       }
