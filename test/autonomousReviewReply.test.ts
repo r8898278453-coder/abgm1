@@ -80,6 +80,13 @@ try {
   assert.equal(calls.length,1);
   assert.equal((await run('verified',async()=>false)).publication,'LOCAL_ONLY');
   assert.equal(calls.length,1);
+  for(const field of ['accountId','locationId','oauthToken'] as const){
+    const previous=credentials[field];
+    try{assert.equal((await run('verified',async()=>{credentials[field]='changed';return true;})).publication,'LOCAL_ONLY');assert.equal(calls.filter(c=>c.method==='PUT').length,0);}finally{credentials[field]=previous;}
+  }
+  for(const [response,expected] of [[()=>new Response(null,{status:302,headers:{Location:'https://foreign.invalid'}}),'REJECTED'],[()=>Response.json({name,padding:'x'.repeat(256*1024)}),'REJECTED']] as const){
+    let attempts=0;const result=await dispatchAutonomousReviewReply('A',review,reply,integration,async()=>{attempts++;return response();});assert.equal(result.publication,expected);assert.equal(attempts,1);
+  }
   for (const [state, expected] of [
     ['mismatch','API_ACCEPTED'],['read-timeout','API_ACCEPTED'],['wrong-readback','API_ACCEPTED'],
     ['network','UNKNOWN'],['server-error','UNKNOWN'],['timeout','UNKNOWN'],['rejected','REJECTED'],
