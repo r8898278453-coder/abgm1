@@ -5,6 +5,7 @@ import {workspaceDraft} from './services/workspaceDraft';
 import {canonicalJson} from '../shared/canonicalJson';
 import {createWorkspaceSaver} from './services/workspaceSaver';
 import {createWorkspaceRequestScope} from './services/workspaceRequestScope';
+import {featureSessionRevision} from './services/featureSession';
 import {PublicationControls} from './components/PublicationControls';
 import { PublishingReview } from './components/PublishingReview';
 import { NotificationStatus } from './components/NotificationStatus';
@@ -152,12 +153,14 @@ export default function App() {
 
   // Verify auth session on mount
   useEffect(() => {
-    checkAuthSession().then((verifiedUser) => {
-      if (verifiedUser) {
+    const controller=new AbortController();
+    checkAuthSession(controller.signal).then((verifiedUser) => {
+      if (verifiedUser&&!controller.signal.aborted) {
         setUser(verifiedUser);
         if (verifiedUser.role) setUserRole(verifiedUser.role);
       }
     });
+    return ()=>controller.abort();
   }, []);
 
   // Fetch companies when user is logged in
@@ -166,9 +169,12 @@ export default function App() {
       setIsLoadingCompanyData(false);
       return;
     }
+    const controller=new AbortController(),revision=featureSessionRevision();
+    const current=()=>!controller.signal.aborted&&revision===featureSessionRevision();
     setLoadingCompanies(true);
-    fetchUserCompanies()
+    fetchUserCompanies(controller.signal)
       .then((userCompanies) => {
+        if(!current())return;
         setCompanies(userCompanies);
         if (userCompanies.length > 0) {
           const storedId = getStoredActiveCompanyId();
@@ -195,10 +201,12 @@ export default function App() {
         }
       })
       .catch((err) => {
+        if(!current())return;
         console.error('Failed to fetch user companies:', err);
         setIsLoadingCompanyData(false);
       })
-      .finally(() => setLoadingCompanies(false));
+      .finally(() => {if(current())setLoadingCompanies(false);});
+    return ()=>controller.abort();
   }, [user]);
 
   // Load isolated company data: Network-first with company-scoped localStorage fallback
