@@ -62,7 +62,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           return { jobId, jobType, status: 'FAILED', error: 'Missing postId' };
         }
         const post = await getPostById(postId);
-        if (!post) {
+        if (!post || post.company_id !== companyId) {
           await failJob(jobId, `POST_NOT_FOUND: Post ${postId} does not exist`, false);
           return { jobId, jobType, status: 'FAILED', error: 'Post not found' };
         }
