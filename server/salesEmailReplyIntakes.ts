@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {agencyAudit} from './agencyRoutes';
 import {randomBytes} from 'node:crypto';
 import type {Pool,PoolConnection} from 'mysql2/promise';
@@ -23,9 +24,7 @@ type Intake={id:string;company_id:string;state:string;input_hash:string;secret_h
 
 export async function admitSalesEmailReply(pool:Pool,company:string,reply:SalesEmailReply,secret:string){
  const id=identity(company,reply.providerId),inputHash=fingerprint(reply);
- const sql=await pool.getConnection();
- try{
-  await sql.beginTransaction();
+ return withSqlTransactionConnection(pool,async sql=>{
   const [[scope]]:any=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
   if(scope?.id!==company)throw new EmailReceiptError(404,'EMAIL_REPLY_SCOPE_INVALID');
   if(!tenantEmailReplyRecoveryEnabled())throw new EmailReceiptError(503,'EMAIL_REPLY_RECOVERY_UNAVAILABLE');
@@ -50,8 +49,7 @@ export async function admitSalesEmailReply(pool:Pool,company:string,reply:SalesE
   await agencyAudit(sql,company,'email-reply-worker','EMAIL_REPLY_INTAKE_ADMITTED',{intakeId:id,providerFingerprint:salesHash(reply.providerId)});
   await sql.commit();
   return 'queued';
- }catch(error){await sql.rollback();throw error;}
- finally{sql.release();}
+ });
 }
 
 function openPayload(row:Intake){
