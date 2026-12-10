@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import crypto from 'node:crypto';
 import {z} from 'zod';
 import type {Pool,PoolConnection} from 'mysql2/promise';
@@ -24,9 +25,8 @@ async function importRow(c:PoolConnection,company:string,user:any,row:LegacyKnow
  await c.query('INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',[crypto.randomUUID(),company,result.id,user.id,'LEGACY_KNOWLEDGE_IMPORTED',JSON.stringify({recordId:row.id,profileVersion:version,sourceId:result.id,reused:result.reused})]);return{recordId:row.id,sourceId:result.id,reused:result.reused};
 }
 export async function importLegacyBatch(pool:Pool,company:string,user:any,input:unknown){
- const p=batchInput.safeParse(input);if(!p.success)throw new AgencyError(400,'LEGACY_INPUT_INVALID');const c=await pool.getConnection();
- try{await c.beginTransaction();await c.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);const access=await agencyClientAccess(c,user,company,'manage');if(!access.authorized)throw new AgencyError(access.status,'ONBOARDING_ACCESS_DENIED');const snapshot=await readCompanyProfile(c,company);if(snapshot.version!==p.data.expectedVersion)throw new WorkspaceConflict();
+ const p=batchInput.safeParse(input);if(!p.success)throw new AgencyError(400,'LEGACY_INPUT_INVALID');return withSqlTransactionConnection(pool,async c=>{await c.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);const access=await agencyClientAccess(c,user,company,'manage');if(!access.authorized)throw new AgencyError(access.status,'ONBOARDING_ACCESS_DENIED');const snapshot=await readCompanyProfile(c,company);if(snapshot.version!==p.data.expectedVersion)throw new WorkspaceConflict();
  const legacy=classifyLegacyKnowledge(snapshot.data),selected=p.data.recordIds.map(id=>{const row=legacy.find(r=>r.id===id);if(!row)throw new AgencyError(404,'LEGACY_RECORD_NOT_FOUND');return row;});let total=0;for(const row of selected)total+=legacyStatementBytes(row).length;if(total>4*1024*1024)throw new AgencyError(409,'LEGACY_BATCH_TOO_LARGE');
  const results=[];for(const row of selected)results.push(await importRow(c,company,user,row,snapshot.version));await c.commit();return{companyId:company,profileVersion:snapshot.version,results};
- }catch(error){await c.rollback();throw error;}finally{c.release();}
+ });
 }
