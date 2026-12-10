@@ -10,6 +10,7 @@ export interface GeoCoordinate {
 export interface RankObservation {
   id: string;
   companyId: string;
+  targetPlaceId?: string | null;
   keyword: string;
   latitude: number;
   longitude: number;
@@ -149,7 +150,7 @@ function missingRankIdentity(context: RankScanContext, provider: string): RankSc
     provider, overallRank: null, searchVolume: null, status: 'UNAVAILABLE', topCompetitors: [], evidenceNotes,
     observations: context.coordinates.map((coord) => ({
       id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-      companyId: context.companyId, keyword: context.keyword,
+      companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null, keyword: context.keyword,
       latitude: coord.lat, longitude: coord.lng, gridIndex: coord.gridIndex, gridLabel: coord.label,
       timestamp, provider, position: null, status: 'UNAVAILABLE', sourceEvidence: evidenceNotes,
     })),
@@ -223,7 +224,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
           if (items.length === 0) {
             observations.push({
               id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-              companyId: context.companyId,
+              companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
               keyword: context.keyword,
               latitude: coord.lat,
               longitude: coord.lng,
@@ -261,7 +262,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
 
           observations.push({
             id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-            companyId: context.companyId,
+            companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
             keyword: context.keyword,
             latitude: coord.lat,
             longitude: coord.lng,
@@ -276,7 +277,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
         } else {
           observations.push({
             id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-            companyId: context.companyId,
+            companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
             keyword: context.keyword,
             latitude: coord.lat,
             longitude: coord.lng,
@@ -292,7 +293,7 @@ export class DataForSeoLocalProvider implements ILocalSeoRankProvider {
       } catch (err: any) {
         observations.push({
           id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-          companyId: context.companyId,
+          companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
           keyword: context.keyword,
           latitude: coord.lat,
           longitude: coord.lng,
@@ -382,7 +383,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
           if (localResults.length === 0) {
             observations.push({
               id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-              companyId: context.companyId,
+              companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
               keyword: context.keyword,
               latitude: coord.lat,
               longitude: coord.lng,
@@ -420,7 +421,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
 
           observations.push({
             id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-            companyId: context.companyId,
+            companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
             keyword: context.keyword,
             latitude: coord.lat,
             longitude: coord.lng,
@@ -435,7 +436,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
         } else {
           observations.push({
             id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-            companyId: context.companyId,
+            companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
             keyword: context.keyword,
             latitude: coord.lat,
             longitude: coord.lng,
@@ -451,7 +452,7 @@ export class SerpApiLocalProvider implements ILocalSeoRankProvider {
       } catch (err: any) {
         observations.push({
           id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-          companyId: context.companyId,
+          companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
           keyword: context.keyword,
           latitude: coord.lat,
           longitude: coord.lng,
@@ -513,7 +514,7 @@ export class UnconfiguredRankProvider implements ILocalSeoRankProvider {
     // Return 9 explicit geographic coordinates with position: null and status: UNAVAILABLE
     const observations: RankObservation[] = context.coordinates.map((coord) => ({
       id: `obs_${crypto.randomUUID().slice(0, 10)}`,
-      companyId: context.companyId,
+      companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
       keyword: context.keyword,
       latitude: coord.lat,
       longitude: coord.lng,
@@ -556,7 +557,7 @@ export class MockTestRankProvider implements ILocalSeoRankProvider {
 
     const observations: RankObservation[] = context.coordinates.map((coord, idx) => ({
       id: `obs_mock_${idx}_${Date.now()}`,
-      companyId: context.companyId,
+      companyId: context.companyId, targetPlaceId: context.placeId?.trim() || null,
       keyword: context.keyword,
       latitude: coord.lat,
       longitude: coord.lng,
