@@ -1,6 +1,6 @@
 import type {AssetSourceKind} from '../../shared/assetRights';
 import {validateRevenueAttributionView} from '../../shared/revenueAttributionView';
-import {notifyFeatureSessionChanged,USER_SESSION_KEY,ACTIVE_COMPANY_STORAGE_KEY} from './featureSession';
+import {featureSessionRevision,notifyFeatureSessionChanged,USER_SESSION_KEY,ACTIVE_COMPANY_STORAGE_KEY} from './featureSession';
 import {storedSessionToken,CSRF_KEY} from './sessionTransport';
 import {validWorkspaceRevision} from '../../shared/workspaceRevision';
 import {isConfirmedMessageAcceptance} from '../../shared/whatsAppOutcomes';
@@ -72,13 +72,13 @@ export class ApiRequestError extends Error {
 
 // Fetch helper with Authorization Bearer header
 export async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+  const token = getStoredToken(),revision=featureSessionRevision();
   const headers = new Headers(options.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type','application/json');
   const response = await sessionRequest(url,{...options,headers});
 
   const data = await response.json().catch(() => null);
-  if(token!==getStoredToken())throw new Error('Session changed during request');
+  if(token!==getStoredToken()||revision!==featureSessionRevision()||options.signal?.aborted)throw new Error('Session changed or request cancelled');
   if (!response.ok) {
     throw new ApiRequestError(data?.error || `Request failed with status ${response.status}`, response.status);
   }
@@ -174,23 +174,23 @@ export async function createCompanyApi(data: {
   return res.company;
 }
 
-export async function fetchCompanyData(companyId:string):Promise<{data:any;version:string}>{
-  const response=await apiRequest<any>(`/api/companies/${encodeURIComponent(companyId)}/data`);
+export async function fetchCompanyData(companyId:string,signal?:AbortSignal):Promise<{data:any;version:string}>{
+  const response=await apiRequest<any>(`/api/companies/${encodeURIComponent(companyId)}/data`,{signal});
   if(response.success!==true||response.companyId!==companyId||response.company?.id!==companyId||!validWorkspaceRevision(response.version))throw new Error('Workspace load/revision unconfirmed');
   const settings=response.data?.engine_settings;if(settings!==undefined&&(settings===null||typeof settings!=='object'||Array.isArray(settings)||settings.isHolidayPaused!==undefined&&typeof settings.isHolidayPaused!=='boolean'))throw new Error('Workspace execution settings invalid');
   return {data:response.data||null,version:response.version};
 }
-export async function saveCompanyData(companyId:string,payload:any,expectedVersion:string):Promise<{version:string}>{
+export async function saveCompanyData(companyId:string,payload:any,expectedVersion:string,signal?:AbortSignal):Promise<{version:string}>{
   if(!validWorkspaceRevision(expectedVersion))throw new Error('Workspace revision unavailable');
-  const response=await apiRequest<any>(`/api/companies/${encodeURIComponent(companyId)}/data`,{method:'PUT',body:JSON.stringify({data:payload,expectedVersion})});
+  const response=await apiRequest<any>(`/api/companies/${encodeURIComponent(companyId)}/data`,{method:'PUT',body:JSON.stringify({data:payload,expectedVersion}),signal});
   if(response.success!==true||response.companyId!==companyId||!validWorkspaceRevision(response.version)||BigInt(response.version)!==BigInt(expectedVersion)+1n)throw new Error('Workspace save acknowledgement unconfirmed');
   return {version:response.version};
 }
 
-export async function fetchCompanyLeads(companyId?: string): Promise<LeadItem[]> {
+export async function fetchCompanyLeads(companyId?: string,signal?:AbortSignal): Promise<LeadItem[]> {
   try {
     const url = companyId ? `/api/leads?companyId=${encodeURIComponent(companyId)}` : '/api/leads';
-    const res = await apiRequest<{ success: boolean; leads: any[];companyId?:string }>(url);
+    const res = await apiRequest<{ success: boolean; leads: any[];companyId?:string }>(url,{signal});
     const rows=validateScopedCollection(res,'leads',companyId);
     if (rows) {
       return rows.map((l) => ({
@@ -225,10 +225,10 @@ export async function updateLeadStageApi(
 
 // ---------------- REVIEWS API CLIENT (MYSQL-BACKED) ---------------- //
 
-export async function fetchCompanyReviews(companyId?: string): Promise<ReviewItem[]> {
+export async function fetchCompanyReviews(companyId?: string,signal?:AbortSignal): Promise<ReviewItem[]> {
   try {
     const url = companyId ? `/api/reviews?companyId=${encodeURIComponent(companyId)}` : '/api/reviews';
-    const res = await apiRequest<{ success: boolean; reviews: any[];companyId?:string }>(url);
+    const res = await apiRequest<{ success: boolean; reviews: any[];companyId?:string }>(url,{signal});
     const rows=validateScopedCollection(res,'reviews',companyId);
     if (rows) {
       return rows.map((r) => ({
@@ -324,10 +324,10 @@ export async function deleteReviewApi(reviewId: string, companyId?: string): Pro
 
 // ---------------- CONTENT POSTS API CLIENT (MYSQL-BACKED) ---------------- //
 
-export async function fetchCompanyPosts(companyId?: string): Promise<ContentPost[]> {
+export async function fetchCompanyPosts(companyId?: string,signal?:AbortSignal): Promise<ContentPost[]> {
   try {
     const url = companyId ? `/api/content-posts?companyId=${encodeURIComponent(companyId)}` : '/api/content-posts';
-    const res = await apiRequest<{ success: boolean; posts: any[];companyId?:string }>(url);
+    const res = await apiRequest<{ success: boolean; posts: any[];companyId?:string }>(url,{signal});
     const rows=validateScopedCollection(res,'posts',companyId);
     if (rows) {
       return rows.map((p) => ({
