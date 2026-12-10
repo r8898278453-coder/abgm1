@@ -1867,6 +1867,7 @@ async function performRankScan(
         id: obs.id,
         company_id: obs.companyId,
         keyword: obs.keyword,
+        target_place_id: obs.targetPlaceId ?? null,
         latitude: obs.latitude,
         longitude: obs.longitude,
         grid_index: obs.gridIndex,
