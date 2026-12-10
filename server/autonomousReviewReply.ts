@@ -1,3 +1,5 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
+import {localProviderJson} from './localProviderJson';
 import {runtimeExecutionAllowed} from './scopedExecutionStop';
 import { createHash } from 'node:crypto';
 import { isGlobalEmergencyStopActive } from './executionStop';
@@ -36,15 +38,15 @@ function reviewTarget(company: string, review: DbReview, integration: ReviewInte
   const headers = { Authorization: 'Bearer ' + binding.token, 'Content-Type': 'application/json' };
   async function observe(transport: typeof fetch) {
     try {
-      const response = await transport(url, { headers, redirect: 'error', signal: AbortSignal.timeout(6000) });
+      const response = await fixedProviderRequest('googleBusinessV4',url, { headers, redirect: 'error', signal: AbortSignal.timeout(6000) },transport);
       if (!response.ok) return null;
-      const result = await response.json();
+      const result = await localProviderJson(response,256*1024);
       return result?.name === name ? result : null;
     } catch {
       return null;
     }
   }
-  return {name,url,headers,observe};
+  return {name,url,headers,observe,binding};
 }
 
 export function autonomousReviewClaim(company: string, review: DbReview, reply: string, integration: ReviewIntegration | null) {
@@ -86,16 +88,18 @@ export async function dispatchAutonomousReviewReply(
   const verified: AutonomousReviewOutcome = { replyStatus: 'GOOGLE_VERIFIED', publication: 'VERIFIED', verified: true };
   if (prior.reviewReply?.comment === reply) return verified;
   if (prior.reviewReply != null) return { ...localOnly(), publication: 'CONFLICT' };
-  if (!await canWrite() || !googleBusinessBinding(integration.credentials || {}) || isGlobalEmergencyStopActive() || !await runtimeExecutionAllowed(company,['google'])) {
+  if (!await canWrite() || isGlobalEmergencyStopActive() || !await runtimeExecutionAllowed(company,['google'])) {
     return localOnly();
   }
 
+  const current=reviewTarget(company,review,integration);
+  if(!current||current.name!==target.name||current.binding.token!==target.binding.token||isGlobalEmergencyStopActive())return localOnly();
   let accepted: Response;
   try {
-    accepted = await transport(url + '/reply', {
+    accepted = await fixedProviderRequest('googleBusinessV4',url + '/reply', {
       headers, redirect: 'error', signal: AbortSignal.timeout(6000),
       method: 'PUT', body: JSON.stringify({ comment: reply }),
-    });
+    },transport);
   } catch {
     return { ...localOnly(), publication: 'UNKNOWN' };
   }
