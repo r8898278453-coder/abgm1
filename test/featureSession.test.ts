@@ -19,7 +19,13 @@ try{const initial=featureSessionRevision();assert.equal(featureSessionRevision()
 // AST inventory reports transport and workspace-save owners without treating public forms or billing as authenticated feature clients.
 import {readdirSync,readFileSync} from 'node:fs';
 import ts from 'typescript';
-function frontendFiles(root:string):string[]{return readdirSync(root,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?frontendFiles(root+'/'+entry.name):/\\.tsx?$/.test(entry.name)?[root+'/'+entry.name]:[]);}
+function frontendFiles(root:string):string[]{return readdirSync(root,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?frontendFiles(root+'/'+entry.name):(entry.name.endsWith('.ts')||entry.name.endsWith('.tsx'))?[root+'/'+entry.name]:[]);}
 const transportOwners:{path:string;fetch:number;save:number;storageWrites:number;token:number}[]=[];
-for(const path of frontendFiles('src').sort()){const ast=ts.createSourceFile(path,readFileSync(path,'utf8'),ts.ScriptTarget.Latest,true);const row={path,fetch:0,save:0,storageWrites:0,token:0};const visit=(n:ts.Node)=>{if(ts.isCallExpression(n)){const e=n.expression;if(ts.isIdentifier(e)){if(e.text==='fetch')row.fetch++;if(e.text==='saveCompanyData')row.save++;if(e.text==='getStoredToken')row.token++;}else if(ts.isPropertyAccessExpression(e)){if(e.name.text==='fetch')row.fetch++;if(e.name.text==='setItem'&&ts.isIdentifier(e.expression)&&e.expression.text==='localStorage')row.storageWrites++;}}ts.forEachChild(n,visit);};visit(ast);if(row.fetch||row.save||row.storageWrites||row.token)transportOwners.push(row);}
+const inspectedFrontendFiles=frontendFiles('src').sort();
+assert.ok(inspectedFrontendFiles.length>50,'Frontend ownership audit must inspect the application source tree');
+for(const path of inspectedFrontendFiles){const ast=ts.createSourceFile(path,readFileSync(path,'utf8'),ts.ScriptTarget.Latest,true);const row={path,fetch:0,save:0,storageWrites:0,token:0};const visit=(n:ts.Node)=>{if(ts.isCallExpression(n)){const e=n.expression;if(ts.isIdentifier(e)){if(e.text==='fetch')row.fetch++;if(e.text==='saveCompanyData')row.save++;if(e.text==='getStoredToken')row.token++;}else if(ts.isPropertyAccessExpression(e)){if(e.name.text==='fetch')row.fetch++;if(e.name.text==='setItem'&&ts.isIdentifier(e.expression)&&e.expression.text==='localStorage')row.storageWrites++;}}ts.forEachChild(n,visit);};visit(ast);if(row.fetch||row.save||row.storageWrites||row.token)transportOwners.push(row);}
 console.log('FRONTEND_TRANSPORT_OWNERS '+JSON.stringify(transportOwners));
+
+assert.ok(transportOwners.some(row=>row.path==='src/services/sessionRequest.ts'&&row.fetch===1),'Canonical transport must be present');
+assert.ok(transportOwners.some(row=>row.path==='src/App.tsx'&&row.save===1),'Canonical workspace save owner must be present');
+assert.deepEqual(transportOwners.filter(row=>row.save).map(row=>row.path),['src/App.tsx'],'No duplicate workspace save owners');
