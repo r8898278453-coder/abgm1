@@ -115,18 +115,20 @@ export async function registerUser(data: {
   return { user: res.user, token };
 }
 
-export async function checkAuthSession(): Promise<AuthUser | null> {
-  const token = getStoredToken();
+export async function checkAuthSession(signal?:AbortSignal): Promise<AuthUser | null> {
+  const token = getStoredToken(),revision=featureSessionRevision();
+  const current=()=>!signal?.aborted&&token===getStoredToken()&&revision===featureSessionRevision();
   if (!token) return null;
 
   try {
-    const res = await apiRequest<{ success: boolean; user: AuthUser;session?:{mode:string;csrf:string} }>('/api/auth/me');
+    const res = await apiRequest<{ success: boolean; user: AuthUser;session?:{mode:string;csrf:string} }>('/api/auth/me',{signal});
+    if(!current())return null;
     if (res.success && res.user) {
       localStorage.setItem(USER_KEY, JSON.stringify(res.user));if(res.session?.mode==='cookie')localStorage.setItem(CSRF_KEY,res.session.csrf);
       return res.user;
     }
   } catch {
-    clearStoredSession();
+    if(current())clearStoredSession();
   }
   return null;
 }
@@ -147,9 +149,9 @@ export async function resetPasswordApi(token: string, newPassword: string): Prom
 
 // ---------------- COMPANY MANAGEMENT APIS ---------------- //
 
-export async function fetchUserCompanies(): Promise<CompanyRecord[]> {
+export async function fetchUserCompanies(signal?:AbortSignal): Promise<CompanyRecord[]> {
   try {
-    const res = await apiRequest<{ success: boolean; companies: CompanyRecord[] }>('/api/companies');
+    const res = await apiRequest<{ success: boolean; companies: CompanyRecord[] }>('/api/companies',{signal});
     return res.companies || [];
   } catch (err) {
     console.warn('Failed to fetch user companies:', err);
