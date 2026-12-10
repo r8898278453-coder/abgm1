@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {observeNotificationEligibility} from './notificationEligibilityHistory';
 import {recordNotificationDecisions} from './notificationDecisionReporting';
 import {NOTIFICATION_CONNECTED_SQL,NOTIFICATION_ACTIVE_SQL,NOTIFICATION_ENABLED_SQL} from './notificationSelectionSql';
@@ -8,9 +9,7 @@ import type { NotificationKind } from './notificationOccurrences';
 /** Sliding rotation advances the head only: an unstarted tail becomes priority next turn. Effect claims deduplicate overlapping candidates. */
 export async function selectNotificationCompanyBatch(pool: Pool, kind: NotificationKind, limit = 2): Promise<DbCompany[]> {
   if (!['daily_digest','review_reminder','critical_alert'].includes(kind) || !Number.isInteger(limit) || limit < 1 || limit > 10) throw new Error('INVALID_NOTIFICATION_BATCH');
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     await connection.query(`INSERT INTO notification_dispatch_cursors (notification_kind) VALUES (?)
       ON DUPLICATE KEY UPDATE notification_kind = VALUES(notification_kind)`, [kind]);
     const [cursor]: any = await connection.query('SELECT last_company_id FROM notification_dispatch_cursors WHERE notification_kind = ? FOR UPDATE', [kind]);
@@ -44,6 +43,5 @@ export async function selectNotificationCompanyBatch(pool: Pool, kind: Notificat
     }
     await connection.commit();
     return companies;
-  } catch (error) { await connection.rollback(); throw error; }
-  finally { connection.release(); }
+  });
 }
