@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {tenantMetaAdsCredentials} from './metaAdsControl';
 import {createWorkBudget} from './workBudget';
 import type {AdProviderSyncResult} from './adCampaignService';
@@ -21,7 +22,7 @@ export async function syncMetaAdCampaigns(company:string,deps:{integration:(comp
  let credentials:ReturnType<typeof tenantMetaAdsCredentials>;
  try{credentials=tenantMetaAdsCredentials(company,await deps.integration(company));}catch{return result('PROVIDER_ERROR','Integration storage unavailable');}
  if(!credentials)return result('NOT_CONFIGURED','Configure a connected Meta Ads integration for this workspace');
- const read=async(url:string)=>{const response=await deps.fetch(url,{headers:{Authorization:`Bearer ${credentials!.token}`},signal:AbortSignal.timeout(5000)});if(!response.ok)throw new Error('Provider read unavailable');return response.json();};
+ const read=async(url:string)=>{const response=await fixedProviderRequest('metaGraph',url,{headers:{Authorization:`Bearer ${credentials!.token}`},signal:AbortSignal.timeout(5000)},deps.fetch);if(!response.ok)throw new Error('Provider read unavailable');return response.json();};
  let cursor:string|undefined;const seen=new Set<string>(),cursors=new Set<string>();
  try{
   for(let page=0;page<3;page++){
