@@ -19,3 +19,24 @@ try{
 console.log('Database CLI reports: both readers use canonical schema evidence, only consistent READY exits0, invalid/future/unavailable states fail, raw detail excluded and command-owned pools close.');
 
 for(const candidate of ['ECONNREFUSED','private-host-password',undefined]){const reported=await readOnlyDatabaseReport(async()=>null,async()=>{throw new Error('must not read');},()=>candidate);assert.equal((reported.report as any).transportCode,candidate==='ECONNREFUSED'?candidate:undefined);assert.ok(!JSON.stringify(reported).includes('private-host-password'));}
+
+import {withSqlTransaction,withSqlTransactionConnection} from '../server/core/transactions';
+const core=await import('../server/core/databasePool'),compatibility=await import('../server/db');
+for(const name of ['getDbPool','getDbStatus','databaseConnectionDiagnostic','isProductionDatabaseMode','assertNotProductionFallback','handleDbError'] as const)assert.equal(compatibility[name],core[name]);
+assert.equal(core.databaseConnectionDiagnostic(),'ER_ACCESS_DENIED_ERROR');
+let failAt='',events:string[]=[];
+const originalError=new Error('fixture failure');
+const connection={
+ beginTransaction:async()=>{events.push('begin');if(failAt==='begin')throw originalError;},
+ commit:async()=>{events.push('commit');if(failAt==='commit')throw originalError;},
+ rollback:async()=>{events.push('rollback');},
+ release:()=>{events.push('release');}
+} as any;
+const fixturePool={getConnection:async()=>{events.push('acquire');if(failAt==='acquire')throw originalError;return connection;}};
+const work=async(c:any)=>{assert.equal(c,connection);events.push('work');if(failAt==='work')throw originalError;return 42;};
+assert.equal(await withSqlTransaction(fixturePool,work),42);assert.deepEqual(events,['acquire','begin','work','commit','release']);
+for(const [failure,expected] of [['acquire',['acquire']],['begin',['acquire','begin','rollback','release']],['work',['acquire','begin','work','rollback','release']],['commit',['acquire','begin','work','commit','rollback','release']]] as const){
+ failAt=failure;events=[];await assert.rejects(withSqlTransaction(fixturePool,work),error=>error===originalError);assert.deepEqual(events,expected);
+}
+failAt='';events=[];assert.equal(await withSqlTransactionConnection(fixturePool,async c=>{await c.commit();events.push('decode-after-commit');return 'cached';}),'cached');assert.deepEqual(events,['acquire','begin','commit','decode-after-commit','release']);
+console.log('Canonical database core: compatibility exports share one pool, connection release, rollback and no retry on ambiguous commit, explicit commit ordering verified.');
