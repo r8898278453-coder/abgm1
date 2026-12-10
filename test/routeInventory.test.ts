@@ -21,6 +21,6 @@ assert.throws(()=>assertRouteCompatibility(fixture,['GET /api/old-fixture handle
 assert.throws(()=>assertRouteCompatibility([{...fixture[0],kind:'middleware-chain'}],['GET /api/fixture handler']),/ROUTE_COMPATIBILITY_DRIFT/);
 assert.throws(()=>assertRouteCompatibility(fixture,[]),/ROUTE_BASELINE_INVALID/);
 const inline=actual.routes.filter(row=>row.owner==='server.ts'&&row.kind!=='middleware-chain'&&row.path!=='*');
-assert.equal(inline.length,10);assert.ok(inline.every(row=>/^\\/api\\/(?:razorpay\\/|invoices\\/|companies\\/:id\\/(?:invoices|subscription)(?:\\/|$))/.test(row.path)));
+assert.equal(inline.length,10);assert.ok(inline.every(row=>['/api/razorpay/','/api/invoices/','/api/companies/:id/invoices','/api/companies/:id/subscription'].some(prefix=>row.path===prefix||row.path.startsWith(prefix.endsWith('/')?prefix:prefix+'/'))));
 for(const route of actual.routes.filter(row=>row.kind==='middleware-chain'))assert.equal(actual.routes.filter(row=>row.kind!=='middleware-chain'&&row.method===route.method&&row.path===route.path).length,1);
 console.log('P02 compatibility: 323 original route method/path/role contracts unchanged; explicit billing/SPA exceptions and unique terminal AI handlers verified.');
