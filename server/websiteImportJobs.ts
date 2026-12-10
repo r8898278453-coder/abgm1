@@ -1,3 +1,4 @@
+import {queuedActorAllowed} from './queueActorPolicy';
 import {withSqlTransactionConnection} from './core/transactions';
 import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
@@ -15,7 +16,7 @@ import {withReadOnlySqlDeadline} from './readOnlySqlDeadline';
 const type='website_import';
 function matchesRegisteredWebsite(value:unknown,root:URL){try{return typeof value==='string'&&websiteImportUrl(value).href===root.href;}catch{return false;}}
 const columns='id,company_id,status,attempts,payload,result,error_message,UNIX_TIMESTAMP(created_at)*1000 created_ms,UNIX_TIMESTAMP(updated_at)*1000 updated_ms';
-const errorCodes=new Set(['ATTEMPTS_EXHAUSTED','GLOBAL_EMERGENCY_STOP','WEBSITE_IMPORT_UNCONFIRMED','WEBSITE_IMPORT_UNAVAILABLE','WEBSITE_IMPORT_CAPACITY','WEBSITE_REGISTERED_URL_CHANGED','WEBSITE_JOB_PAYLOAD_INVALID','WEBSITE_SNAPSHOT_INVALID','SOURCE_STORAGE_LIMIT','WORKSPACE_NOT_FOUND']);
+const errorCodes=new Set(['QUEUE_ACTOR_REVOKED','ATTEMPTS_EXHAUSTED','GLOBAL_EMERGENCY_STOP','WEBSITE_IMPORT_UNCONFIRMED','WEBSITE_IMPORT_UNAVAILABLE','WEBSITE_IMPORT_CAPACITY','WEBSITE_REGISTERED_URL_CHANGED','WEBSITE_JOB_PAYLOAD_INVALID','WEBSITE_SNAPSHOT_INVALID','SOURCE_STORAGE_LIMIT','WORKSPACE_NOT_FOUND']);
 const decode=(value:any)=>typeof value==='string'?JSON.parse(value):value;
 function dto(row:any):WebsiteImportRun{
  const payload=decode(row.payload),outcome=decode(row.result);
@@ -69,15 +70,16 @@ export async function executeWebsiteImportJob(pool:Pool,job:DbJobQueue,preview:t
   let root:URL;try{root=websiteImportUrl(job.payload.websiteUrl);}catch{throw new KnowledgeError(400,'WEBSITE_JOB_PAYLOAD_INVALID');}
   const current=await withReadOnlySqlDeadline(pool,async sql=>{
    const [owned]:any=await sql.query("SELECT c.website FROM job_queue j JOIN companies c ON c.id=j.company_id WHERE j.id=? AND j.company_id=? AND j.job_type=? AND j.status='RUNNING' AND j.locked_by=? AND j.attempts=? AND j.locked_at>=DATE_SUB(NOW(),INTERVAL 5 MINUTE)",[job.id,job.company_id,type,lease.workerId,lease.attempt]);
-   if(owned.length!==1)throw new KnowledgeError(409,'JOB_LEASE_LOST');return owned[0].website;
+   if(owned.length!==1)throw new KnowledgeError(409,'JOB_LEASE_LOST');if(!await queuedActorAllowed(sql,job))throw new KnowledgeError(403,'QUEUE_ACTOR_REVOKED');return owned[0].website;
   });
   if(!matchesRegisteredWebsite(current,root))throw new KnowledgeError(409,'WEBSITE_REGISTERED_URL_CHANGED');
   const snapshot=await preview(root.href);
   if(!['STATIC_PREVIEW','PARTIAL','UNAVAILABLE'].includes(snapshot.status)||snapshot.pages.length+snapshot.failures.length>3||!snapshot.pages.length&&snapshot.status!=='UNAVAILABLE'||snapshot.pages.length>0&&snapshot.status==='UNAVAILABLE')throw new KnowledgeError(400,'WEBSITE_SNAPSHOT_INVALID');
   const outcome:WebsiteImportOutcome={status:snapshot.status as WebsiteImportOutcome['status'],sourceIds:[],reusedCount:0,failures:snapshot.failures.map(f=>({url:websiteImportUrl(f.url,root.origin).href,code:/^WEBSITE_[A-Z0-9_]{1,70}$/.test(f.code)?f.code:'WEBSITE_IMPORT_UNAVAILABLE'})),truncated:snapshot.truncated};
   // No-page failure is durable and requires a new manual run; it is never a successful import.
-  if(!snapshot.pages.length){const settled=await failSqlJob(pool,job.id,'WEBSITE_IMPORT_UNAVAILABLE',false,lease,async connection=>{await connection.query('UPDATE job_queue SET result=? WHERE id=?',[JSON.stringify(outcome),job.id]);});if(!settled)throw new KnowledgeError(409,'JOB_LEASE_LOST');return{...base,status:'FAILED',error:'WEBSITE_IMPORT_UNAVAILABLE',result:outcome};}
+  if(!snapshot.pages.length){const settled=await failSqlJob(pool,job.id,'WEBSITE_IMPORT_UNAVAILABLE',false,lease,async connection=>{if(!await queuedActorAllowed(connection,job))throw new KnowledgeError(403,'QUEUE_ACTOR_REVOKED');await connection.query('UPDATE job_queue SET result=? WHERE id=?',[JSON.stringify(outcome),job.id]);});if(!settled)throw new KnowledgeError(409,'JOB_LEASE_LOST');return{...base,status:'FAILED',error:'WEBSITE_IMPORT_UNAVAILABLE',result:outcome};}
   const settled=await completeSqlJob(pool,job.id,undefined,lease,async connection=>{
+   if(!await queuedActorAllowed(connection,job))throw new KnowledgeError(403,'QUEUE_ACTOR_REVOKED');
    const [owners]:any=await connection.query('SELECT website FROM companies WHERE id=? FOR UPDATE',[job.company_id]);
    if(owners.length!==1)throw new KnowledgeError(404,'WORKSPACE_NOT_FOUND');
    if(!matchesRegisteredWebsite(owners[0].website,root))throw new KnowledgeError(409,'WEBSITE_REGISTERED_URL_CHANGED');
