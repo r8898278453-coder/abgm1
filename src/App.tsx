@@ -3,7 +3,7 @@ import {formatPlatformDateTime} from '../shared/platformTime';
 import {apiRequest} from './services/authService';
 import {workspaceDraft} from './services/workspaceDraft';
 import {canonicalJson} from '../shared/canonicalJson';
-import {createWorkspaceSaver} from './services/workspaceSaver';
+import {createScopedWorkspaceSaver} from './services/workspaceClient';
 import {createWorkspaceRequestScope} from './services/workspaceRequestScope';
 import {featureSessionRevision} from './services/featureSession';
 import {PublicationControls} from './components/PublicationControls';
@@ -28,7 +28,6 @@ import {
   revokeStoredSession,
   fetchUserCompanies,
   fetchCompanyData,
-  saveCompanyData,
   fetchCompanyLeads,
   getStoredActiveCompanyId,
   setStoredActiveCompanyId,
@@ -139,7 +138,7 @@ export default function App() {
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGenerationRef = useRef(0);
   const workspaceRequestScopeRef=useRef<ReturnType<typeof createWorkspaceRequestScope>|null>(null);
-  const workspaceSaverRef=useRef<ReturnType<typeof createWorkspaceSaver>|null>(null);
+  const workspaceSaverRef=useRef<ReturnType<typeof createScopedWorkspaceSaver>|null>(null);
   const [workspaceWritePaused,setWorkspaceWritePaused]=useState(false);
 
   useEffect(() => {
@@ -263,7 +262,7 @@ export default function App() {
 
       if (!isCurrentLoad()) return;
       const payload=snapshot.data;
-      workspaceSaverRef.current=createWorkspaceSaver(snapshot.version,isCurrentLoad,(data,expected)=>saveCompanyData(comp.id,data,expected,scope.signal));
+      workspaceSaverRef.current=createScopedWorkspaceSaver(scope,snapshot.version,isCurrentLoad);
       setWorkspaceLoadState('ready');
       const loadedGrowthScore = payload?.growth_score || freshBlankGrowthScore;
       const loadedAuditItems = Array.isArray(payload?.audit_items) ? payload.audit_items : [];
