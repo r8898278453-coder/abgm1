@@ -1,13 +1,13 @@
-import {featureSessionRevision} from './featureSession';
+import {captureFeatureSession} from './featureSession';
 import {API_BASE_URL} from '../config/apiConfig';
-import {sessionTransport,storedSessionToken} from './sessionTransport';
+import {sessionTransport} from './sessionTransport';
 
 export async function sessionRequest(path: string, options: RequestInit = {}): Promise<Response> {
   if (!path.startsWith('/') || path.startsWith('//') || /[\\\u0000-\u0020]/.test(path)) {
     throw new Error('Only local API paths are allowed');
   }
 
-  const transport = sessionTransport(),revision=featureSessionRevision();
+  const transport = sessionTransport(),session=captureFeatureSession(options.signal);
   const headers = new Headers(options.headers);
   for (const [name, value] of Object.entries(transport.headers)) {
     if (value !== undefined) headers.set(name, value);
@@ -18,6 +18,6 @@ export async function sessionRequest(path: string, options: RequestInit = {}): P
     credentials: options.credentials ?? transport.credentials,
     headers,
   });
-  if (transport.identity !== storedSessionToken() || revision!==featureSessionRevision() || options.signal?.aborted) throw new Error('Session changed during request');
+  session.assertCurrent();
   return response;
 }
