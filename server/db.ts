@@ -1817,19 +1817,36 @@ export async function updateTrackedCompetitorSnapshot(
   competitorId: string,
   expectedSnapshot: string,
   patch: Record<string, unknown>,
-  observation?: DbCompetitorObservation
+  observation?: DbCompetitorObservation,
+  mode: 'refresh' | 'create' | 'edit' | 'delete' = 'refresh'
 ): Promise<'UPDATED' | 'CHANGED' | 'CONFLICT'> {
   if (observation && (observation.company_id !== companyId || observation.competitor_id !== competitorId)) {
     throw new Error('COMPETITOR_OBSERVATION_SCOPE_MISMATCH');
   }
+  if (mode === 'delete' && observation) throw new Error('COMPETITOR_DELETE_WITH_OBSERVATION');
+  const blankPayload = (): DbCompanyData => ({
+    company_id: companyId, growth_score: null, audit_items: [], reviews: [], keywords: [],
+    competitors: [], posts: [], campaigns: [], autonomous_actions: [],
+  });
   const merge = (payload: DbCompanyData | null): DbCompanyData | null => {
-    if (!Array.isArray(payload?.competitors)) return null;
-    const index = payload.competitors.findIndex((c) => c?.id === competitorId && !c.isSelf);
-    if (index < 0 || JSON.stringify(payload.competitors[index]) !== expectedSnapshot) return null;
-    const competitors = [...payload.competitors];
-    // Keep the tracked ID and name authoritative, even if a caller supplies them in a patch.
-    const current = competitors[index];
-    competitors[index] = { ...current, ...patch, id: current.id, name: current.name };
+    if (!payload && mode === 'create') payload = blankPayload();
+    if (!payload) return null;
+    const competitors = Array.isArray(payload.competitors) ? [...payload.competitors] : [];
+    const index = competitors.findIndex((c) => c?.id === competitorId);
+    if (mode === 'create') {
+      if (index >= 0 || typeof patch.name !== 'string' || !patch.name.trim()) return null;
+      competitors.push({ ...patch, id: competitorId, name: patch.name.trim(), isSelf: false });
+    } else {
+      if (index < 0 || competitors[index].isSelf ||
+          JSON.stringify(competitors[index]) !== expectedSnapshot) return null;
+      const current = competitors[index];
+      if (mode === 'delete') competitors.splice(index, 1);
+      else competitors[index] = {
+        ...current, ...patch, id: current.id, isSelf: current.isSelf,
+        name: mode === 'edit' && typeof patch.name === 'string' && patch.name.trim()
+          ? patch.name.trim() : current.name,
+      };
+    }
     return { ...payload, competitors };
   };
 
@@ -1838,6 +1855,13 @@ export async function updateTrackedCompetitorSnapshot(
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
+      if (mode === 'create') {
+        // Seed only missing payloads. Never replace a tenant's existing data.
+        await connection.query(
+          'INSERT INTO company_profiles_data (company_id, data_payload) VALUES (?, ?) ON DUPLICATE KEY UPDATE company_id = company_id',
+          [companyId, JSON.stringify(blankPayload())]
+        );
+      }
       const [rows]: any = await connection.query(
         'SELECT data_payload FROM company_profiles_data WHERE company_id = ? LIMIT 1 FOR UPDATE',
         [companyId]
