@@ -1,3 +1,4 @@
+import type {AgencyOperation} from '../shared/agency';
 import type { Express, Request } from 'express';
 import type { DbUser, enqueueJob } from './db';
 import { parseQueueRequest, queueResourceBelongsToCompany } from './queueValidation';
@@ -5,13 +6,14 @@ import { parseQueueRequest, queueResourceBelongsToCompany } from './queueValidat
 type ResourceRepository = Parameters<typeof queueResourceBelongsToCompany>[2];
 interface Dependencies extends ResourceRepository {
   getAuthUserFromRequest: (req: Request) => Promise<DbUser | null>;
-  verifyCompanyWorkspaceAccess: (user: DbUser, companyId: string) => Promise<{ authorized: boolean; status: number; error?: string }>;
+  verifyCompanyWorkspaceAccess: (user: DbUser, companyId: string, operation: AgencyOperation) => Promise<{ authorized: boolean; status: number; error?: string }>;
   enqueueJob: typeof enqueueJob;
 }
 
 /** One admission path; injected dependencies allow HTTP tests without DB initialization. */
 export function registerQueueAdmission(app: Express, deps: Dependencies): void {
   app.post('/api/companies/:id/jobs', async (req, res) => {
+    res.set('Cache-Control','no-store');
     try {
       const user = await deps.getAuthUserFromRequest(req);
       if (!user) {
@@ -19,7 +21,7 @@ export function registerQueueAdmission(app: Express, deps: Dependencies): void {
         return;
       }
       const companyId = req.params.id;
-      const access = await deps.verifyCompanyWorkspaceAccess(user, companyId);
+      const access = await deps.verifyCompanyWorkspaceAccess(user, companyId,'execute');
       if (!access.authorized) {
         res.status(access.status).json({ success: false, error: access.error });
         return;
@@ -48,6 +50,7 @@ export function registerJobHistoryRoutes(app:Express,deps:Pick<Dependencies,'get
 const {getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getJobsByCompany,getPendingJobsCount}=deps;
 // GET /api/companies/:id/jobs - Durable Job Queue Status & History
 app.get('/api/companies/:id/jobs', async (req, res) => {
+  res.set('Cache-Control','no-store');
   try {
     const user = await getAuthUserFromRequest(req);
     if (!user) {
@@ -56,7 +59,7 @@ app.get('/api/companies/:id/jobs', async (req, res) => {
     }
 
     const companyId = req.params.id;
-    const authCheck = await verifyCompanyWorkspaceAccess(user, companyId);
+    const authCheck = await verifyCompanyWorkspaceAccess(user, companyId,'read');
     if (!authCheck.authorized) {
       res.status(authCheck.status).json({ success: false, error: authCheck.error });
       return;
