@@ -11,6 +11,7 @@ export function registerGoogleProfileRoutes(app:Express,deps:{
  getGoogleProfileCache:typeof import('./db').getGoogleProfileCache;
  saveGoogleProfileCache:typeof import('./db').saveGoogleProfileCache;
  syncGoogleReviewsToDatabase:typeof import('./db').syncGoogleReviewsToDatabase;
+ syncGoogleOwnerReviews?:typeof import('./db').syncGoogleOwnerReviews;
  fetch:typeof fetch;
 }){
 const {getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getCompanyIntegration,getGoogleProfileCache,saveGoogleProfileCache,syncGoogleReviewsToDatabase,fetch}=deps;
@@ -289,12 +290,15 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
       }
     }
 
+    let ownerReviews:{status:'NOT_CONFIGURED'|'SYNCED'|'UNCONFIRMED';inserted:number|null}={status:'NOT_CONFIGURED',inserted:0};
+    if(deps.syncGoogleOwnerReviews){try{ownerReviews=await deps.syncGoogleOwnerReviews(id,user,fetch);}catch{ownerReviews={status:'UNCONFIRMED',inserted:null};}}
     res.json({
       success: true,
+      ownerReviews,
       message: syncedReviewsCount === null
         ? 'Profile refreshed.'
         : `Google Places profile refreshed. ${syncedReviewsCount} new reviews saved.`,
-      ...(syncedReviewsCount === null ? { warning: 'Review import was not confirmed.' } : {}),
+      ...(syncedReviewsCount === null || ownerReviews.status==='UNCONFIRMED' ? { warning: ownerReviews.status==='UNCONFIRMED'?'Owner review sync was not confirmed; Places data is separate.':'Review import was not confirmed.' } : {}),
       syncedReviewsCount,
       data: profileData,
     });
