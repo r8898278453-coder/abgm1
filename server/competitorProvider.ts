@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {localProviderJson} from './localProviderJson';
 import {providerRating,providerCount,normalizedBusinessName} from '../shared/localMarketingEvidence';
 import crypto from 'crypto';
@@ -93,7 +94,7 @@ export class GooglePlacesCompetitorProvider implements ICompetitorProvider {
         searchUrl.searchParams.set('fields', 'place_id,name,formatted_address');
         searchUrl.searchParams.set('key', key);
 
-        const searchRes = await fetch(searchUrl.toString(), { redirect:'error',signal: AbortSignal.timeout(8000) });
+        const searchRes = await fixedProviderRequest('googlePlacesSearch',searchUrl.toString(), { redirect:'error',signal: AbortSignal.timeout(8000) });
         const searchData = await localProviderJson(searchRes);
         if (searchData.status === 'OK' && searchData.candidates && searchData.candidates.length > 0) {
           resolvedPlaceId = searchData.candidates[0].place_id;
@@ -129,7 +130,7 @@ export class GooglePlacesCompetitorProvider implements ICompetitorProvider {
       detailsUrl.searchParams.set('fields', 'name,rating,user_ratings_total,photos,formatted_address');
       detailsUrl.searchParams.set('key', key);
 
-      const detailsRes = await fetch(detailsUrl.toString(), { redirect:'error',signal: AbortSignal.timeout(8000) });
+      const detailsRes = await fixedProviderRequest('googlePlaces',detailsUrl.toString(), { redirect:'error',signal: AbortSignal.timeout(8000) });
       const detailsData = await localProviderJson(detailsRes);
 
       if (detailsData.status === 'OK' && detailsData.result) {
@@ -219,7 +220,7 @@ export class SerpApiCompetitorProvider implements ICompetitorProvider {
         url.searchParams.set('q', `${context.name} ${context.city || ''}`.trim());
       }
 
-      const res = await fetch(url.toString(), { redirect:'error',signal: AbortSignal.timeout(10000) });
+      const res = await fixedProviderRequest('serpSearch',url.toString(), { redirect:'error',signal: AbortSignal.timeout(10000) });
       const data = await localProviderJson(res);
 
       if (data.local_results && data.local_results.length > 0) {
