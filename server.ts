@@ -1796,6 +1796,20 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
 
 // ---------------- LOCAL SEO & GOOGLE MAPS RANK RADAR ENGINE ---------------- //
 
+async function resolveCompanyRankCredentials(companyId: string) {
+  const integrations = await getCompanyIntegrations(companyId);
+  for (const providerId of ['dataforseo', 'serpapi']) {
+    for (const integration of integrations) {
+      if ((integration.provider === providerId || integration.provider === 'local_seo_serp') &&
+          integration.status !== 'disconnected' &&
+          resolveRankProvider(integration.credentials).providerId === providerId) {
+        return integration.credentials;
+      }
+    }
+  }
+  return undefined;
+}
+
 async function performRankScan(
   company: any,
   keyword: string,
@@ -1825,13 +1839,17 @@ async function performRankScan(
   }
 
   const coordinates = generate3x3GridCoordinates(centerCoords.lat, centerCoords.lng, 3.5);
+  if (coordinates.some((coord) => !Number.isFinite(coord.lat) || !Number.isFinite(coord.lng) ||
+      Math.abs(coord.lat) > 90 || Math.abs(coord.lng) > 180)) {
+    throw Object.assign(new Error('SEO_GRID_OUT_OF_BOUNDS'), { statusCode: 422, code: 'SEO_GRID_OUT_OF_BOUNDS' });
+  }
 
   const provider = resolveRankProvider(rankCreds);
 
   const context: RankScanContext = {
     companyId: company.id,
     businessName: company.name,
-    placeId: company.google_place_id || rankCreds?.placeId,
+    placeId: company.google_place_id,
     keyword: keyword.trim(),
     city: targetCity,
     centerLat: centerCoords.lat,
@@ -1864,7 +1882,10 @@ async function performRankScan(
   }
 
   // Calculate historical trend strictly from stored DB observations
-  const trend = await calculateHistoricalTrend(company.id, keyword, scanResult.overallRank);
+  const centerObservation = scanResult.observations.find((obs) => obs.gridIndex === 4);
+  const trend = centerObservation
+    ? await calculateHistoricalTrend(company.id, context.keyword, scanResult.overallRank, centerObservation)
+    : { previousRank: null, diff: null, historyCount: 0 };
 
   // Map 9 node observations to gridRankings dictionary for frontend visualizer
   const gridRankings: Record<string, number> = {};
@@ -1890,10 +1911,12 @@ async function performRankScan(
     evidenceNotes: scanResult.evidenceNotes,
     recommendation:
       scanResult.status === 'UNAVAILABLE'
-        ? 'No verified SERP ranking provider is configured. Connect DataForSEO or SerpAPI in Integrations to track live 3-Pack rank positions across real coordinates.'
-        : scanResult.overallRank && scanResult.overallRank <= 3
-        ? `Ranking in Google 3-Pack (#${scanResult.overallRank}). Maintain position with active photo uploads and review velocity.`
-        : `Rank position #${scanResult.overallRank ?? 'unranked'}. Optimize business category signals and local review keywords.`,
+        ? (!context.placeId ? 'Connect the tracked Google Place ID before measuring rankings.' : 'No verified SERP ranking provider is configured.')
+        : scanResult.status === 'FAILED'
+        ? 'Ranking scan failed. No current position was verified.'
+        : scanResult.overallRank === null
+        ? 'No verified center rank is available. Review the individual grid observations.'
+        : `Observed Google Maps center rank #${scanResult.overallRank}.`,
   };
 }
 
@@ -1921,12 +1944,9 @@ app.post('/api/companies/:id/rank-radar/scan', validateBody(rankScanSchema), asy
     }
 
     // Check for configured local_seo_serp, dataforseo, or serpapi integration
-    const serpIntegration =
-      (await getCompanyIntegration(id, 'local_seo_serp')) ||
-      (await getCompanyIntegration(id, 'dataforseo')) ||
-      (await getCompanyIntegration(id, 'serpapi'));
+    const rankCredentials = await resolveCompanyRankCredentials(id);
 
-    const scanResult = await performRankScan(company, keyword, city, serpIntegration?.credentials);
+    const scanResult = await performRankScan(company, keyword, city, rankCredentials);
 
     // Persist into company profile payload
     const payload = (await getCompanyDataPayload(id)) || { keywords: [], competitors: [] };
@@ -1959,52 +1979,8 @@ app.post('/api/companies/:id/rank-radar/scan', validateBody(rankScanSchema), asy
       payload.keywords.unshift(newKeywordEntry);
     }
 
-    // Merge real discovered competitors if returned by provider
-    if (scanResult.topCompetitors && scanResult.topCompetitors.length > 0) {
-      for (const comp of scanResult.topCompetitors) {
-        const compClean = comp.name.toLowerCase().trim();
-        const exists = payload.competitors.some((c: any) => (c.name || '').toLowerCase().trim() === compClean);
-        if (!exists && compClean.length > 2) {
-          const compId = `comp_${crypto.randomUUID().slice(0, 8)}`;
-          const nowIso = new Date().toISOString();
-          const ratingVal = typeof comp.rating === 'number' ? comp.rating : null;
-          const reviewsVal = typeof comp.reviewsCount === 'number' ? comp.reviewsCount : null;
-          const rankVal = typeof comp.position === 'number' ? comp.position : null;
-
-          payload.competitors.push({
-            id: compId,
-            name: comp.name,
-            rating: ratingVal,
-            reviewsCount: reviewsVal,
-            reviewGrowthThisMonth: null, // Baseline required for calculated growth
-            photosCount: null, // UNAVAILABLE until photo provider queried
-            postsPerWeek: null, // UNAVAILABLE until post provider queried
-            localVisibilityRank: rankVal,
-            provider: scanResult.provider,
-            lastObservedAt: nowIso,
-            dataClassification: scanResult.dataClassification === 'LIVE' ? 'LIVE' : 'VERIFIED',
-          });
-
-          // Persist initial observation
-          await saveCompetitorObservation({
-            id: `cobs_${crypto.randomUUID().replace(/-/g, '')}`,
-            company_id: id,
-            competitor_id: compId,
-            name: comp.name,
-            place_id: null,
-            address: null,
-            rating: ratingVal,
-            reviews_count: reviewsVal,
-            photos_count: null,
-            posts_per_week: null,
-            rank_position: rankVal,
-            provider: scanResult.provider,
-            timestamp: nowIso,
-            status: scanResult.dataClassification === 'LIVE' ? 'LIVE' : 'VERIFIED',
-          });
-        }
-      }
-    }
+    // Search-result listings remain scan evidence, not automatically verified tracked competitors.
+    // Competitor tracking requires its own identity and observation lifecycle.
 
     await saveCompanyDataPayload(id, payload);
 
@@ -2049,15 +2025,12 @@ app.post('/api/companies/:id/rank-radar/refresh-all', async (req, res) => {
       return;
     }
 
-    const serpIntegration =
-      (await getCompanyIntegration(id, 'local_seo_serp')) ||
-      (await getCompanyIntegration(id, 'dataforseo')) ||
-      (await getCompanyIntegration(id, 'serpapi'));
+    const rankCredentials = await resolveCompanyRankCredentials(id);
 
     const updatedKeywords: any[] = [];
 
     for (const kw of payload.keywords) {
-      const scanResult = await performRankScan(company, kw.keyword, company.city, serpIntegration?.credentials);
+      const scanResult = await performRankScan(company, kw.keyword, company.city, rankCredentials);
       updatedKeywords.push({
         ...kw,
         previousRank: scanResult.previousRank,
