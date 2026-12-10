@@ -81,13 +81,19 @@ const CITY_COORDINATES: Record<string, { lat: number; lng: number }> = {
  * Resolves center coordinates for a business from its explicit location or city name
  */
 export function resolveCenterCoordinates(city?: string, customLat?: number, customLng?: number): { lat: number; lng: number } | null {
-  if (typeof customLat === 'number' && typeof customLng === 'number' && !isNaN(customLat) && !isNaN(customLng)) {
+  if (customLat != null || customLng != null) {
+    if (typeof customLat !== 'number' || typeof customLng !== 'number' ||
+        !Number.isFinite(customLat) || !Number.isFinite(customLng) ||
+        Math.abs(customLat) > 90 || Math.abs(customLng) > 180) return null;
     return { lat: customLat, lng: customLng };
   }
-  const cleanCity = (city || '').toLowerCase().trim();
+  const cleanCity = (city || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   if (!cleanCity) return null;
-  for (const [key, coords] of Object.entries(CITY_COORDINATES)) {
-    if (cleanCity.includes(key)) {
+  const paddedCity = ' ' + cleanCity + ' ';
+  const matches = Object.entries(CITY_COORDINATES)
+    .sort(([a], [b]) => b.length - a.length);
+  for (const [key, coords] of matches) {
+    if (paddedCity.includes(' ' + key + ' ')) {
       return coords;
     }
   }
