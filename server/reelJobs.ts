@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {checkReelStorage} from './reelStorage';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -36,8 +37,8 @@ export async function enqueueReel(pool:Pool,root:string,actor:string,input:z.inf
  }catch(error){await c.rollback();throw error;}finally{if(lock)await c.query('SELECT RELEASE_LOCK(?)',[lock]).catch(()=>{});c.release();}
 }
 export async function readReels(pool:Pool,company:string,id?:string){if(id!==undefined&&!reelJobId(id))throw new RenderError(400,'REEL_JOB_ID_INVALID');const [rows]:any=await pool.query(`SELECT id,company_id,status,result,error_message,UNIX_TIMESTAMP(created_at)*1000 created_ms,UNIX_TIMESTAMP(updated_at)*1000 updated_ms FROM job_queue WHERE company_id=? AND job_type=? ${id?'AND id=?':''} ORDER BY (status IN ('QUEUED','RUNNING','RETRY_WAIT')) DESC,created_at DESC,id DESC LIMIT 18`,[company,kind,...(id?[id]:[])]);return rows.map(reelJobDto);}
-export async function cancelReel(pool:Pool,company:string,id:string,actor:string){if(!reelJobId(id))throw new RenderError(400,'REEL_JOB_ID_INVALID');const c=await pool.getConnection();try{await c.beginTransaction();const [rows]:any=await c.query('SELECT status FROM job_queue WHERE id=? AND company_id=? AND job_type=? FOR UPDATE',[id,company,kind]);if(!rows.length)throw new RenderError(404,'REEL_JOB_NOT_FOUND');if(rows[0].status==='CANCELLED'){await c.commit();return;}
- if(!['QUEUED','RUNNING','RETRY_WAIT'].includes(rows[0].status))throw new RenderError(409,'REEL_JOB_TERMINAL');await activeActor(c,company,actor);await c.query("UPDATE job_queue SET status='CANCELLED',locked_at=NULL,locked_by=NULL,updated_at=NOW() WHERE id=?",[id]);await appendQueueEvent(c,id,'JOB_CANCELLED',{userId:actor});await c.commit();}catch(e){await c.rollback();throw e;}finally{c.release();}}
+export async function cancelReel(pool:Pool,company:string,id:string,actor:string){if(!reelJobId(id))throw new RenderError(400,'REEL_JOB_ID_INVALID');return withSqlTransactionConnection(pool,async c=>{const [rows]:any=await c.query('SELECT status FROM job_queue WHERE id=? AND company_id=? AND job_type=? FOR UPDATE',[id,company,kind]);if(!rows.length)throw new RenderError(404,'REEL_JOB_NOT_FOUND');if(rows[0].status==='CANCELLED'){await c.commit();return;}
+ if(!['QUEUED','RUNNING','RETRY_WAIT'].includes(rows[0].status))throw new RenderError(409,'REEL_JOB_TERMINAL');await activeActor(c,company,actor);await c.query("UPDATE job_queue SET status='CANCELLED',locked_at=NULL,locked_by=NULL,updated_at=NOW() WHERE id=?",[id]);await appendQueueEvent(c,id,'JOB_CANCELLED',{userId:actor});await c.commit();});}
 
 export type ReelRenderAdapter=(options:{inputProps:any;outputPath:string;signal:AbortSignal})=>Promise<void>;
 export async function executeReelJob(pool:Pool,job:DbJobQueue,options:{root?:string;render?:ReelRenderAdapter;enabled?:boolean;timeoutMs?:number;pollMs?:number}={}):Promise<JobExecutionResult>{
