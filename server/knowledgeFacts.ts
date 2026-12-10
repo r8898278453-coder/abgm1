@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import crypto from 'node:crypto';
 import type {Pool,PoolConnection} from 'mysql2/promise';
 import {createFactInput,factCommandInput,type KnowledgeFact} from '../shared/knowledgeFacts';
@@ -9,7 +10,7 @@ function dto(row:any):KnowledgeFact{if(!['MANUAL','SOURCE'].includes(row.origin)
 async function audit(connection:PoolConnection,company:string,id:string,event:string,version:string,status:string,actor:string){await connection.query('INSERT INTO autonomous_audit_logs(id,company_id,action_id,actor,event_type,details) VALUES (?,?,?,?,?,?)',[crypto.randomUUID(),company,id,actor,'KNOWLEDGE_FACT_'+event,JSON.stringify({factVersion:version,status})]);}
 export async function readKnowledgeFactsSql(sql:{query:(sql:string,values?:any[])=>Promise<any>},company:string){const [rows]:any=await sql.query(`SELECT ${columns},${eligible} eligible FROM knowledge_facts f WHERE f.company_id=? ORDER BY f.created_at DESC,f.id DESC LIMIT 201`,[company]);if(rows.length>200)throw new KnowledgeError(409,'FACT_STORAGE_LIMIT');return rows.map(dto);}
 export async function readKnowledgeFacts(pool:Pool,company:string){return withReadOnlySqlDeadline(pool,sql=>readKnowledgeFactsSql(sql,company));}
-async function transaction<T>(pool:Pool,company:string,work:(connection:PoolConnection)=>Promise<T>){const connection=await pool.getConnection();try{await connection.beginTransaction();const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(owners.length!==1)throw new KnowledgeError(404,'WORKSPACE_NOT_FOUND');const result=await work(connection);await connection.commit();return result;}catch(error){await connection.rollback();throw error;}finally{connection.release();}}
+async function transaction<T>(pool:Pool,company:string,work:(connection:PoolConnection)=>Promise<T>){return withSqlTransactionConnection(pool,async connection=>{const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(owners.length!==1)throw new KnowledgeError(404,'WORKSPACE_NOT_FOUND');const result=await work(connection);await connection.commit();return result;});}
 export async function createKnowledgeFact(pool:Pool,company:string,input:unknown,actor:string){
  const parsed=createFactInput.safeParse(input);if(!parsed.success)throw new KnowledgeError(400,'FACT_INPUT_INVALID');const data=parsed.data;
  return transaction(pool,company,async connection=>{
