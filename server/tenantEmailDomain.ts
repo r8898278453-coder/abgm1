@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Pool,RowDataPacket} from 'mysql2/promise';
 import {decryptCredentialsObject} from './db';
@@ -50,10 +51,10 @@ async function savedSender(sql:ReadOnlySql,company:string,lock=false):Promise<Se
 
 async function inspect(binding:Sender,fetcher:typeof fetch){
  try{
-  const response=await fetcher('https://api.resend.com/domains/'+binding.domainId,{
+  const response=await fixedProviderRequest('resendDomain','https://api.resend.com/domains/'+binding.domainId,{
    method:'GET',headers:{Authorization:'Bearer '+binding.apiKey,Accept:'application/json'},
    redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000),
-  });
+  },fetcher);
   if(!response.ok||response.redirected||!/^application\/json\b/i.test(response.headers.get('content-type')||'')){
    await response.body?.cancel().catch(()=>{});
    return 'UNCONFIRMED';
