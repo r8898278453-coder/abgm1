@@ -49,3 +49,8 @@ copyA.knowledge_base.faqs.push({question:'Committed'});assert.equal((await db.ge
 await db.saveCompanyDataPayload('memory-A',copyA);await assert.rejects(db.saveCompanyDataPayload('memory-A',copyB),WorkspaceConflict);
 await assert.rejects(db.saveCompanyDataPayload('memory-B',copyA),/scope mismatch/);assert.equal(await db.getCompanyDataPayload('memory-B'),null);
 console.log('Workspace compatibility exports: defensive snapshots, stale internal writer rejection and cross-company snapshot rejection passed.');
+
+// A transport can resolve after cancellation (including a write already committed on the server).
+let live=true,finishLate!:()=>void,lateSends=0;
+const late=createWorkspaceSaver('7',()=>live,async()=>{lateSends++;await new Promise<void>(resolve=>{finishLate=resolve;});return{version:'8'};});
+const lateFirst=late.enqueue({a:1}),lateSecond=late.enqueue({a:2});await Promise.resolve();live=false;finishLate();await assert.rejects(lateFirst,/Obsolete workspace save acknowledgement/);await assert.rejects(lateSecond,/Obsolete workspace save/);assert.equal(lateSends,1);assert.equal(late.pendingCount,0);
