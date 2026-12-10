@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {currentObservation} from '../shared/localMarketingEvidence';
 import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
@@ -7,8 +8,7 @@ import {validWorkspaceRevision} from '../shared/workspaceRevision';
 export type CompetitorCommand={kind:'add'|'edit'|'delete'|'refresh';id:string;expectedVersion?:string;input?:any;observation?:any};
 /** Profile projection and its observation share the same connection/transaction. */
 export async function mutateCompetitorSql(pool:Pool,company:string,command:CompetitorCommand){
- const connection=await pool.getConnection();try{
-  await connection.beginTransaction();const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(owners.length!==1)throw new ObservationError('WORKSPACE_NOT_FOUND',404);
+ return withSqlTransactionConnection(pool,async connection=>{const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(owners.length!==1)throw new ObservationError('WORKSPACE_NOT_FOUND',404);
   const [rows]:any=await connection.query('SELECT data_payload,CAST(revision AS CHAR) revision FROM company_profiles_data WHERE company_id=? FOR UPDATE',[company]);
   const previousVersion=rows.length?rows[0].revision:'0',data=rows.length?(typeof rows[0].data_payload==='string'?JSON.parse(rows[0].data_payload):rows[0].data_payload):{};
   if(!validWorkspaceRevision(previousVersion)||BigInt(previousVersion)>=18446744073709551615n||!data||typeof data!=='object'||Array.isArray(data)||data.competitors!==undefined&&!Array.isArray(data.competitors))throw new Error('INVALID_WORKSPACE');
@@ -41,5 +41,5 @@ export async function mutateCompetitorSql(pool:Pool,company:string,command:Compe
   if(rows.length)await connection.query('UPDATE company_profiles_data SET data_payload=?,revision=? WHERE company_id=?',[JSON.stringify(data),version,company]);
   else await connection.query('INSERT INTO company_profiles_data(company_id,data_payload,revision) VALUES (?,?,?)',[company,JSON.stringify(data),version]);
   await connection.commit();return {companyId:company,competitors:competitors.map(competitorDto),competitor:next?competitorDto(next):null,previousVersion,version};
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
