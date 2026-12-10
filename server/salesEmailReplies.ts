@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {agencyAudit} from './agencyRoutes';
 import type {Pool,PoolConnection} from 'mysql2/promise';
 import {prospectEvidenceEnabled} from './salesProspectEvidencePolicy';
@@ -120,9 +121,7 @@ export async function recordSalesEmailReply(pool:Pool,company:string,reply:Sales
  if(!target)return 'ignored';
 
  const message=await fetchReply(reply,target.key,transport);
- const sql=await pool.getConnection();
- try{
-  await sql.beginTransaction();
+ return withSqlTransactionConnection(pool,async sql=>{
   const [[scope]]:any=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
   if(scope?.id!==company||!tenantEmailRepliesEnabled())throw new EmailReceiptError(503,'EMAIL_REPLY_UNAVAILABLE');
   const config=await readTenantResendSettings(sql,company,true);
@@ -154,8 +153,7 @@ export async function recordSalesEmailReply(pool:Pool,company:string,reply:Sales
   if(afterRecord)await afterRecord(sql,id);
   await sql.commit();
   return 'recorded';
- }catch(error){await sql.rollback();throw error;}
- finally{sql.release();}
+ });
 }
 
 export async function readSalesEmailReplyDay(sql:ReadOnlySql,company:string,start:number,end:number){
