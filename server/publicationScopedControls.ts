@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {readPublicationQuota} from './publicationQuota';
 import {PUBLICATION_CHANNELS,type ScopedPublicationControls} from '../shared/publicationControls';
 export type {ScopedPublicationControls} from '../shared/publicationControls';
@@ -23,9 +24,7 @@ export async function readScopedPublicationControlsFromSql(sql:ReadOnlySql,compa
 export async function readScopedPublicationControls(pool:Pool,company:string):Promise<ScopedPublicationControls>{return withReadOnlySqlDeadline(pool,async sql=>{const controls=await readScopedPublicationControlsFromSql(sql,company);return {...controls,quota:await readPublicationQuota(sql,company,controls.dailyPostLimit)};});}
 export async function updateScopedPublicationControls(pool:Pool,company:string,actor:string,input:z.infer<typeof scopedControlInput>){
  const parsed=scopedControlInput.parse(input);if(!actor||actor.length>64)throw new PublishingReviewError(400,'Invalid actor');
- const connection=await pool.getConnection();
- try{
-  await connection.beginTransaction();
+ return withSqlTransactionConnection(pool,async connection=>{
   const [companies]:any=await connection.query('SELECT id FROM companies WHERE id = ? FOR UPDATE',[company]);if(!companies.length)throw new PublishingReviewError(404,'Workspace not found');
   await connection.query("INSERT INTO publication_execution_controls (company_id,paused_channels) VALUES (?,'[]') ON DUPLICATE KEY UPDATE company_id = VALUES(company_id)",[company]);
   const [rows]:any=await connection.query(`SELECT ${columns} FROM publication_execution_controls WHERE company_id = ? FOR UPDATE`,[company]);const previous=decode(rows[0]);
@@ -37,7 +36,7 @@ export async function updateScopedPublicationControls(pool:Pool,company:string,a
   const [updated]:any=await connection.query(`SELECT ${columns} FROM publication_execution_controls WHERE company_id = ?`,[company]);
   const controls=decode(updated[0]);const quota=await readPublicationQuota(connection,company,controls.dailyPostLimit);
   await connection.commit();return {...controls,quota};
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
 
 export function scopedPublicationBlock(controls:ScopedPublicationControls,platforms:string[]):import('./queueSql').PauseReason|null{
