@@ -3,7 +3,7 @@ import {localProviderJson} from './localProviderJson';
 import {runtimeExecutionAllowed} from './scopedExecutionStop';
 import { createHash } from 'node:crypto';
 import { isGlobalEmergencyStopActive } from './executionStop';
-import { googleBusinessBinding } from './googleBusinessAccess';
+import {ownerReviewBinding,ownerReviewName} from './googleOwnerReviews';
 import type { DbIntegration, DbReview } from './db';
 
 export interface AutonomousReviewOutcome {
@@ -29,11 +29,9 @@ function reviewTarget(company: string, review: DbReview, integration: ReviewInte
   if (!integration || integration.company_id !== company || integration.provider !== 'google_gmb_oauth' ||
       !['connected', 'verified'].includes(integration.status) || reviewNeedsHumanReview(review)) return null;
 
-  const binding = googleBusinessBinding(integration.credentials || {});
-  const reviewId = review.external_review_id;
-  if (!binding || (review.source !== 'google_verified' && review.provenance_status !== 'GOOGLE_VERIFIED') ||
-      typeof reviewId !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(reviewId)) return null;
-  const name = `accounts/${binding.account}/locations/${binding.location}/reviews/${reviewId}`;
+  const binding=ownerReviewBinding(company,integration);
+  if(!binding||review.source!=='google_verified'||review.provenance_status!=='GOOGLE_VERIFIED')return null;
+  const name=ownerReviewName(binding,review.external_review_id);if(!name)return null;
   const url = 'https://mybusiness.googleapis.com/v4/' + name;
   const headers = { Authorization: 'Bearer ' + binding.token, 'Content-Type': 'application/json' };
   async function observe(transport: typeof fetch) {
