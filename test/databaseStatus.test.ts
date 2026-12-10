@@ -40,3 +40,10 @@ for(const [failure,expected] of [['acquire',['acquire']],['begin',['acquire','be
 }
 failAt='';events=[];assert.equal(await withSqlTransactionConnection(fixturePool,async c=>{await c.commit();events.push('decode-after-commit');return 'cached';}),'cached');assert.deepEqual(events,['acquire','begin','commit','decode-after-commit','release']);
 console.log('Canonical database core: compatibility exports share one pool, connection release, rollback and no retry on ambiguous commit, explicit commit ordering verified.');
+
+// Duplicate-key recovery uses the retained connection after a confirmed rollback; it must not re-run the write.
+failAt='work';events=[];
+assert.equal(await withSqlTransactionConnection(fixturePool,work,async(c,error)=>{assert.equal(c,connection);assert.equal(error,originalError);events.push('recover');return 7;}),7);
+assert.deepEqual(events,['acquire','begin','work','rollback','recover','release']);
+events=[];await assert.rejects(withSqlTransactionConnection(fixturePool,work,async()=>{events.push('recover');throw originalError;}),error=>error===originalError);
+assert.deepEqual(events,['acquire','begin','work','rollback','recover','release']);
