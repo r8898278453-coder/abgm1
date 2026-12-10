@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {verifyCalendarAttachmentForPost} from './calendarAttachmentProof';
 import {loadPublicationPolicy} from './publicationPolicy';
 import {scheduledTimeMs} from './scheduleTime';
@@ -11,11 +12,9 @@ export const workflowInput=z.object({companyId:z.string().min(1).max(64),expecte
 export const manualPublishInput=z.object({companyId:z.string().min(1).max(64),expectedVersion:z.string().regex(/^[a-f0-9]{64}$/),force:z.boolean().optional()}).strict();
 export async function transitionPublication(pool:Pool,postId:string,actor:string,input:z.infer<typeof workflowInput>){
  const parsed=workflowInput.parse(input);if(!actor||actor.length>64)throw new PublishingReviewError(400,'Invalid actor');
- const connection=await pool.getConnection();
- try{
-  await connection.beginTransaction();
+ return withSqlTransactionConnection(pool,async connection=>{
   const result=await transitionPublicationInTransaction(connection,postId,actor,parsed);await connection.commit();return result;
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
 
 /** Canonical state/audit mutation, reusable only inside a caller-owned transaction. */
