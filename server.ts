@@ -1613,7 +1613,7 @@ registerAutonomousControlRoutes(app,{auth:getAuthUserFromRequest,access:verifyCo
 
 registerWebsiteRoutes(app,{auth:getAuthUserFromRequest,access:verifyCompanyWorkspaceAccess,domains:getCustomDomainsByCompany,domain:getCustomDomainById,create:createCustomDomain,verify:verifyDomainDns,saveDns:updateCustomDomainStatus,remove:deleteCustomDomain,config:getWebsiteConfigByCompany,save:upsertWebsiteConfig,zip:generateStaticExportZip});
 
-registerStorefrontRoutes(app,{getCompanyById,getWebsiteConfigByCompany,generateStorefrontHtml});
+registerStorefrontRoutes(app,{auth:getAuthUserFromRequest,access:verifyCompanyWorkspaceAccess,getCompanyById,getWebsiteConfigByCompany,generateStorefrontHtml});
 
 registerSystemStatusRoute(app,{getDbStatus});
 
