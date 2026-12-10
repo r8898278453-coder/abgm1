@@ -14,7 +14,10 @@ console.log('Route contracts: source inline arrays, dynamic module registrations
 
 const frozen=JSON.parse(await readFile('docs/implementation/evidence/p02-route-surface-baseline.json','utf8'));
 assert.equal(frozen.sourceCommit,'33f024ddad8c7ac131a30f574e8ee54bbff84c25');assert.equal(frozen.contracts.length,323);
-assertRouteCompatibility(actual.routes,frozen.contracts);
+const extensions=JSON.parse(await readFile('docs/implementation/evidence/p02-route-surface-extensions.json','utf8'));
+assert.equal(extensions.contracts.length,28);
+assert.ok(extensions.contracts.every((value:string)=>!frozen.contracts.includes(value)));
+assertRouteCompatibility(actual.routes,[...frozen.contracts,...extensions.contracts]);
 const fixture=[{method:'GET',path:'/api/fixture',owner:'new-owner'}];assertRouteCompatibility(fixture,['GET /api/fixture handler']);
 assert.throws(()=>assertRouteCompatibility(fixture,['POST /api/fixture handler']),/ROUTE_COMPATIBILITY_DRIFT/);
 assert.throws(()=>assertRouteCompatibility(fixture,['GET /api/old-fixture handler']),/ROUTE_COMPATIBILITY_DRIFT/);
@@ -23,4 +26,4 @@ assert.throws(()=>assertRouteCompatibility(fixture,[]),/ROUTE_BASELINE_INVALID/)
 const inline=actual.routes.filter(row=>row.owner==='server.ts'&&row.kind!=='middleware-chain'&&row.path!=='*');
 assert.equal(inline.length,10);assert.ok(inline.every(row=>['/api/razorpay/','/api/invoices/','/api/companies/:id/invoices','/api/companies/:id/subscription'].some(prefix=>row.path===prefix||row.path.startsWith(prefix.endsWith('/')?prefix:prefix+'/'))));
 for(const route of actual.routes.filter(row=>row.kind==='middleware-chain'))assert.equal(actual.routes.filter(row=>row.kind!=='middleware-chain'&&row.method===route.method&&row.path===route.path).length,1);
-console.log('P02 compatibility: 323 original route method/path/role contracts unchanged; explicit billing/SPA exceptions and unique terminal AI handlers verified.');
+console.log('P02 compatibility: 323 historical contracts and 28 recorded existing extensions preserved; explicit billing/SPA exceptions and unique terminal AI handlers verified.');
