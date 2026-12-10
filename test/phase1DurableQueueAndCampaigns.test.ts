@@ -87,6 +87,56 @@ async function main() {
     assert.strictEqual((await getCompanyDataPayload(testCompanyBId))?.competitors[0].id, 'foreign_competitor');
   });
 
+  await runTest('Atomic competitor persistence writes history and snapshot together and rejects duplicate IDs', async () => {
+    const payload = await getCompanyDataPayload(testCompanyId);
+    assert.ok(payload);
+    const competitor = payload.competitors[0];
+    const observation = {
+      id: `atomic_competitor_${testRunId}`,
+      company_id: testCompanyId,
+      competitor_id: competitor.id,
+      name: competitor.name,
+      place_id: 'atomic-test-place',
+      rating: 4.7,
+      reviews_count: 12,
+      photos_count: null,
+      posts_per_week: null,
+      rank_position: null,
+      provider: 'google_places',
+      timestamp: new Date().toISOString(),
+      status: 'LIVE' as const,
+    };
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(
+      testCompanyId, competitor.id, JSON.stringify(competitor),
+      { rating: 4.7, reviewsCount: 12, placeId: observation.place_id },
+      observation
+    ), 'UPDATED');
+    const persisted = await getCompanyDataPayload(testCompanyId);
+    assert.strictEqual(persisted?.competitors[0].rating, 4.7);
+    assert.strictEqual((await getCompetitorObservationHistory(testCompanyId, competitor.id))
+      .filter((row) => row.id === observation.id).length, 1);
+
+    await assert.rejects(() => updateTrackedCompetitorSnapshot(
+      testCompanyId, competitor.id, JSON.stringify(persisted?.competitors[0]),
+      { rating: 1 }, observation
+    ));
+    assert.strictEqual((await getCompanyDataPayload(testCompanyId))?.competitors[0].rating, 4.7);
+    assert.strictEqual((await getCompetitorObservationHistory(testCompanyId, competitor.id))
+      .filter((row) => row.id === observation.id).length, 1);
+
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(
+      testCompanyId, competitor.id, JSON.stringify(competitor),
+      { rating: 1 }, { ...observation, id: observation.id + '_stale' }
+    ), 'CHANGED');
+    assert.strictEqual((await getCompetitorObservationHistory(testCompanyId, competitor.id))
+      .some((row) => row.id === observation.id + '_stale'), false);
+
+    await assert.rejects(() => updateTrackedCompetitorSnapshot(
+      testCompanyId, competitor.id, JSON.stringify(persisted?.competitors[0]),
+      { rating: 1 }, { ...observation, company_id: testCompanyBId }
+    ), /COMPETITOR_OBSERVATION_SCOPE_MISMATCH/);
+  });
+
   // Regression coverage for worker-level tenant isolation and provider truth.
   await runTest('Publishing worker rejects a post owned by another tenant', async () => {
     const foreignPost = await createContentPost({
