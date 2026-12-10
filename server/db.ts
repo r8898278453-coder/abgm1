@@ -259,6 +259,7 @@ export interface DbRankObservation {
   id: string;
   company_id: string;
   keyword: string;
+  target_place_id?: string | null;
   latitude: number;
   longitude: number;
   grid_index: number;
@@ -1230,6 +1231,7 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           id VARCHAR(64) PRIMARY KEY,
           company_id VARCHAR(64) NOT NULL,
           keyword VARCHAR(191) NOT NULL,
+          target_place_id VARCHAR(128) DEFAULT NULL,
           latitude DECIMAL(10,7) NOT NULL,
           longitude DECIMAL(10,7) NOT NULL,
           grid_index INT NOT NULL,
@@ -4236,6 +4238,8 @@ export async function saveRankObservations(
     id: obs.id || `obs_${crypto.randomUUID().slice(0, 10)}`,
     company_id: obs.company_id || obs.companyId || companyIdFallback,
     keyword: obs.keyword || keywordFallback,
+    target_place_id: typeof (obs.target_place_id ?? obs.targetPlaceId) === 'string'
+      ? (obs.target_place_id ?? obs.targetPlaceId).trim() || null : null,
     latitude: Number(obs.latitude ?? obs.lat ?? 0),
     longitude: Number(obs.longitude ?? obs.lng ?? 0),
     grid_index: Number(obs.grid_index ?? obs.gridIndex ?? 0),
@@ -4255,6 +4259,7 @@ export async function saveRankObservations(
         obs.id,
         obs.company_id,
         obs.keyword,
+        obs.target_place_id ?? null,
         obs.latitude,
         obs.longitude,
         obs.grid_index,
@@ -4269,15 +4274,17 @@ export async function saveRankObservations(
 
       await db.query(
         `INSERT INTO rank_observations (
-          id, company_id, keyword, latitude, longitude,
+          id, company_id, keyword, target_place_id, latitude, longitude,
           grid_index, grid_label, timestamp, provider,
           position, status, source_evidence, top_competitors_json
         ) VALUES ?`,
         [values]
       );
+      return;
     }
   } catch (err: any) {
     handleDbError('saveRankObservations', err);
+    throw err;
   }
 
   assertNotProductionFallback('saveRankObservations');
@@ -4316,6 +4323,7 @@ export async function getLatestKeywordObservations(
               id: r.id,
               company_id: r.company_id,
               keyword: r.keyword,
+              target_place_id: r.target_place_id ?? null,
               latitude: Number(r.latitude),
               longitude: Number(r.longitude),
               grid_index: Number(r.grid_index),
@@ -4348,6 +4356,7 @@ export async function getLatestKeywordObservations(
             id: r.id,
             company_id: r.company_id,
             keyword: r.keyword,
+            target_place_id: r.target_place_id ?? null,
             latitude: Number(r.latitude),
             longitude: Number(r.longitude),
             grid_index: Number(r.grid_index),
@@ -4414,6 +4423,7 @@ export async function getKeywordObservationHistory(
           id: r.id,
           company_id: r.company_id,
           keyword: r.keyword,
+          target_place_id: r.target_place_id ?? null,
           latitude: Number(r.latitude),
           longitude: Number(r.longitude),
           grid_index: Number(r.grid_index),
@@ -4441,14 +4451,15 @@ export async function calculateHistoricalTrend(
   companyId: string,
   keyword: string,
   currentRank: number | null,
-  currentCenter?: { provider: string; latitude: number; longitude: number; id: string }
+  currentCenter?: { provider: string; latitude: number; longitude: number; id: string; targetPlaceId?: string | null }
 ): Promise<{ previousRank: number | null; diff: number | null; historyCount: number }> {
   const summarize = (previous: any, historyCount: number) => {
     const position = previous?.position == null ? null : Number(previous.position);
     const previousRank = previous && Number(previous.grid_index) === 4 &&
       (previous.status === 'LIVE' || previous.status === 'VERIFIED') &&
       Number.isSafeInteger(position) && position! > 0 &&
-      (!currentCenter || (previous.provider === currentCenter.provider &&
+      Boolean(currentCenter?.targetPlaceId) && previous.target_place_id === currentCenter?.targetPlaceId &&
+      (currentCenter && (previous.provider === currentCenter.provider &&
         Math.abs(Number(previous.latitude) - currentCenter.latitude) < 0.000001 &&
         Math.abs(Number(previous.longitude) - currentCenter.longitude) < 0.000001))
       ? position : null;
@@ -4472,7 +4483,7 @@ export async function calculateHistoricalTrend(
       );
       if (timeRows.length < 2) return summarize(null, timeRows.length);
       const [prevRows]: any = await db.query(
-        `SELECT position, grid_index, status, provider, latitude, longitude FROM rank_observations
+        `SELECT position, grid_index, status, provider, latitude, longitude, target_place_id FROM rank_observations
          WHERE company_id = ? AND keyword = ? AND timestamp = ? AND grid_index = 4`,
         [companyId, keyword, timeRows[1].timestamp]
       );
