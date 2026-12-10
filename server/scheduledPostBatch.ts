@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import type { Pool } from 'mysql2/promise';
 import type { DbContentPost } from './db';
 type Post = Pick<DbContentPost, 'id' | 'company_id' | 'status' | 'scheduled_date' | 'scheduled_time' | 'time_slot' | 'workflow_revision'>;
@@ -5,9 +6,7 @@ type Post = Pick<DbContentPost, 'id' | 'company_id' | 'status' | 'scheduled_date
 /** Two-level sliding rotation. Only the priority client advances its first post, so unstarted secondary candidates retain their next turn. */
 export async function selectScheduledPostBatch(pool: Pool, companyLimit = 2, postLimit = 5): Promise<Post[]> {
   if (!Number.isInteger(companyLimit) || companyLimit < 1 || companyLimit > 5 || !Number.isInteger(postLimit) || postLimit < 1 || postLimit > 20) throw new Error('INVALID_POST_BATCH');
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     async function cursor(key: string): Promise<string | null> {
       await connection.query(`INSERT INTO scheduled_post_dispatch_cursors (cursor_key) VALUES (?) ON DUPLICATE KEY UPDATE cursor_key = VALUES(cursor_key)`, [key]);
       const [rows]: any = await connection.query('SELECT last_id FROM scheduled_post_dispatch_cursors WHERE cursor_key = ? FOR UPDATE', [key]);
@@ -38,6 +37,5 @@ export async function selectScheduledPostBatch(pool: Pool, companyLimit = 2, pos
     if (companies.length) await connection.query("UPDATE scheduled_post_dispatch_cursors SET last_id = ? WHERE cursor_key = 'companies'", [companies[0].id]);
     await connection.commit();
     return posts;
-  } catch (error) { await connection.rollback(); throw error; }
-  finally { connection.release(); }
+  });
 }
