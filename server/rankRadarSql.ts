@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {decryptCredentialsObject} from './db';
 import crypto from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
@@ -13,7 +14,7 @@ export async function readRankCompany(sql:Pick<Pool,'query'>,company:string,lock
 export async function commitRankRadar(pool:Pool,user:any,company:string,expectedVersion:string,source:string,scan:any){
  if(!validWorkspaceRevision(expectedVersion)||BigInt(expectedVersion)>=18446744073709551615n)throw new ObservationError('RANK_VERSION_INVALID',409);
  const records=normalizeRankGrid(scan.observations,company,scan.keyword,scan.provider);
- const c=await pool.getConnection();try{await c.beginTransaction();const[owners]:any=await c.query('SELECT * FROM companies WHERE id=? FOR UPDATE',[company]);if(owners.length!==1||rankSource(await readRankCompany(c,company,owners[0]))!==source)throw new ObservationError('RANK_SOURCE_CHANGED',409);
+ return withSqlTransactionConnection(pool,async c=>{const[owners]:any=await c.query('SELECT * FROM companies WHERE id=? FOR UPDATE',[company]);if(owners.length!==1||rankSource(await readRankCompany(c,company,owners[0]))!==source)throw new ObservationError('RANK_SOURCE_CHANGED',409);
  const access=await agencyClientAccess(c,user,company,'write');if(!access.authorized)throw new ObservationError('RANK_ACCESS_CHANGED',access.status);
  const[profiles]:any=await c.query('SELECT data_payload,CAST(revision AS CHAR) version FROM company_profiles_data WHERE company_id=? FOR UPDATE',[company]);if((profiles[0]?.version||'0')!==expectedVersion)throw new ObservationError('RANK_WORKSPACE_CHANGED',409);
  const data=profiles.length?(typeof profiles[0].data_payload==='string'?JSON.parse(profiles[0].data_payload):profiles[0].data_payload):{};
@@ -27,5 +28,5 @@ export async function commitRankRadar(pool:Pool,user:any,company:string,expected
  await saveRanksInTransaction(c,records);if(index<0)keywords.unshift(entry);else keywords[index]=entry;data.keywords=keywords;
  const version=String(BigInt(expectedVersion)+1n);if(profiles.length)await c.query('UPDATE company_profiles_data SET data_payload=?,revision=? WHERE company_id=?',[JSON.stringify(data),version,company]);else await c.query('INSERT INTO company_profiles_data(company_id,data_payload,revision) VALUES (?,?,?)',[company,JSON.stringify(data),version]);
  await agencyAudit(c,company,user.id,'RANK_SCAN_RECORDED',{provider:scan.provider,classification:scan.dataClassification,observations:9,previousVersion:expectedVersion,version});await c.commit();return{companyId:company,previousVersion:expectedVersion,version,keyword:entry,keywords};
- }catch(error){await c.rollback();throw error;}finally{c.release();}
+ });
 }
