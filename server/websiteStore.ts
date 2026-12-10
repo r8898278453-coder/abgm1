@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import type {Pool} from 'mysql2/promise';
 import crypto from 'node:crypto';
 import type {DomainDnsSnapshot} from '../shared/website';
@@ -14,31 +15,28 @@ export async function readWebsiteConfigSql(pool:Pool,company:string){
 }
 export async function saveWebsiteConfigSql(pool:Pool,company:string,input:unknown){
  const patch=websiteConfigPatch.parse(input);const fields=Object.keys(patch);const values=fields.map(key=>typeof patch[key]==='boolean'?Number(patch[key]):patch[key]);
- const conn=await pool.getConnection();try{
-  await conn.beginTransaction();const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(owner.length!==1)throw new WebsiteError(404,'WORKSPACE_NOT_FOUND','Workspace not found');
+ return withSqlTransactionConnection(pool,async conn=>{const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);if(owner.length!==1)throw new WebsiteError(404,'WORKSPACE_NOT_FOUND','Workspace not found');
   const [existing]:any=await conn.query('SELECT id FROM website_configs WHERE company_id=? FOR UPDATE',[company]);
   if(existing.length)await conn.query(`UPDATE website_configs SET ${fields.map(field=>'`'+field+'`=?').join(',')} WHERE company_id=?`,[...values,company]);
   else await conn.query(`INSERT INTO website_configs (id,company_id,subdomain,${fields.map(field=>'`'+field+'`').join(',')}) VALUES (${Array(fields.length+3).fill('?').join(',')})`,['web_'+crypto.createHash('sha256').update(company).digest('hex').slice(0,48),company,company,...values]);
   const [rows]:any=await conn.query('SELECT *,UNIX_TIMESTAMP(created_at)*1000 created_ms,UNIX_TIMESTAMP(updated_at)*1000 updated_ms FROM website_configs WHERE company_id=?',[company]);
   if(rows.length!==1)throw new Error('CONFIG_ACK_UNAVAILABLE');const saved=websiteConfigRow(rows[0]);await conn.commit();return saved;
- }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+ });
 }
 export async function createDomainSql(pool:Pool,record:any){
- const domain=normalizeWebsiteDomain(record.domain);const conn=await pool.getConnection();try{
-  await conn.beginTransaction();const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[record.company_id]);if(owner.length!==1)throw new WebsiteError(404,'WORKSPACE_NOT_FOUND','Workspace not found');
+ const domain=normalizeWebsiteDomain(record.domain);return withSqlTransactionConnection(pool,async conn=>{const [owner]:any=await conn.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[record.company_id]);if(owner.length!==1)throw new WebsiteError(404,'WORKSPACE_NOT_FOUND','Workspace not found');
   const [existing]:any=await conn.query(domainSelect+' WHERE company_id=? AND domain=?',[record.company_id,domain]);
   if(existing.length){await conn.commit();return websiteDomainRow(existing[0]);}
   try{await conn.query('INSERT INTO custom_domains (id,company_id,domain,status,ssl_status,cname_target,a_record_target,dns_txt_record) VALUES (?,?,?,?,?,?,?,?)',[record.id,record.company_id,domain,'pending_verification','unverified',record.cname_target,record.a_record_target,record.dns_txt_record]);}
   catch(error:any){if(error.code==='ER_DUP_ENTRY')throw new WebsiteError(409,'DOMAIN_CONFLICT','Domain registration conflicts with an existing record');throw error;}
   const [rows]:any=await conn.query(domainSelect+' WHERE id=? AND company_id=?',[record.id,record.company_id]);if(rows.length!==1)throw new Error('DOMAIN_ACK_UNAVAILABLE');await conn.commit();return websiteDomainRow(rows[0]);
- }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+ });
 }
 export async function saveDomainDnsSql(pool:Pool,company:string,id:string,proof:DomainDnsSnapshot,verified:boolean){
- const conn=await pool.getConnection();try{
-  await conn.beginTransaction();const [rows]:any=await conn.query(domainSelect+' WHERE company_id=? AND id=? AND domain=? AND cname_target=? AND a_record_target=? AND BINARY dns_txt_record=BINARY ? FOR UPDATE',[company,id,proof.domain,proof.cname_target,proof.a_record_target,proof.dns_txt_record]);
+ return withSqlTransactionConnection(pool,async conn=>{const [rows]:any=await conn.query(domainSelect+' WHERE company_id=? AND id=? AND domain=? AND cname_target=? AND a_record_target=? AND BINARY dns_txt_record=BINARY ? FOR UPDATE',[company,id,proof.domain,proof.cname_target,proof.a_record_target,proof.dns_txt_record]);
   if(rows.length!==1){await conn.rollback();return null;}
   await conn.query("UPDATE custom_domains SET status=?,ssl_status='unverified',verified_at=IF(?,FROM_UNIXTIME(?),NULL) WHERE company_id=? AND id=? AND BINARY dns_txt_record=BINARY ?",[verified?'dns_verified':'pending_verification',verified?1:0,Date.now()/1000,company,id,proof.dns_txt_record]);
   const [saved]:any=await conn.query(domainSelect+' WHERE company_id=? AND id=?',[company,id]);await conn.commit();return websiteDomainRow(saved[0]);
- }catch(error){await conn.rollback();throw error;}finally{conn.release();}
+ });
 }
 export async function deleteDomainSql(pool:Pool,company:string,id:string){const [result]:any=await pool.query('DELETE FROM custom_domains WHERE company_id=? AND id=?',[company,id]);return result.affectedRows>0;}
