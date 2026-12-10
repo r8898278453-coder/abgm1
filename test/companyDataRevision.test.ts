@@ -22,7 +22,7 @@ let sends=0;const uncertain=createWorkspaceSaver('3',()=>true,async()=>{sends++;
 const mismatch=createWorkspaceSaver('3',()=>true,async()=>({version:'99'}));await assert.rejects(mismatch.enqueue({}),/unconfirmed/);await assert.rejects(mismatch.enqueue({}),/paused/);
 current=false;await assert.rejects(saver.enqueue({}),/Obsolete/);assert.equal(requests.length,2);
 
-const app=express();app.use(express.json());let version='0',writes=0,fail=false,race=false,mayManage=false;
+const app=express();app.use(express.json());let version='0',writes=0,fail=false,race=false,mayManage=true;
 let stored:any={engine_settings:{legacy:'preserved',isHolidayPaused:true},growth_score:{overall:12},audit_items:[{id:'server-audit',resolved:false}],autonomous_actions:[{id:'server-action'}],keywords:[{id:'server-keyword',keyword:'fixture',currentRank:4}],business:{name:'Canonical'}};
 registerCompanyDataRoutes(app,{auth:async req=>req.headers.authorization?{id:'actor'} as any:null,company:async id=>id==='missing'?null:{id,name:'Canonical',city:'Pune',category:'Service'} as any,access:async(_,company,operation)=>({authorized:company==='A'&&(operation!=='manage'||mayManage),status:403}),read:async()=>{if(fail)throw new Error('private-db-detail');return {data:stored,version};},save:async(_,data,expected)=>{writes++;if(race)throw new WorkspaceConflict();assert.equal(expected,version);stored=data;version=String(BigInt(version)+1n);return version;}});
 const server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
@@ -31,6 +31,8 @@ try{
  async function call(company:string,status:number,body?:any,auth=true){const response=await fetch(`${origin}/api/companies/${company}/data`,{method:body?'PUT':'GET',headers:{'Content-Type':'application/json',...(auth?{Authorization:'fixture'}:{})},...(body?{body:JSON.stringify(body)}:{})});assert.equal(response.status,status);const data=await response.json();assert.ok(!JSON.stringify(data).includes('private-'));return {data,cache:response.headers.get('cache-control')};}
  await call('A',401,undefined,false);await call('B',403);await call('missing',404);await call('A',428,{data:{}});await call('A',400,{data:{},expectedVersion:0});await call('A',400,{data:{},expectedVersion:'0',extra:true});assert.equal(writes,0);
  const snapshot=await call('A',200);assert.equal(snapshot.data.version,'0');assert.equal(snapshot.data.companyId,'A');assert.equal(snapshot.cache,'no-store');
+ mayManage=false;
+ await call('A',403,{expectedVersion:'0',data:{business:{phone:'unauthorized'}}});
  await call('A',403,{expectedVersion:'0',data:{engine_settings:{approvalSettings:{reviewReplies:'auto'}}}});
  await call('A',403,{expectedVersion:'0',data:{engine_settings:{isHolidayPaused:false}}});
  assert.equal(writes,0);mayManage=true;
