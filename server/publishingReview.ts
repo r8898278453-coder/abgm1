@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { z } from 'zod';
@@ -55,9 +56,7 @@ export async function readPublishingReview(pool:Pool,company:string,postId:strin
 export async function appendPublishingReview(pool:Pool,company:string,postId:string,actor:string,input:PublishingReviewInput){
   const parsed=publishingReviewInput.parse(input);
   if(!actor||actor.length>64)throw new PublishingReviewError(400,'Invalid review actor');
-  const connection:PoolConnection=await pool.getConnection();
-  try{
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     const current=await loadPublishingReviewContext(connection,company,postId,true);
     if(current.version!==parsed.expectedVersion)throw new PublishingReviewError(409,'Publishing evidence changed. Reload before recording a review.');
     if(!current.needsReview)throw new PublishingReviewError(409,'Only uncertain or stale publishing claims can be reviewed');
@@ -67,5 +66,5 @@ export async function appendPublishingReview(pool:Pool,company:string,postId:str
       (id,company_id,post_id,actor_id,observed_version,observed_claim_status,observed_post_status,observed_content_version,decision,platform,provider_post_id,evidence_reference,note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id,company,postId,actor,parsed.expectedVersion,current.status,current.postStatus,current.contentVersion,parsed.decision,parsed.platform || null,parsed.providerPostId || null,parsed.evidenceReference,parsed.note]);
     await connection.commit();return {id,recorded:true,resendEnabled:false};
-  }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+  });
 }
