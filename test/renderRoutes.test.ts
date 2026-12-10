@@ -8,7 +8,7 @@ import {operationForRequest} from '../server/agencyPolicy';
 let reads=0,renders=0,themes=0,fail=false,revoked=false,revokeDuringRender=false;
 const root=await fs.mkdtemp(path.join(os.tmpdir(),'render-http-'));
 const app=express();app.use(express.json());
-registerRenderRoutes(app,{auth:async req=>req.headers.authorization?{id:'owner'} as any:null,resolve:async(_,companyId)=>companyId==='owned'?{companyId,status:200}:{status:403,error:'Denied'},access:async(_,company)=>({authorized:company==='owned'&&!revoked,status:company==='owned'&&!revoked?200:403}),limiter:(_,__,next)=>next(),uploadsRoot:root,pool:async()=>({query:async()=>[[]]} as any),
+registerRenderRoutes(app,{auth:async req=>req.headers.authorization?{id:req.headers.authorization==='viewer'?'viewer':'owner'} as any:null,resolve:async(_,companyId)=>companyId==='owned'?{companyId,status:200}:{status:403,error:'Denied'},access:async(user,company,operation)=>{assert.ok(['read','write','approve'].includes(operation));const allowed=company==='owned'&&!revoked&&(user.id!=='viewer'||operation==='read');return {authorized:allowed,status:allowed?200:403};},limiter:(_,__,next)=>next(),uploadsRoot:root,pool:async()=>({query:async()=>[[]]} as any),
  company:async()=>{reads++;return {id:'owned',name:'Canonical brand'} as any;},data:async()=>({} as any),assets:async()=>[],
  theme:async()=>{themes++;return {templateId:'fixture',template:{name:'Fixture'},palette:{id:'fixture',name:'Fixture',category:'fixture',primaryColor:'#112233',secondaryColor:'#445566',accentColor:'#778899',textColor:'#ffffff'}} as any;},
  creative:async(_,input)=>{renders++;if(revokeDuringRender)revoked=true;assert.equal(input.businessName,'Canonical brand');assert.equal(input.caption,'');if(fail)throw new Error('PRIVATE_RENDER_CREDENTIAL');return Buffer.from('fixture only; not a real rendered PNG');}
@@ -18,6 +18,8 @@ const saved=process.env.ENABLE_REEL_RENDERING;delete process.env.ENABLE_REEL_REN
 try{
  const call=async(route:string,status:number,body:any,auth=true)=>{const res=await fetch(origin+route,{method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'fixture'}:{})},body:JSON.stringify(body)});assert.equal(res.status,status);assert.equal(res.headers.get('cache-control'),'no-store');const data=await res.json();assert.ok(!JSON.stringify(data).includes('PRIVATE_RENDER_CREDENTIAL'));return data;};
  const route='/api/ai/render-creative';
+ for(const [url,method,body] of [[route,'POST',{companyId:'owned'}],['/api/ai/render-reel/reel_'+ 'a'.repeat(32)+'/cancel','POST',{companyId:'owned'}],['/api/companies/owned/asset-approvals/photo','POST',{decision:'APPROVED'}]] as const){const denied=await fetch(origin+url,{method,headers:{Authorization:'viewer','Content-Type':'application/json'},body:JSON.stringify(body)});assert.equal(denied.status,403);}
+ assert.equal((await fetch(origin+'/api/companies/owned/reel-jobs',{headers:{Authorization:'viewer'}})).status,200);assert.equal(reads+renders+themes,0);
  await call(route,401,{},false);await call(route,400,{});await call(route,403,{companyId:'foreign'});assert.equal(reads+renders+themes,0);
  await call(route,409,{companyId:'owned',photoUrl:'http://127.0.0.1/private'});assert.equal(renders+themes,0);
  await call(route,409,{companyId:'owned',logoUrl:'/uploads/foreign/logo.png'});assert.equal(renders+themes,0);
