@@ -267,6 +267,51 @@ async function runProviderTruthTests() {
 
   console.log('  ✅ Test 9 Passed: Local SEO providers correctly validate credentials.');
 
+  // Rank provider regression: exact Place ID and provider-supplied positions.
+  const rankContext = {
+    companyId: testCompId, businessName: 'Apex Solutions', placeId: 'tracked-place',
+    keyword: 'seo', city: 'Thane', centerLat: 19.2183, centerLng: 72.9781,
+    coordinates: [gridNodes[4]],
+  };
+  const oldRankFetch = globalThis.fetch;
+  try {
+    const jsonResponse = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    globalThis.fetch = async () => jsonResponse({
+      status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [
+        { type: 'maps_search', rank_group: 1, title: 'Apex Solutions', place_id: 'wrong-place' },
+        { type: 'maps_search', rank_group: 7, title: 'Apex Solutions', place_id: 'tracked-place' },
+      ] }] }],
+    });
+    const dataRank = await dataForSeo.scanRankGrid(rankContext, { login: 'user', password: 'pwd' });
+    assert.strictEqual(dataRank.overallRank, 7);
+    assert.strictEqual(dataRank.observations[0].position, 7);
+    globalThis.fetch = async () => jsonResponse({
+      search_metadata: { status: 'Success' }, local_results: [
+        { position: 1, title: 'Apex Solutions', place_id: 'wrong-place' },
+        { position: 6, title: 'Different display name', place_id: 'tracked-place' },
+      ],
+    });
+    assert.strictEqual((await serpApi.scanRankGrid(rankContext, { apiKey: 'test-key' })).overallRank, 6);
+    assert.strictEqual((await serpApi.scanRankGrid({ ...rankContext, coordinates: [gridNodes[0]] }, { apiKey: 'test-key' })).overallRank, null);
+    globalThis.fetch = async () => jsonResponse({ search_metadata: { status: 'Success' },
+      local_results: [{ position: 1, title: 'Apex Solutions', place_id: 'wrong-place' }] });
+    assert.strictEqual((await serpApi.scanRankGrid(rankContext, { apiKey: 'test-key' })).overallRank, null);
+    globalThis.fetch = async () => { throw new Error('Must not fetch without a tracked identity'); };
+    const missingIdentity = await serpApi.scanRankGrid({ ...rankContext, placeId: undefined }, { apiKey: 'test-key' });
+    assert.strictEqual(missingIdentity.status, 'UNAVAILABLE');
+    assert.strictEqual(missingIdentity.overallRank, null);
+    globalThis.fetch = async () => jsonResponse({ status_code: 20000, tasks: [{ status_code: 40100, result: [{ items: [
+      { type: 'maps_search', rank_group: 1, place_id: 'tracked-place' },
+    ] }] }] });
+    assert.strictEqual((await dataForSeo.scanRankGrid(rankContext, { login: 'user', password: 'pwd' })).status, 'FAILED');
+    globalThis.fetch = async () => jsonResponse({ error: 'Quota exceeded', search_metadata: { status: 'Error' },
+      local_results: [{ position: 1, place_id: 'tracked-place' }] });
+    assert.strictEqual((await serpApi.scanRankGrid(rankContext, { apiKey: 'test-key' })).status, 'FAILED');
+  } finally {
+    globalThis.fetch = oldRankFetch;
+  }
+
+
   console.log('=========================================================================');
   console.log('🎉 ALL PHASE 3 PROVIDER INTEGRATION & VERIFIED TELEMETRY TESTS PASSED!');
   console.log('=========================================================================');
