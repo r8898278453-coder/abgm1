@@ -2437,12 +2437,13 @@ export async function getCompanyAssetById(assetId: string): Promise<DbCompanyAss
   return found || null;
 }
 
-export async function deleteCompanyAsset(assetId: string): Promise<boolean> {
+export async function deleteCompanyAsset(assetId: string, companyId: string): Promise<boolean> {
+  if (!companyId) return false;
   let deleted = false;
   try {
     const db = await getDbPool();
     if (db) {
-      const [res]: any = await db.query('DELETE FROM company_assets WHERE id = ?', [assetId]);
+      const [res]: any = await db.query('DELETE FROM company_assets WHERE id = ? AND company_id = ?', [assetId, companyId]);
       return res?.affectedRows > 0;
     }
   } catch (err: any) {
@@ -2450,7 +2451,7 @@ export async function deleteCompanyAsset(assetId: string): Promise<boolean> {
   }
 
   assertNotProductionFallback('deleteCompanyAsset');
-  const idx = inMemoryCompanyAssets.findIndex((a) => a.id === assetId);
+  const idx = inMemoryCompanyAssets.findIndex((a) => a.id === assetId && a.company_id === companyId);
   if (idx !== -1) {
     inMemoryCompanyAssets.splice(idx, 1);
     deleted = true;
