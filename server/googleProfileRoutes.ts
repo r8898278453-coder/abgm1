@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import type {Express,Request} from 'express';
 import type {DbUser} from './db';
 import type {AgencyOperation} from '../shared/agency';
@@ -79,7 +80,7 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
     );
 
     try {
-      const gRes = await fetch(gUrl.toString(), { signal: AbortSignal.timeout(9000) });
+      const gRes = await fixedProviderRequest('googlePlaces',gUrl.toString(), { signal: AbortSignal.timeout(9000) },fetch);
       const gData = await gRes.json();
 
       if (gData.status === 'OK' && gData.result) {
@@ -226,7 +227,7 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
       'name,rating,user_ratings_total,opening_hours,formatted_phone_number,international_phone_number,formatted_address,website,url,reviews,photos,business_status'
     );
 
-    const gRes = await fetch(gUrl.toString(), { signal: AbortSignal.timeout(10000) });
+    const gRes = await fixedProviderRequest('googlePlaces',gUrl.toString(), { signal: AbortSignal.timeout(10000) },fetch);
     const gData = await gRes.json();
 
     if (gData.status !== 'OK' || !gData.result) {
