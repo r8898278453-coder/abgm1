@@ -178,7 +178,10 @@ async function runProviderTruthTests() {
 
   const nameSubstringMatch = calculateIdentityConfidence('Apex Solutions', 'Apex Solutions Pvt Ltd');
   assert.strictEqual(nameSubstringMatch.confidence, 0.75);
-  assert.strictEqual(nameSubstringMatch.verified, true);
+  assert.strictEqual(nameSubstringMatch.verified, false);
+  assert.strictEqual(nameSubstringMatch.isCandidateOnly, true);
+  assert.strictEqual(calculateIdentityConfidence('Apex Solutions', 'Apex Solutions', 'expected-id', 'different-id').verified, false);
+  assert.strictEqual(calculateIdentityConfidence('Apex Solutions', 'Apex Solutions', 'expected-id', null).verified, false);
 
   const lowConfidenceMatch = calculateIdentityConfidence('Apex Solutions', 'Completely Different Bakery');
   assert.strictEqual(lowConfidenceMatch.confidence, 0.35);
@@ -186,6 +189,49 @@ async function runProviderTruthTests() {
   assert.strictEqual(lowConfidenceMatch.isCandidateOnly, true);
 
   console.log('  ✅ Test 7 Passed: Competitor identity confidence prevents unverified candidate search results from polluting authoritative data.');
+
+  // Provider-response regression: the returned identity, not the request, is authoritative.
+  const originalFetch = globalThis.fetch;
+  try {
+    const ctx = { companyId: 'identity_test', competitorId: 'tracked', name: 'Apex Solutions', placeId: 'expected-id', keyword: 'seo' };
+    const mockResponse = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+    globalThis.fetch = async () => mockResponse({ status: 'OK', result: { place_id: 'different-id', name: 'Apex Solutions', rating: 4.9, user_ratings_total: 99 } });
+    const places = new GooglePlacesCompetitorProvider('test-key');
+    const mismatch = await places.fetchCompetitorObservation(ctx);
+    assert.strictEqual(mismatch.dataClassification, 'UNAVAILABLE');
+    assert.strictEqual(mismatch.candidate, true);
+    assert.strictEqual(mismatch.placeId, 'expected-id');
+    assert.strictEqual(mismatch.rating, null);
+    assert.strictEqual(mismatch.reviewsCount, null);
+
+    globalThis.fetch = async () => mockResponse({ status: 'OK', result: { name: 'Apex Solutions', rating: 4.9 } });
+    assert.strictEqual((await places.fetchCompetitorObservation(ctx)).dataClassification, 'UNAVAILABLE');
+
+    globalThis.fetch = async () => mockResponse({ status: 'OK', result: { place_id: 'expected-id', name: 'Apex Solutions', rating: 4.8, user_ratings_total: 20 } });
+    const verified = await places.fetchCompetitorObservation(ctx);
+    assert.strictEqual(verified.dataClassification, 'LIVE');
+    assert.strictEqual(verified.rating, 4.8);
+    assert.strictEqual(verified.reviewsCount, 20);
+
+    const serp = new SerpApiCompetitorProvider('test-key');
+    globalThis.fetch = async () => mockResponse({ local_results: [{ title: 'Apex Solutions', place_id: 'different-id', rating: 4.9, reviews: 99 }] });
+    const candidate = await serp.fetchCompetitorObservation(ctx);
+    assert.strictEqual(candidate.candidate, true);
+    assert.strictEqual(candidate.rating, null);
+    assert.strictEqual(candidate.rankPosition, null);
+    assert.strictEqual(candidate.placeId, 'expected-id');
+
+    globalThis.fetch = async () => mockResponse({ local_results: [{ title: 'Apex Solutions', place_id: 'different-id' }, { title: 'Apex Solutions', place_id: 'expected-id', rating: 4.8 }] });
+    const ranked = await serp.fetchCompetitorObservation(ctx);
+    assert.strictEqual(ranked.dataClassification, 'LIVE');
+    assert.strictEqual(ranked.rankPosition, 2);
+    assert.strictEqual(ranked.placeId, 'expected-id');
+
+    globalThis.fetch = async () => mockResponse({ local_results: [{ title: 'Apex Solutions', place_id: 'expected-id', rating: 4.8 }] }, 503);
+    assert.strictEqual((await serp.fetchCompetitorObservation(ctx)).dataClassification, 'UNAVAILABLE');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
   // =========================================================================
   // TEST 8: Competitor Provider Unconfigured Behavior
