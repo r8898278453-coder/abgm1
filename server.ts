@@ -75,7 +75,7 @@ import {
   saveCompetitorObservations,
   getCompetitorObservationHistory,
   getLatestCompetitorObservations,
-  getCompetitorHistoricalBaseline,
+  updateTrackedCompetitorSnapshot,
   DbCompetitorObservation,
   getInternalCampaigns,
   createInternalCampaign,
@@ -2113,6 +2113,89 @@ app.get('/api/companies/:id/keywords/:kw/history', async (req, res) => {
 // ---------------- COMPETITOR RADAR & INTELLIGENCE API ---------------- //
 
 // Refresh single competitor intelligence (Competitor -> Provider -> Normalize -> Persist -> Timestamp -> Historical Snapshot -> Change Detection -> API -> UI)
+// Shared manual-refresh implementation: one transaction per tracked competitor.
+async function resolveManualCompetitorProvider(companyId: string) {
+  const integrations = await getCompanyIntegrations(companyId);
+  const select = (names: string[], kind: string) => names
+    .map((name) => integrations.find((i) => i.provider === name && i.status !== 'disconnected'))
+    .find((i) => i && (kind === 'google_places'
+      ? resolveCompetitorProvider(i.credentials, undefined).providerName === kind
+      : resolveCompetitorProvider(undefined, i.credentials).providerName === kind))?.credentials;
+  return resolveCompetitorProvider(
+    select(['google_business', 'google'], 'google_places'),
+    select(['serpapi', 'local_seo_serp'], 'serpapi')
+  );
+}
+
+async function refreshTrackedCompetitor(
+  company: DbCompany,
+  competitor: any,
+  provider: ReturnType<typeof resolveCompetitorProvider>
+) {
+  const expectedSnapshot = JSON.stringify(competitor);
+  const placeId = typeof competitor.placeId === 'string' ? competitor.placeId.trim() || null : null;
+  const context: CompetitorFetchContext = {
+    companyId: company.id, competitorId: competitor.id, name: competitor.name,
+    city: company.city, placeId,
+  };
+  const obs = await provider.fetchCompetitorObservation(context);
+  if (!obs || obs.companyId !== company.id || obs.competitorId !== competitor.id) {
+    throw Object.assign(new Error('COMPETITOR_OBSERVATION_SCOPE_MISMATCH'), { status: 502 });
+  }
+  const observedAt = Date.parse(obs.timestamp);
+  const lastObservedAt = Date.parse(competitor.lastObservedAt || '');
+  if (!Number.isFinite(observedAt) || (Number.isFinite(lastObservedAt) && observedAt < lastObservedAt)) {
+    throw Object.assign(new Error('COMPETITOR_OBSERVATION_STALE_OR_INVALID'), { status: 409 });
+  }
+  const verified = Boolean(!obs.candidate &&
+    (obs.dataClassification === 'LIVE' || obs.dataClassification === 'VERIFIED') &&
+    obs.provider === provider.providerName && obs.placeId && (!placeId || obs.placeId === placeId));
+  const snapshot: NormalizedCompetitorObservation = {
+    ...obs,
+    name: competitor.name,
+    placeId: verified ? obs.placeId : placeId,
+    address: verified ? obs.address : null,
+    rating: verified ? obs.rating : null,
+    reviewsCount: verified ? obs.reviewsCount : null,
+    photosCount: verified ? obs.photosCount : null,
+    postsPerWeek: verified ? obs.postsPerWeek : null,
+    rankPosition: verified ? obs.rankPosition : null,
+    candidate: !verified,
+    dataClassification: verified ? obs.dataClassification : 'UNAVAILABLE',
+  };
+  const history = verified ? await getCompetitorObservationHistory(company.id, competitor.id, 50) : [];
+  const previous = history.find((row) =>
+    row.id !== obs.id && (row.status === 'LIVE' || row.status === 'VERIFIED') &&
+    row.place_id === snapshot.placeId && row.provider === snapshot.provider &&
+    Date.parse(row.timestamp) < observedAt);
+  const changes = calculateCompetitorChanges(snapshot, previous ? {
+    rating: previous.rating, reviewsCount: previous.reviews_count, rankPosition: previous.rank_position,
+  } : null);
+  const observation: DbCompetitorObservation = {
+    id: snapshot.id,
+    company_id: company.id, competitor_id: competitor.id, name: competitor.name,
+    place_id: snapshot.placeId, address: snapshot.address, rating: snapshot.rating,
+    reviews_count: snapshot.reviewsCount, photos_count: snapshot.photosCount,
+    posts_per_week: snapshot.postsPerWeek, rank_position: snapshot.rankPosition,
+    provider: snapshot.provider, timestamp: snapshot.timestamp, status: snapshot.dataClassification,
+    raw_payload: snapshot.rawPayload ? JSON.stringify(snapshot.rawPayload) : null,
+  };
+  const patch = {
+    rating: snapshot.rating, reviewsCount: snapshot.reviewsCount,
+    reviewGrowthThisMonth: changes.reviewGrowthThisMonth,
+    photosCount: snapshot.photosCount, postsPerWeek: snapshot.postsPerWeek,
+    localVisibilityRank: snapshot.rankPosition, placeId: snapshot.placeId,
+    address: verified ? snapshot.address : competitor.address ?? null,
+    provider: snapshot.provider, lastObservedAt: snapshot.timestamp,
+    dataClassification: snapshot.dataClassification,
+  };
+  const result = await updateTrackedCompetitorSnapshot(company.id, competitor.id, expectedSnapshot, patch, observation);
+  if (result !== 'UPDATED') {
+    throw Object.assign(new Error(result === 'CHANGED' ? 'TRACKED_COMPETITOR_CHANGED' : 'COMPETITOR_SNAPSHOT_CONFLICT'), { status: 409 });
+  }
+  return { snapshot, changes, verified };
+}
+
 app.post('/api/companies/:id/competitors/:competitorId/refresh', async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
@@ -2133,106 +2216,26 @@ app.post('/api/companies/:id/competitors/:competitorId/refresh', async (req, res
       return;
     }
 
-    const payload = (await getCompanyDataPayload(id)) || { competitors: [] };
-    const competitor = (payload.competitors || []).find((c: any) => c.id === competitorId);
+    const payload = await getCompanyDataPayload(id);
+    const competitor = Array.isArray(payload?.competitors)
+      ? payload.competitors.find((c: any) => c.id === competitorId && !c.isSelf) : null;
     if (!competitor) {
       res.status(404).json({ success: false, error: 'Competitor not found' });
       return;
     }
-
-    // 1. Resolve Provider
-    const placesIntegration = await getCompanyIntegration(id, 'google_business');
-    const serpIntegration =
-      (await getCompanyIntegration(id, 'serpapi')) ||
-      (await getCompanyIntegration(id, 'local_seo_serp'));
-
-    const provider = resolveCompetitorProvider(
-      placesIntegration?.credentials,
-      serpIntegration?.credentials
-    );
-
-    // 2. Fetch & Normalize Observation
-    const obsContext: CompetitorFetchContext = {
-      companyId: id,
-      competitorId,
-      name: competitor.name,
-      city: company.city,
-      placeId: competitor.placeId || null,
-    };
-
-    const normObs = await provider.fetchCompetitorObservation(
-      obsContext,
-      placesIntegration?.credentials || serpIntegration?.credentials
-    );
-
-    // 3. Persist Timestamped Observation into MySQL
-    await saveCompetitorObservation({
-      id: normObs.id,
-      company_id: id,
-      competitor_id: competitorId,
-      name: normObs.name,
-      place_id: normObs.placeId,
-      address: normObs.address,
-      rating: normObs.rating,
-      reviews_count: normObs.reviewsCount,
-      photos_count: normObs.photosCount,
-      posts_per_week: normObs.postsPerWeek,
-      rank_position: normObs.rankPosition,
-      provider: normObs.provider,
-      timestamp: normObs.timestamp,
-      status: normObs.dataClassification,
-      raw_payload: normObs.rawPayload ? JSON.stringify(normObs.rawPayload) : null,
-    });
-
-    // 4. Retrieve Historical Baseline & Change Detection
-    const baseline = await getCompetitorHistoricalBaseline(id, competitorId);
-    const changes = calculateCompetitorChanges(
-      {
-        rating: normObs.rating,
-        reviewsCount: normObs.reviewsCount,
-        rankPosition: normObs.rankPosition,
-      },
-      baseline.previous && !normObs.candidate &&
-      (normObs.dataClassification === 'LIVE' || normObs.dataClassification === 'VERIFIED') &&
-      (baseline.previous.status === 'LIVE' || baseline.previous.status === 'VERIFIED') &&
-      normObs.placeId && baseline.previous.place_id === normObs.placeId &&
-      baseline.previous.provider === normObs.provider
-        ? {
-            rating: baseline.previous.rating,
-            reviewsCount: baseline.previous.reviews_count,
-            rankPosition: baseline.previous.rank_position,
-          }
-        : null
-    );
-
-    // 5. Update Company Payload with Normalized Competitor State
-    competitor.rating = normObs.rating;
-    competitor.reviewsCount = normObs.reviewsCount;
-    competitor.reviewGrowthThisMonth = changes.reviewGrowthThisMonth; // null if no previous baseline
-    competitor.photosCount = normObs.photosCount;
-    competitor.postsPerWeek = normObs.postsPerWeek;
-    competitor.localVisibilityRank = normObs.rankPosition;
-    competitor.placeId = normObs.placeId || competitor.placeId;
-    competitor.address = normObs.address || competitor.address;
-    competitor.provider = normObs.provider;
-    competitor.lastObservedAt = normObs.timestamp;
-    competitor.dataClassification = normObs.dataClassification;
-
-    await saveCompanyDataPayload(id, payload);
-
-    res.json({
-      success: true,
-      competitor,
-      snapshot: normObs,
-      changes,
-      competitors: payload.competitors,
-    });
+    const provider = await resolveManualCompetitorProvider(id);
+    const result = await refreshTrackedCompetitor(company, competitor, provider);
+    const latest = await getCompanyDataPayload(id);
+    const competitors = latest?.competitors || [];
+    res.json({ success: true, competitor: competitors.find((c: any) => c.id === competitorId) || null,
+      snapshot: result.snapshot, changes: result.changes, competitors });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Competitor refresh failed' });
+    const status = [409, 502, 503].includes(err?.status) ? err.status : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Competitor refresh failed' });
   }
 });
 
-// Refresh all tracked competitors for a company
+// Refresh all tracked competitors for a company. Each record commits independently.
 app.post('/api/companies/:id/competitors/refresh-all', async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
@@ -2253,101 +2256,27 @@ app.post('/api/companies/:id/competitors/refresh-all', async (req, res) => {
       return;
     }
 
-    const payload = (await getCompanyDataPayload(id)) || { competitors: [] };
-    if (!Array.isArray(payload.competitors) || payload.competitors.length === 0) {
-      res.json({ success: true, message: 'No competitors tracked to refresh', competitors: [] });
-      return;
+    const payload = await getCompanyDataPayload(id);
+    const tracked = Array.isArray(payload?.competitors) ? payload.competitors.filter((c: any) => !c.isSelf) : [];
+    const provider = await resolveManualCompetitorProvider(id);
+    let verifiedCount = 0;
+    let unavailableCount = 0;
+    const failures: Array<{ competitorId: string; error: string }> = [];
+    for (const comp of tracked) {
+      try {
+        const result = await refreshTrackedCompetitor(company, comp, provider);
+        if (result.verified) verifiedCount++;
+        else unavailableCount++;
+      } catch (err: any) {
+        failures.push({ competitorId: comp.id, error: err?.message || 'Competitor refresh failed' });
+      }
     }
-
-    const placesIntegration = await getCompanyIntegration(id, 'google_business');
-    const serpIntegration =
-      (await getCompanyIntegration(id, 'serpapi')) ||
-      (await getCompanyIntegration(id, 'local_seo_serp'));
-
-    const provider = resolveCompetitorProvider(
-      placesIntegration?.credentials,
-      serpIntegration?.credentials
-    );
-
-    const updatedCompetitors: any[] = [];
-
-    for (const comp of payload.competitors) {
-      const obsContext: CompetitorFetchContext = {
-        companyId: id,
-        competitorId: comp.id,
-        name: comp.name,
-        city: company.city,
-        placeId: comp.placeId || null,
-      };
-
-      const normObs = await provider.fetchCompetitorObservation(
-        obsContext,
-        placesIntegration?.credentials || serpIntegration?.credentials
-      );
-
-      // Persist to MySQL
-      await saveCompetitorObservation({
-        id: normObs.id,
-        company_id: id,
-        competitor_id: comp.id,
-        name: normObs.name,
-        place_id: normObs.placeId,
-        address: normObs.address,
-        rating: normObs.rating,
-        reviews_count: normObs.reviewsCount,
-        photos_count: normObs.photosCount,
-        posts_per_week: normObs.postsPerWeek,
-        rank_position: normObs.rankPosition,
-        provider: normObs.provider,
-        timestamp: normObs.timestamp,
-        status: normObs.dataClassification,
-        raw_payload: normObs.rawPayload ? JSON.stringify(normObs.rawPayload) : null,
-      });
-
-      // Calculate baseline changes
-      const baseline = await getCompetitorHistoricalBaseline(id, comp.id);
-      const changes = calculateCompetitorChanges(
-        {
-          rating: normObs.rating,
-          reviewsCount: normObs.reviewsCount,
-          rankPosition: normObs.rankPosition,
-        },
-        baseline.previous && !normObs.candidate &&
-        (normObs.dataClassification === 'LIVE' || normObs.dataClassification === 'VERIFIED') &&
-        (baseline.previous.status === 'LIVE' || baseline.previous.status === 'VERIFIED') &&
-        normObs.placeId && baseline.previous.place_id === normObs.placeId &&
-        baseline.previous.provider === normObs.provider
-          ? {
-              rating: baseline.previous.rating,
-              reviewsCount: baseline.previous.reviews_count,
-              rankPosition: baseline.previous.rank_position,
-            }
-          : null
-      );
-
-      updatedCompetitors.push({
-        ...comp,
-        rating: normObs.rating,
-        reviewsCount: normObs.reviewsCount,
-        reviewGrowthThisMonth: changes.reviewGrowthThisMonth,
-        photosCount: normObs.photosCount,
-        postsPerWeek: normObs.postsPerWeek,
-        localVisibilityRank: normObs.rankPosition,
-        placeId: normObs.placeId || comp.placeId,
-        address: normObs.address || comp.address,
-        provider: normObs.provider,
-        lastObservedAt: normObs.timestamp,
-        dataClassification: normObs.dataClassification,
-      });
-    }
-
-    payload.competitors = updatedCompetitors;
-    await saveCompanyDataPayload(id, payload);
-
+    const latest = await getCompanyDataPayload(id);
     res.json({
       success: true,
-      message: `Refreshed intelligence for ${updatedCompetitors.length} competitors.`,
-      competitors: payload.competitors,
+      attemptedCount: tracked.length, verifiedCount, unavailableCount, failedCount: failures.length, failures,
+      message: `Verified: ${verifiedCount}/${tracked.length}. Unavailable: ${unavailableCount}. Failed: ${failures.length}.`,
+      competitors: latest?.competitors || [],
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Batch competitor refresh failed' });
