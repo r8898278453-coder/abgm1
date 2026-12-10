@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {withSqlTransactionConnection} from './core/transactions';
 import {scopedExecutionBlock} from './scopedExecutionStop';
 import {tenantEmailRepliesEnabled} from './salesEmailReplies';
@@ -438,11 +439,11 @@ export async function sendApprovedSalesEmail(pool:Pool,user:Actor,company:string
 
 async function sendResend(sender:{apiKey:string;fromEmail:string;replyTo:string|null},command:Pick<ReturnType<typeof salesEmailCommand.parse>,'recipient'|'subject'|'text'>,key:string,transport:typeof fetch):Promise<DispatchResult>{
  try{
-  const response=await transport('https://api.resend.com/emails',{
+  const response=await fixedProviderRequest('resendSend','https://api.resend.com/emails',{
    method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000),
    headers:{Authorization:'Bearer '+sender.apiKey,'Content-Type':'application/json','Idempotency-Key':key},
    body:JSON.stringify({from:sender.fromEmail,to:[command.recipient],subject:command.subject,text:command.text,...(sender.replyTo?{reply_to:sender.replyTo}:{})}),
-  });
+  },transport);
   if(!response.ok||response.redirected){await response.body?.cancel().catch(()=>{});return {success:false,status:'UNKNOWN'};}
   const result=await localProviderJson(response,16384);
   if(typeof result?.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(result.id))return {success:false,status:'UNKNOWN'};
