@@ -3841,6 +3841,8 @@ export async function syncGoogleOwnerReviews(company:string,user:DbUser,transpor
  const binding=ownerReviewBinding(company,integration);
  if(!binding)throw Error('GBP_OWNER_ACCESS_UNAVAILABLE');
  const db=await getDbPool();if(!db)throw Error('GBP_REVIEW_STORAGE_UNAVAILABLE');
+ const [actors]:any=await db.query('SELECT id,is_platform_admin FROM users WHERE id=?',[user.id]);
+ if(actors.length!==1||!(await agencyClientAccess(db,{id:user.id,is_platform_admin:Number(actors[0].is_platform_admin)===1},company,'manage')).authorized)throw Error('GBP_REVIEW_ACCESS_CHANGED');
  const reviews=await readGoogleOwnerReviews(binding,transport);
  return withSqlTransactionConnection(db,async connection=>{
   const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
