@@ -118,7 +118,7 @@ app.post('/api/whatsapp/send', validateBody(whatsappSendSchema), async (req, res
       mediaUrl,
       caption,
       companyId: effectiveCompanyId,
-    },{canSend:()=>currentWhatsAppDispatchAccess(deps,dispatchPool,user.id,effectiveCompanyId,creds)}),user.id);
+    },{canSend:()=>currentWhatsAppDispatchAccess(deps,req,dispatchPool,user.id,effectiveCompanyId,creds)}),user.id);
 
     if (waRes.success && waRes.messageId) {
       res.json({
@@ -187,7 +187,7 @@ app.post('/api/whatsapp/broadcast', validateBody(whatsappBroadcastSchema), async
     const outcome=await runWhatsAppBroadcast(recipients,(phone,recipientName)=>{
       const input={sender:creds.phoneNumberId,to:phone,message,templateName,languageCode,templateParams:templateParams||(recipientName?[recipientName]:undefined),mediaType,mediaUrl};
       const key=createHash('sha256').update(`wa-broadcast:${req.body.requestKey}:${phone}`).digest('hex');
-      return dispatchMessageIntent(dispatchPool,effectiveCompanyId,key,input,(correlation)=>sendWhatsAppCloudMessage(creds,{...input,opaqueCallbackData:correlation?.opaqueCallbackData,companyId:effectiveCompanyId},{canSend:()=>currentWhatsAppDispatchAccess(deps,dispatchPool,user.id,effectiveCompanyId,creds)}),user.id);
+      return dispatchMessageIntent(dispatchPool,effectiveCompanyId,key,input,(correlation)=>sendWhatsAppCloudMessage(creds,{...input,opaqueCallbackData:correlation?.opaqueCallbackData,companyId:effectiveCompanyId},{canSend:()=>currentWhatsAppDispatchAccess(deps,req,dispatchPool,user.id,effectiveCompanyId,creds)}),user.id);
     });
     res.json({...outcome,requestKey:req.body.requestKey,campaignName:campaignName||'WhatsApp campaign',configured:true});
 
