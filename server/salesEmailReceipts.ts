@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {agencyAudit} from './agencyRoutes';
 import {decryptCredentialsObject} from './db';
 import {prospectEvidenceEnabled} from './salesProspectEvidencePolicy';
@@ -62,9 +63,7 @@ export async function readEmailWebhookSecret(sql:ReadOnlySql,company:string,lock
 }
 
 export async function recordSalesEmailReceipt(pool:Pool,company:string,eventId:string,receipt:NonNullable<ReturnType<typeof parseSalesEmailReceipt>>,verifiedSecret:string){
- const sql=await pool.getConnection();
- try{
-  await sql.beginTransaction();
+ return withSqlTransactionConnection(pool,async sql=>{
   const [[scope]]:any=await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
   if(scope?.id!==company)throw new EmailReceiptError(404,'EMAIL_WEBHOOK_SCOPE_INVALID');
   if(await readEmailWebhookSecret(sql,company,true)!==verifiedSecret)throw new EmailReceiptError(409,'EMAIL_WEBHOOK_SECRET_CHANGED');
@@ -92,8 +91,7 @@ export async function recordSalesEmailReceipt(pool:Pool,company:string,eventId:s
   await agencyAudit(sql,company,'email-receipt-worker','EMAIL_DELIVERY_RECEIPT_RECORDED',{eventFingerprint:eventHash,dispatchKey:match.request_key,providerFingerprint:salesHash(receipt.providerId),eventType:receipt.kind,suppresses:receipt.suppresses});
   await sql.commit();
   return 'recorded';
- }catch(error){await sql.rollback();throw error;}
- finally{sql.release();}
+ });
 }
 
 export async function hasSalesEmailSuppression(sql:ReadOnlySql,company:string,contact:string){
