@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import { calendarSlotConflicts, checkedCalendarSlot } from './calendarSlotPolicy';
 import { ensureCalendarOAuth } from './calendarOAuth';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
@@ -203,10 +204,10 @@ async function writeCalendarAppointment(
         { abgmBookingIntent: begin.originId, abgmBookingChange: id } },
       ...(intent.reminder_minutes !== null ? { reminders: reminderSettings(intent.reminder_minutes) } : {}),
     });
-    const response = await transport(url, {
+    const response = await fixedProviderRequest('googleCalendar',url, {
       ...options, method: operation === 'CREATE' ? 'POST' : operation === 'RESCHEDULE' ? 'PATCH' : 'DELETE', body,
       headers: { ...options.headers, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(etag ? { 'If-Match': etag } : {}) },
-    });
+    },transport);
     status = response.status;
     await response.body?.cancel();
   } catch { /* An interrupted response may follow an accepted provider mutation. */ }
