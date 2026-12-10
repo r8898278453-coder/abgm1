@@ -41,3 +41,19 @@ assert.equal(redirects,1);
 await assert.rejects(fixedProviderRequest('googleCalendar','https://www.googleapis.com/calendar/v3/../../private',{},providerTransport),/PROVIDER_URL_REFUSED/);
 assert.equal(fixedCalls,1);
 console.log('Fixed provider boundary: foreign origin, credentials in URL, non-HTTPS/port, path escape, aborted requests and redirect rejection before credential forwarding passed.');
+
+const fixedAdapterCases=[
+ ['metaGraph','https://graph.facebook.com/v21.0/123/messages'],
+ ['googlePlaces','https://maps.googleapis.com/maps/api/place/details/json?place_id=fixture&key=fixture'],
+ ['telegram','https://api.telegram.org/botfixture-token/getMe'],
+ ['serpAccount','https://serpapi.com/account?api_key=fixture'],
+ ['dataForSeo','https://api.dataforseo.com/v3/appendix/user_data'],
+] as const;
+for(const [provider,url] of fixedAdapterCases){
+ let calls=0;const transport:typeof fetch=async(input,options)=>{calls++;assert.equal(String(input),url);assert.equal(options?.redirect,'error');assert.ok(options?.signal);return new Response(null,{status:307,headers:{Location:'https://foreign.invalid/secret'}});};
+ await assert.rejects(fixedProviderRequest(provider,url,{redirect:'follow'},transport),/PROVIDER_REDIRECT_REFUSED/);
+ assert.equal(calls,1);
+ await assert.rejects(fixedProviderRequest(provider,url.replace(new URL(url).hostname,'foreign.invalid'),{},transport),/PROVIDER_URL_REFUSED/);
+ assert.equal(calls,1);
+}
+console.log('Existing fixed provider adapters: Meta, Places, Telegram, SerpAPI and DataForSEO refuse redirects and foreign origins without a second dispatch.');
