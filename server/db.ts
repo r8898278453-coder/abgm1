@@ -1,3 +1,6 @@
+import {getDbPool,getDbStatus,isProductionDatabaseMode,assertNotProductionFallback,handleDbError,databaseConnectionDiagnostic} from './core/databasePool';
+export {getDbPool,getDbStatus,isProductionDatabaseMode,assertNotProductionFallback,handleDbError,databaseConnectionDiagnostic} from './core/databasePool';
+import {withSqlTransactionConnection} from './core/transactions';
 import type {PlatformOutcome} from './platformDailyReporting';
 import type {OPERATION_STATES} from '../shared/operationStates';
 import {integrationDefinition} from '../shared/integrationRegistry';
@@ -439,12 +442,6 @@ export interface DbJobQueue {
   requested_by?: string;
 }
 
-let pool: mysql.Pool | null = null;
-let isMySqlAvailable = false;
-let poolInitPromise: Promise<mysql.Pool | null> | null = null;
-let lastFailureTime = 0;
-let hasLoggedFailure = false;
-const RETRY_COOLDOWN_MS = 60000;
 const inMemoryCompanyAssets: DbCompanyAsset[] = [];
 const inMemoryThemeHistory: DbThemeHistory[] = [];
 const inMemoryRankObservations: DbRankObservation[] = [];
@@ -460,65 +457,6 @@ const inMemoryWebsiteConfigs: DbWebsiteConfig[] = [];
 const inMemoryInvoices: DbInvoice[] = [];
 const inMemorySubscriptions: DbSubscription[] = [];
 const inMemoryJobQueue: DbJobQueue[] = [];
-
-export function isProductionDatabaseMode(): boolean {
-  return process.env.NODE_ENV === 'production' || (process.env.IS_PRODUCTION === 'true' && process.env.NODE_ENV !== 'development' && process.env.NODE_ENV !== 'test');
-}
-
-export function assertNotProductionFallback(operation: string): void {
-  if (isProductionDatabaseMode()) {
-    const prodErr: any = new Error(`DATABASE_UNAVAILABLE: Database is unreachable in production mode for operation: ${operation}. In-memory fallback is strictly disabled.`);
-    prodErr.code = 'DATABASE_UNAVAILABLE';
-    prodErr.status = 503;
-    throw prodErr;
-  }
-}
-
-export function handleDbError(context: string, err: any): never | void {
-  const isProd = isProductionDatabaseMode();
-  if (isProd) {
-    const errMsg = String(err?.message || '');
-    const isConnErr =
-      err?.code === 'ECONNREFUSED' ||
-      err?.code === 'ETIMEDOUT' ||
-      err?.code === 'ENOTFOUND' ||
-      err?.code === 'PROTOCOL_CONNECTION_LOST' ||
-      err?.code === 'DATABASE_UNAVAILABLE' ||
-      errMsg.includes('ECONNREFUSED') ||
-      errMsg.includes('DATABASE_UNAVAILABLE') ||
-      errMsg.includes('connect ECONNREFUSED');
-
-    if (isConnErr) {
-      isMySqlAvailable = false;
-      if (pool) {
-        pool.end().catch(() => {});
-        pool = null;
-      }
-      lastFailureTime = Date.now();
-      const prodErr: any = new Error(`DATABASE_UNAVAILABLE: Connection to database failed in production mode (${err?.message || context})`);
-      prodErr.code = 'DATABASE_UNAVAILABLE';
-      prodErr.status = 503;
-      throw prodErr;
-    }
-
-    const prodErr: any = new Error(`DATABASE_OPERATION_FAILED: ${context} failed (${err?.message || 'Database operation error'})`);
-    prodErr.code = err?.code || 'DATABASE_OPERATION_FAILED';
-    prodErr.status = 500;
-    throw prodErr;
-  }
-
-  if (isMySqlAvailable) {
-    console.warn(`[${context}] MySQL error:`, err?.message);
-  }
-}
-
-export function getDbStatus(): { connected: boolean; provider: 'mysql' | 'in-memory'; configured: boolean } {
-  return {
-    connected: isMySqlAvailable,
-    provider: isMySqlAvailable ? 'mysql' : 'in-memory',
-    configured: Boolean(process.env.DB_HOST && process.env.DB_NAME && process.env.DB_USER),
-  };
-}
 
 // OWASP standard PBKDF2 iteration count for HMAC-SHA512 (minimum 210,000 iterations)
 export const PBKDF2_ITERATIONS = 210000;
@@ -677,98 +615,6 @@ export async function getDefaultCompanyId(): Promise<string | null> {
   }
   assertNotProductionFallback('getDefaultCompanyId');
   return inMemoryCompanies[0]?.id || null;
-}
-
-let lastConnectionCode:string|undefined;
-export function databaseConnectionDiagnostic(){return lastConnectionCode;}
-export async function getDbPool(): Promise<mysql.Pool | null> {
-  if (pool && isMySqlAvailable) return pool;
-
-  const host = process.env.DB_HOST;
-  const user = process.env.DB_USER;
-  const password = process.env.DB_PASSWORD;
-  const database = process.env.DB_NAME;
-  const port = Number(process.env.DB_PORT) || 3306;
-
-  if (!host || !database || !user) {
-    if (isProductionDatabaseMode()) {
-      const prodErr: any = new Error('DATABASE_UNAVAILABLE: MySQL connection parameters (DB_HOST, DB_NAME, DB_USER) are missing in production mode.');
-      prodErr.code = 'DATABASE_UNAVAILABLE';
-      prodErr.status = 503;
-      throw prodErr;
-    }
-    return null;
-  }
-
-  // If connection recently failed, do not hammer unreachable host on every query
-  const now = Date.now();
-  if (!isMySqlAvailable && lastFailureTime > 0 && now - lastFailureTime < RETRY_COOLDOWN_MS) {
-    if (isProductionDatabaseMode()) {
-      const prodErr: any = new Error('DATABASE_UNAVAILABLE: MySQL database is currently unreachable in production mode.');
-      prodErr.code = 'DATABASE_UNAVAILABLE';
-      prodErr.status = 503;
-      throw prodErr;
-    }
-    return null;
-  }
-
-  // If a connection attempt is already in flight, await the same single promise
-  if (poolInitPromise) {
-    return poolInitPromise;
-  }
-
-  poolInitPromise = (async () => {
-    let candidatePool: mysql.Pool | null = null;
-    try {
-      candidatePool = mysql.createPool({
-        host,
-        user,
-        password: password || '',
-        database,
-        port,
-        waitForConnections: true,
-        connectionLimit: 10,
-        queueLimit: 0,
-        connectTimeout: 3000,
-      });
-
-      // Verify connection before assigning to global pool
-      const connection = await candidatePool.getConnection();
-      connection.release();
-
-      pool = candidatePool;
-      isMySqlAvailable = true;lastConnectionCode=undefined;
-      lastFailureTime = 0;
-      hasLoggedFailure = false;
-      console.log('[Database] Connected to the configured MySQL endpoint');
-
-      return pool;
-    } catch (err: any) {
-      lastConnectionCode=new Set(['ECONNREFUSED','ETIMEDOUT','ENOTFOUND','EHOSTUNREACH','ENETUNREACH','ER_ACCESS_DENIED_ERROR','ER_BAD_DB_ERROR','ER_NOT_SUPPORTED_AUTH_MODE']).has(err?.code)?err.code:undefined;
-      if (!hasLoggedFailure) {
-        const code=/^[A-Z0-9_]+$/.test(err?.code||'')?err.code:'CONNECTION_UNAVAILABLE';
-        console.warn(`[Database] Connection unavailable (${code}). ${isProductionDatabaseMode()?'Production requests remain blocked.':'Development memory mode only.'}`);
-        hasLoggedFailure = true;
-      }
-      if (candidatePool) {
-        candidatePool.end().catch(() => {});
-      }
-      pool = null;
-      isMySqlAvailable = false;
-      lastFailureTime = Date.now();
-      if (isProductionDatabaseMode()) {
-        const prodErr: any = new Error('DATABASE_UNAVAILABLE: Could not connect to configured database in production mode');
-        prodErr.code = 'DATABASE_UNAVAILABLE';
-        prodErr.status = 503;
-        throw prodErr;
-      }
-      return null;
-    } finally {
-      poolInitPromise = null;
-    }
-  })();
-
-  return poolInitPromise;
 }
 
 // Schema changes and administrator provisioning belong to explicit migration/setup commands.
@@ -1074,7 +920,7 @@ export async function createCompany(data: {
   try {
     const db = await getDbPool();
     if (db) {
-      connected=true;const connection=await db.getConnection();try{await connection.beginTransaction();
+      connected=true;return await withSqlTransactionConnection(db,async connection=>{
       await connection.query(
         `INSERT INTO companies (id, user_id, name, legal_name, category, city, phone, website, google_place_id, autopilot_enabled, score, rank_position, public_form_token)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1095,7 +941,7 @@ export async function createCompany(data: {
         ]
       );
       await attachOwnerAgency(connection,newCompany.id,newCompany.user_id);await connection.commit();return newCompany;
-      }catch(e){await connection.rollback();throw e;}finally{connection.release();}
+      });
     }
   } catch (err: any) {
     if(connected)throw new Error('COMPANY_CREATE_UNCONFIRMED');
@@ -1417,8 +1263,7 @@ export async function saveCompanyIntegration(
   try {
     const db = await getDbPool();
     if (db) {
-      connected=true;const connection=await db.getConnection();try{
-      await connection.beginTransaction();const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[companyId]);if(owners.length!==1)throw new Error('Integration workspace unavailable');const definition=integrationDefinition(provider),names=definition?[definition.canonical,...definition.aliases]:[provider];const [aliases]:any=await connection.query(`SELECT provider FROM company_integrations WHERE company_id=? AND provider IN (${names.map(()=>'?').join(',')}) FOR UPDATE`,[companyId,...names]);if(aliases.length>1)throw new IntegrationAccessError(409,'INTEGRATION_ALIAS_CONFLICT');provider=aliases[0]?.provider||definition?.canonical||provider;
+      connected=true;return await withSqlTransactionConnection(db,async connection=>{const [owners]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[companyId]);if(owners.length!==1)throw new Error('Integration workspace unavailable');const definition=integrationDefinition(provider),names=definition?[definition.canonical,...definition.aliases]:[provider];const [aliases]:any=await connection.query(`SELECT provider FROM company_integrations WHERE company_id=? AND provider IN (${names.map(()=>'?').join(',')}) FOR UPDATE`,[companyId,...names]);if(aliases.length>1)throw new IntegrationAccessError(409,'INTEGRATION_ALIAS_CONFLICT');provider=aliases[0]?.provider||definition?.canonical||provider;
       await connection.query(
         `INSERT INTO company_integrations (id, company_id, provider, status, credentials, config, last_tested_at, last_error)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1433,7 +1278,7 @@ export async function saveCompanyIntegration(
       const [stored]:any=await connection.query('SELECT * FROM company_integrations WHERE company_id=? AND provider=?',[companyId,provider]);if(stored.length!==1)throw new Error('Integration save unconfirmed');
       const record=stored[0];const raw=typeof record.credentials==='string'?JSON.parse(record.credentials):record.credentials;const config=typeof record.config==='string'?JSON.parse(record.config):record.config;
       await connection.commit();return {...record,credentials:decryptCredentialsObject(raw||{}),config:config||{}};
-      }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+      });
     }
   } catch (err: any) {
     if(err instanceof IntegrationAccessError)throw err;
@@ -1469,7 +1314,7 @@ export async function saveCompanyIntegration(
 }
 
 export async function deleteCompanyIntegration(companyId:string,provider:string):Promise<boolean>{
- const definition=integrationDefinition(provider),names=definition?[definition.canonical,...definition.aliases]:[provider];let connected=false;try{const pool=await getDbPool();if(pool){connected=true;const c=await pool.getConnection();try{await c.beginTransaction();await c.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[companyId]);const [rows]:any=await c.query(`SELECT id FROM company_integrations WHERE company_id=? AND provider IN (${names.map(()=>'?').join(',')}) FOR UPDATE`,[companyId,...names]);if(rows.length>1)throw new IntegrationAccessError(409,'INTEGRATION_ALIAS_CONFLICT');if(!rows.length){await c.commit();return false;}const [result]:any=await c.query('DELETE FROM company_integrations WHERE company_id=? AND id=?',[companyId,rows[0].id]);if(result.affectedRows!==1)throw new Error('Integration deletion unconfirmed');await c.commit();return true;}catch(e){await c.rollback();throw e;}finally{c.release();}}}catch(e){if(e instanceof IntegrationAccessError)throw e;if(connected)throw new Error('INTEGRATION_STORAGE_UNAVAILABLE');handleDbError('deleteCompanyIntegration',e);}assertNotProductionFallback('deleteCompanyIntegration');const rows=inMemoryIntegrations.filter(i=>i.company_id===companyId&&names.includes(i.provider));if(rows.length>1)throw new IntegrationAccessError(409,'INTEGRATION_ALIAS_CONFLICT');if(!rows.length)return false;inMemoryIntegrations.splice(inMemoryIntegrations.findIndex(i=>i.id===rows[0].id),1);return true;
+ const definition=integrationDefinition(provider),names=definition?[definition.canonical,...definition.aliases]:[provider];let connected=false;try{const pool=await getDbPool();if(pool){connected=true;return await withSqlTransactionConnection(pool,async c=>{await c.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[companyId]);const [rows]:any=await c.query(`SELECT id FROM company_integrations WHERE company_id=? AND provider IN (${names.map(()=>'?').join(',')}) FOR UPDATE`,[companyId,...names]);if(rows.length>1)throw new IntegrationAccessError(409,'INTEGRATION_ALIAS_CONFLICT');if(!rows.length){await c.commit();return false;}const [result]:any=await c.query('DELETE FROM company_integrations WHERE company_id=? AND id=?',[companyId,rows[0].id]);if(result.affectedRows!==1)throw new Error('Integration deletion unconfirmed');await c.commit();return true;});}}catch(e){if(e instanceof IntegrationAccessError)throw e;if(connected)throw new Error('INTEGRATION_STORAGE_UNAVAILABLE');handleDbError('deleteCompanyIntegration',e);}assertNotProductionFallback('deleteCompanyIntegration');const rows=inMemoryIntegrations.filter(i=>i.company_id===companyId&&names.includes(i.provider));if(rows.length>1)throw new IntegrationAccessError(409,'INTEGRATION_ALIAS_CONFLICT');if(!rows.length)return false;inMemoryIntegrations.splice(inMemoryIntegrations.findIndex(i=>i.id===rows[0].id),1);return true;
 }
 
 // ---------------- GOOGLE PROFILE & PLACES DATA CACHE ---------------- //
@@ -1740,9 +1585,7 @@ export async function syncGoogleReviewsToDatabase(companyId: string, googleRevie
   if (!candidates.length) return 0;
   const db = await getDbPool();
   if (db) {
-    const connection = await db.getConnection();
-    try {
-      await connection.beginTransaction();
+    return await withSqlTransactionConnection(db,async connection=>{
       const [owners]: any = await connection.query('SELECT id FROM companies WHERE id = ? FOR UPDATE', [companyId]);
       if (owners[0]?.id !== companyId) throw new Error('Review workspace unavailable');
       let inserted = 0;
@@ -1769,12 +1612,7 @@ export async function syncGoogleReviewsToDatabase(companyId: string, googleRevie
       }
       await connection.commit();
       return inserted;
-    } catch (error) {
-      await connection.rollback();
-      throw error;
-    } finally {
-      connection.release();
-    }
+    });
   }
 
   assertNotProductionFallback('syncGoogleReviewsToDatabase');
@@ -2510,9 +2348,7 @@ export async function upsertExternalAdCampaign(
     const db = await getDbPool();
     if (db) {
       connected=true;
-      const connection=await db.getConnection();
-      try{
-      await connection.beginTransaction();
+      return await withSqlTransactionConnection(db,async connection=>{
       const [companies]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[record.company_id]);if(companies.length!==1)throw new Error('CAMPAIGN_COMPANY_MISSING');
       const [existing]:any=await connection.query('SELECT id,internal_campaign_id,fetched_at,UNIX_TIMESTAMP(created_at)*1000 created_ms FROM external_ad_campaigns WHERE company_id=? AND provider=? AND external_campaign_id=? FOR UPDATE',[record.company_id,record.provider,record.external_campaign_id]);
       if(!Number.isFinite(Date.parse(record.fetched_at!)))throw new Error('CAMPAIGN_FETCH_TIME_INVALID');
@@ -2562,7 +2398,7 @@ export async function upsertExternalAdCampaign(
         ]
       );
       await connection.commit();return record;
-      }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+      });
     }
   } catch (err: any) {
     if(connected)throw new Error('CAMPAIGN_STORAGE_UNAVAILABLE');
@@ -3426,9 +3262,7 @@ function decodeAutonomousAction(r: any): DbAutonomousAction {
 export async function decideAutonomousAction(
   pool: mysql.Pool, user: Pick<DbUser,"id" | "is_platform_admin">, id: string, company: unknown, decision: 'approved' | 'rejected',
 ): Promise<DbAutonomousAction> {
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return await withSqlTransactionConnection(pool,async connection=>{
     const [rows]: any = await connection.query(
       'SELECT *, UNIX_TIMESTAMP(created_at)*1000 AS created_at_ms FROM autonomous_actions WHERE id=? FOR UPDATE',[id],
     );
@@ -3465,12 +3299,7 @@ export async function decideAutonomousAction(
     );
     await connection.commit();
     return {...action,approval_status:decision,execution_state:executionState,error};
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
+  });
 }
 
 export async function getAutonomousActionById(id: string): Promise<DbAutonomousAction | null> {
@@ -3605,9 +3434,7 @@ export async function settleAutonomousExecution(
     return;
   }
 
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return await withSqlTransactionConnection(pool,async connection=>{
     const [result]: any = await connection.query(
       `UPDATE autonomous_actions SET execution_state=?,verification_state=?,provider_response=?,
        executed_at=FROM_UNIXTIME(?),error=? WHERE id=? AND company_id=?
@@ -3639,12 +3466,7 @@ export async function settleAutonomousExecution(
        event.details === undefined ? null : JSON.stringify(event.details)],
     );
     await connection.commit();
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
+  });
 }
 
 /** Called within the company-locked cycle transaction, including for legacy records. */
@@ -3678,9 +3500,7 @@ export async function writeAutonomousCycle<T>(
     assertNotProductionFallback('writeAutonomousCycle');
     return write();
   }
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return await withSqlTransactionConnection(pool,async connection=>{
     const [workspace]: any = await connection.query(
       'SELECT c.id,c.autopilot_enabled,o.status FROM companies c LEFT JOIN client_operations o ON o.company_id=c.id WHERE c.id=? FOR UPDATE',
       [company],
@@ -3691,12 +3511,7 @@ export async function writeAutonomousCycle<T>(
     const result = await write(connection);
     await connection.commit();
     return result;
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
+  });
 }
 
 export async function recordAutonomousAuditLog(
