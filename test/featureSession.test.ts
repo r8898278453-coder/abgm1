@@ -15,3 +15,11 @@ try{const initial=featureSessionRevision();assert.equal(featureSessionRevision()
  const actorFence=captureFeatureSession();storage.setItem(USER_SESSION_KEY,JSON.stringify({id:'C'}));assert.throws(()=>actorFence.assertCurrent(),/Session changed/);
  console.log('Feature session: stable numeric scope, token/actor rotations and independent client tabs, same-tab and filtered cross-tab events, no credential event payload, subscription cleanup and corrupt storage tolerance passed.');
 }finally{for(const [key,value]of Object.entries(original))if(value===undefined)delete(globalThis as any)[key];else(globalThis as any)[key]=value;}
+
+// AST inventory reports transport and workspace-save owners without treating public forms or billing as authenticated feature clients.
+import {readdirSync,readFileSync} from 'node:fs';
+import ts from 'typescript';
+function frontendFiles(root:string):string[]{return readdirSync(root,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?frontendFiles(root+'/'+entry.name):/\\.tsx?$/.test(entry.name)?[root+'/'+entry.name]:[]);}
+const transportOwners:{path:string;fetch:number;save:number;storageWrites:number;token:number}[]=[];
+for(const path of frontendFiles('src').sort()){const ast=ts.createSourceFile(path,readFileSync(path,'utf8'),ts.ScriptTarget.Latest,true);const row={path,fetch:0,save:0,storageWrites:0,token:0};const visit=(n:ts.Node)=>{if(ts.isCallExpression(n)){const e=n.expression;if(ts.isIdentifier(e)){if(e.text==='fetch')row.fetch++;if(e.text==='saveCompanyData')row.save++;if(e.text==='getStoredToken')row.token++;}else if(ts.isPropertyAccessExpression(e)){if(e.name.text==='fetch')row.fetch++;if(e.name.text==='setItem'&&ts.isIdentifier(e.expression)&&e.expression.text==='localStorage')row.storageWrites++;}}ts.forEachChild(n,visit);};visit(ast);if(row.fetch||row.save||row.storageWrites||row.token)transportOwners.push(row);}
+console.log('FRONTEND_TRANSPORT_OWNERS '+JSON.stringify(transportOwners));
