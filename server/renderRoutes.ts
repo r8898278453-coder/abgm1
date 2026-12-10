@@ -1,3 +1,4 @@
+import type {AgencyOperation} from '../shared/agency';
 import {inspectAssetLibrary} from './assetLibrary';
 import {getDbPool} from './db';
 import {enqueueReel,readReels,cancelReel} from './reelJobs';
@@ -14,8 +15,8 @@ import {creativeRenderInput,reelRenderInput,ownedRenderImage,canonicalRenderName
 
 type Dependencies={
  auth:(req:Request)=>Promise<DbUser|null>;
- resolve:(user:DbUser,companyId?:string)=>Promise<{companyId?:string;error?:string;status:number}>;
- access:(user:DbUser,companyId:string)=>Promise<{authorized:boolean;company?:DbCompany;error?:string;status:number}>;
+ resolve:(user:DbUser,companyId?:string,operation?:AgencyOperation)=>Promise<{companyId?:string;error?:string;status:number}>;
+ access:(user:DbUser,companyId:string,operation:AgencyOperation)=>Promise<{authorized:boolean;company?:DbCompany;error?:string;status:number}>;
  limiter:RequestHandler;uploadsRoot:string;
  company?:typeof getCompanyById;data?:typeof getCompanyDataPayload;assets?:typeof getCompanyAssets;
  pool?:typeof getDbPool;
@@ -51,14 +52,14 @@ app.post('/api/ai/render-creative', aiRateLimiter, async (req, res) => {
       contentType,
     } = req.body;
 
-    const resolved = await resolveUserCompanyId(user, companyId);
+    const resolved = await resolveUserCompanyId(user, companyId,'write');
     if (!resolved.companyId) {
       res.status(resolved.status).json({ success: false, error: resolved.error });
       return;
     }
     const targetCompanyId = resolved.companyId;
 
-    const authCheck = await verifyCompanyWorkspaceAccess(user, targetCompanyId);
+    const authCheck = await verifyCompanyWorkspaceAccess(user, targetCompanyId,'write');
     if (!authCheck.authorized) {
       res.status(authCheck.status).json({ success: false, error: authCheck.error });
       return;
@@ -120,7 +121,7 @@ app.post('/api/ai/render-creative', aiRateLimiter, async (req, res) => {
       tag: (tag && typeof tag === 'string') ? tag.trim() : undefined,
     });
 
-    const currentActor=await deps.auth(req);if(!currentActor){res.status(401).json({success:false,error:'AUTH_REQUIRED'});return;}const currentAccess=await deps.access(currentActor,targetCompanyId);if(!currentAccess.authorized){res.status(currentAccess.status).json({success:false,error:'RENDER_ACCESS_CHANGED'});return;}await verifyRenderAssetRefs(sql,UPLOADS_BASE_DIR,targetCompanyId,approved.refs,true);
+    const currentActor=await deps.auth(req);if(!currentActor){res.status(401).json({success:false,error:'AUTH_REQUIRED'});return;}const currentAccess=await deps.access(currentActor,targetCompanyId,'write');if(!currentAccess.authorized){res.status(currentAccess.status).json({success:false,error:'RENDER_ACCESS_CHANGED'});return;}await verifyRenderAssetRefs(sql,UPLOADS_BASE_DIR,targetCompanyId,approved.refs,true);
     // Save PNG into company's generated uploads folder
     const safeCompId = targetCompanyId.replace(/[^a-zA-Z0-9_-]/g, '');
     const generatedDir = path.join(UPLOADS_BASE_DIR, safeCompId, 'generated');
@@ -159,20 +160,20 @@ app.post('/api/ai/render-creative', aiRateLimiter, async (req, res) => {
 
 
  const pool=async()=>{const p=await (deps.pool||getDbPool)();if(!p)throw new RenderError(503,'REEL_STORAGE_UNAVAILABLE');return p;};
- const scope=async(req:Request,res:any,company:unknown)=>{const user=await deps.auth(req);if(!user){res.status(401).json({success:false,error:'AUTH_REQUIRED'});return null;}if(typeof company!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(company)){res.status(400).json({success:false,error:'COMPANY_REQUIRED'});return null;}const access=await deps.access(user,company);if(!access.authorized){res.status(access.status).json({success:false,error:access.error});return null;}return user;};
+ const scope=async(req:Request,res:any,company:unknown,operation:AgencyOperation)=>{const user=await deps.auth(req);if(!user){res.status(401).json({success:false,error:'AUTH_REQUIRED'});return null;}if(typeof company!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(company)){res.status(400).json({success:false,error:'COMPANY_REQUIRED'});return null;}const access=await deps.access(user,company,operation);if(!access.authorized){res.status(access.status).json({success:false,error:access.error});return null;}return user;};
  const unavailable=(res:any,error:unknown)=>res.status(error instanceof RenderError?error.status:503).json({success:false,error:error instanceof RenderError?error.code:'RENDER_STORAGE_UNAVAILABLE'});
  app.post('/api/ai/render-reel',aiRateLimiter,async(req,res)=>{res.setHeader('Cache-Control','no-store');try{
   const user=await deps.auth(req);if(!user){res.status(401).json({success:false,error:'AUTH_REQUIRED'});return;}
   const input=reelRenderInput.safeParse(req.body);if(!input.success){res.status(400).json({success:false,error:'RENDER_INPUT_INVALID'});return;}
-  const allowed=await deps.access(user,input.data.companyId);if(!allowed.authorized){res.status(allowed.status).json({success:false,error:allowed.error});return;}
+  const allowed=await deps.access(user,input.data.companyId,'write');if(!allowed.authorized){res.status(allowed.status).json({success:false,error:allowed.error});return;}
   if(process.env.ENABLE_REEL_RENDERING!=='true'){res.status(409).json({success:false,error:'REEL_RENDERING_UNAVAILABLE'});return;}
   const result=await enqueueReel(await pool(),UPLOADS_BASE_DIR,user.id,input.data,typeof req.headers['idempotency-key']==='string'?req.headers['idempotency-key']:'');
   res.status(202).json({success:true,jobId:result.job.id,status:result.job.status,job:result.job,reused:result.reused,message:'Reel queued; rendering has not been confirmed',checkStatusUrl:`/api/ai/render-reel/${result.job.id}/status?companyId=${encodeURIComponent(input.data.companyId)}`});
  }catch(error){unavailable(res,error);}});
- app.get('/api/ai/render-reel/:jobId/status',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!await scope(req,res,req.query.companyId))return;const jobs=await readReels(await pool(),String(req.query.companyId),String(req.params.jobId));if(!jobs.length){res.status(404).json({success:false,error:'REEL_JOB_NOT_FOUND'});return;}res.json({success:true,job:jobs[0]});}catch(error){unavailable(res,error);}});
- app.get('/api/companies/:companyId/reel-jobs',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!await scope(req,res,req.params.companyId))return;res.json({success:true,jobs:await readReels(await pool(),String(req.params.companyId))});}catch(error){unavailable(res,error);}});
- app.post('/api/ai/render-reel/:jobId/cancel',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!req.body||Object.keys(req.body).length!==1){res.status(400).json({success:false,error:'COMPANY_REQUIRED'});return;}const user=await scope(req,res,req.body.companyId);if(!user)return;await cancelReel(await pool(),req.body.companyId,String(req.params.jobId),user.id);res.json({success:true,jobId:req.params.jobId,companyId:req.body.companyId,status:'cancelled'});}catch(error){unavailable(res,error);}});
- app.get('/api/companies/:companyId/asset-library',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(Object.keys(req.query).some(k=>k!=='before')||Object.values(req.query).some(v=>typeof v!=='string'))throw new RenderError(400,'ASSET_LIBRARY_QUERY_INVALID');const user=await scope(req,res,req.params.companyId);if(!user)return;res.json({success:true,companyId:req.params.companyId,library:await inspectAssetLibrary(await pool(),UPLOADS_BASE_DIR,user,String(req.params.companyId),req.query.before as string|undefined)});}catch(error){unavailable(res,error);}});
- app.get('/api/companies/:companyId/asset-approvals',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!await scope(req,res,req.params.companyId))return;const assets=await readRenderAssets(await pool(),String(req.params.companyId));res.json({success:true,companyId:req.params.companyId,assets:assets.map(({content_hash,...row}:any)=>row)});}catch(error){unavailable(res,error);}});
- app.post('/api/companies/:companyId/asset-approvals/:assetId',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{const user=await scope(req,res,req.params.companyId);if(!user)return;const body=assetReviewInput.safeParse(req.body);if(!body.success){res.status(400).json({success:false,error:'ASSET_REVIEW_INVALID'});return;}const result=await reviewRenderAsset(await pool(),UPLOADS_BASE_DIR,String(req.params.companyId),String(req.params.assetId),user,body.data);res.json({success:true,...result});}catch(error){unavailable(res,error);}});
+ app.get('/api/ai/render-reel/:jobId/status',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!await scope(req,res,req.query.companyId,'read'))return;const jobs=await readReels(await pool(),String(req.query.companyId),String(req.params.jobId));if(!jobs.length){res.status(404).json({success:false,error:'REEL_JOB_NOT_FOUND'});return;}res.json({success:true,job:jobs[0]});}catch(error){unavailable(res,error);}});
+ app.get('/api/companies/:companyId/reel-jobs',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!await scope(req,res,req.params.companyId,'read'))return;res.json({success:true,jobs:await readReels(await pool(),String(req.params.companyId))});}catch(error){unavailable(res,error);}});
+ app.post('/api/ai/render-reel/:jobId/cancel',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!req.body||Object.keys(req.body).length!==1){res.status(400).json({success:false,error:'COMPANY_REQUIRED'});return;}const user=await scope(req,res,req.body.companyId,'write');if(!user)return;await cancelReel(await pool(),req.body.companyId,String(req.params.jobId),user.id);res.json({success:true,jobId:req.params.jobId,companyId:req.body.companyId,status:'cancelled'});}catch(error){unavailable(res,error);}});
+ app.get('/api/companies/:companyId/asset-library',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(Object.keys(req.query).some(k=>k!=='before')||Object.values(req.query).some(v=>typeof v!=='string'))throw new RenderError(400,'ASSET_LIBRARY_QUERY_INVALID');const user=await scope(req,res,req.params.companyId,'read');if(!user)return;res.json({success:true,companyId:req.params.companyId,library:await inspectAssetLibrary(await pool(),UPLOADS_BASE_DIR,user,String(req.params.companyId),req.query.before as string|undefined)});}catch(error){unavailable(res,error);}});
+ app.get('/api/companies/:companyId/asset-approvals',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{if(!await scope(req,res,req.params.companyId,'read'))return;const assets=await readRenderAssets(await pool(),String(req.params.companyId));res.json({success:true,companyId:req.params.companyId,assets:assets.map(({content_hash,...row}:any)=>row)});}catch(error){unavailable(res,error);}});
+ app.post('/api/companies/:companyId/asset-approvals/:assetId',async(req,res)=>{res.setHeader('Cache-Control','no-store');try{const user=await scope(req,res,req.params.companyId,'approve');if(!user)return;const body=assetReviewInput.safeParse(req.body);if(!body.success){res.status(400).json({success:false,error:'ASSET_REVIEW_INVALID'});return;}const result=await reviewRenderAsset(await pool(),UPLOADS_BASE_DIR,String(req.params.companyId),String(req.params.assetId),user,body.data);res.json({success:true,...result});}catch(error){unavailable(res,error);}});
 }
