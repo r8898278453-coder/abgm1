@@ -95,3 +95,25 @@ queuedRows=[];assert.equal(await queuedActorAllowed(policySql,actorJob),false);
 queuedRows=[{actor_id:null},{actor_id:null}];assert.equal(await queuedActorAllowed(policySql,actorJob),false);
 queuedRows=[{actor_id:null}];assert.equal(await queuedActorAllowed(policySql,actorJob),true);
 console.log('Queue actor policy: persisted tenant-scoped admission, downgraded/deleted actors, missing/duplicate evidence and explicit system admission checked.');
+
+const extractionJob={...actorJob,job_type:'knowledge_extract'},websiteJob={...actorJob,job_type:'website_import'};
+queuedRows=[{actor_id:'actor'}];userRows=[{id:'actor',is_platform_admin:0}];member='STAFF';companyRole='STAFF';
+assert.equal(await queuedActorAllowed(policySql,extractionJob),true);
+assert.equal(await queuedActorAllowed(policySql,websiteJob),true);
+assert.equal(await queuedActorAllowed(policySql,actorJob),false);
+member='APPROVER';companyRole='APPROVER';
+assert.equal(await queuedActorAllowed(policySql,extractionJob),false);
+queuedRows=[{actor_id:null}];assert.equal(await queuedActorAllowed(policySql,extractionJob),false);assert.equal(await queuedActorAllowed(policySql,websiteJob),false);
+queuedRows=[{actor_id:'system'}];let systemClients:any[]=[{status:'ACTIVE'}],systemReads=0;
+const systemSql={query:async(sql:string,params?:unknown[])=>{
+ if(sql.includes('job_action_events'))return [queuedRows];
+ if(sql.includes('FROM client_operations')){systemReads++;assert.deepEqual(params,['owned']);assert.match(sql,/a.owner_user_id=c.user_id/);return [systemClients];}
+ if(sql.includes('FROM users'))return [[]];
+ throw new Error('UNEXPECTED_SYSTEM_QUERY');
+}};
+assert.equal(await queuedActorAllowed(systemSql,extractionJob),true);
+systemClients=[{status:'ARCHIVED'}];assert.equal(await queuedActorAllowed(systemSql,extractionJob),false);
+systemClients=[];assert.equal(await queuedActorAllowed(systemSql,extractionJob),false);
+systemClients=[{status:'ACTIVE'},{status:'ACTIVE'}];assert.equal(await queuedActorAllowed(systemSql,extractionJob),false);
+assert.equal(await queuedActorAllowed(systemSql,websiteJob),false);assert.equal(systemReads,4);
+console.log('Knowledge worker role ceilings: write versus execute, anonymous admission rejection, system extraction active ownership mapping and no system website bypass passed.');
