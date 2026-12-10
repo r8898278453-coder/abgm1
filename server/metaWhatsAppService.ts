@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {dispatchProof} from '../shared/dispatchCorrelation';
 import {salesSendEligibility} from './salesWorkspace';
 import {getDbPool} from './db';
@@ -304,7 +305,7 @@ export async function publishToFacebookPage(options: FacebookPublishOptions): Pr
     }
 
     if(isGlobalEmergencyStopActive())return {success:false,status:'PAUSED',error:'Global execution stop is active'};
-    const res = await fetch(endpoint, {
+    const res = await fixedProviderRequest('metaGraph',endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -367,7 +368,7 @@ export async function publishToInstagram(options: InstagramPublishOptions): Prom
     }
 
     if(isGlobalEmergencyStopActive())return {success:false,status:'PAUSED',error:'Global execution stop is active'};
-    const containerRes = await fetch(`https://graph.facebook.com/v21.0/${instagramId}/media`, {
+    const containerRes = await fixedProviderRequest('metaGraph',`https://graph.facebook.com/v21.0/${instagramId}/media`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(containerPayload),
@@ -388,7 +389,7 @@ export async function publishToInstagram(options: InstagramPublishOptions): Prom
     // Step 2: Publish Media Container
     if (options.canPublish && !await options.canPublish()) return {success:false,error:'Unconfirmed publishing ownership; reconciliation required'};
     if(isGlobalEmergencyStopActive())return {success:false,status:'PAUSED',error:'Global execution stop is active'};
-    const publishRes = await fetch(`https://graph.facebook.com/v21.0/${instagramId}/media_publish`, {
+    const publishRes = await fixedProviderRequest('metaGraph',`https://graph.facebook.com/v21.0/${instagramId}/media_publish`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -504,7 +505,7 @@ export async function sendWhatsAppCloudMessage(
       }
     }
     if(isGlobalEmergencyStopActive())return {success:false,status:'PAUSED',error:'Global execution stop is active'};
-    const waRes = await fetch(`https://graph.facebook.com/v21.0/${creds.phoneNumberId}/messages`, {
+    const waRes = await fixedProviderRequest('metaGraph',`https://graph.facebook.com/v21.0/${creds.phoneNumberId}/messages`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${creds.accessToken}`,
