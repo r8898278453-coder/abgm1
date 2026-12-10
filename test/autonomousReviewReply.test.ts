@@ -14,7 +14,7 @@ try {
   setGlobalEmergencyStop(false);
 
   const review: DbReview = {
-    id: 'fixture', company_id: 'A', external_review_id: 'canonical-review',
+    id: 'fixture', company_id: 'A', external_review_id: 'accounts/123/locations/456/reviews/canonical-review',
     source: 'google_verified', provenance_status: 'GOOGLE_VERIFIED', rating: 5,
     author: 'Fixture', date: null, content: 'Synthetic feedback', replied: false,
   };
@@ -55,6 +55,10 @@ try {
     {...review,rating:null},{...review,rating:2},{...review,is_operational_issue:true},
     {...review,source:'manual',provenance_status:'USER_ENTERED' as const},
     {...review,external_review_id:'locations/other'},
+    {...review,external_review_id:'canonical-review'},
+    {...review,external_review_id:'accounts/123/locations/999/reviews/canonical-review'},
+    {...review,source:'google'},
+    {...review,provenance_status:'USER_ENTERED' as const},
   ]) assert.equal((await dispatchAutonomousReviewReply('A',badReview,reply,integration,transport)).publication,'LOCAL_ONLY');
   assert.equal(reviewNeedsHumanReview({...review,rating:null}),true);
   for (const badIntegration of [
@@ -115,6 +119,13 @@ try {
   assert.equal(await verifyAutonomousReviewClaim('A',review,reply,integration,claim,transport),false);
   assert.deepEqual(calls,[{url,method:'GET'}]);
 
+  const {readGoogleOwnerReviews,ownerReviewBinding}=await import('../server/googleOwnerReviews');
+  const binding=ownerReviewBinding('A',integration)!;let listCalls=0;
+  const list=await readGoogleOwnerReviews(binding,async(target,options)=>{listCalls++;assert.equal(options?.redirect,'error');const address=new URL(String(target));assert.equal(address.pathname,'/v4/accounts/123/locations/456/reviews');if(listCalls===1)return Response.json({reviews:[{name,starRating:'FIVE',comment:'Feedback',reviewer:{displayName:'Fixture'},createTime:'2026-11-03T02:30:00Z'}],nextPageToken:'next+page'});assert.equal(address.searchParams.get('pageToken'),'next+page');return Response.json({reviews:[{name:name+'-second',starRating:'STAR_RATING_UNSPECIFIED',reviewReply:{comment:reply}}]});});
+  assert.equal(list.length,2);assert.equal(list[0].rating,5);assert.equal(list[0].name,name);assert.equal(list[1].rating,null);assert.equal(list[1].replyText,reply);
+  await assert.rejects(readGoogleOwnerReviews(binding,async()=>Response.json({reviews:[{name:name.replace('456','999')}]})),/GBP_REVIEW_RESOURCE_INVALID/);
+  await assert.rejects(readGoogleOwnerReviews(binding,async()=>Response.json({reviews:[{name},{name}]})),/GBP_REVIEW_RESOURCE_INVALID/);
+  await assert.rejects(readGoogleOwnerReviews(binding,async()=>Response.json({nextPageToken:'repeat'})),/GBP_REVIEW_CURSOR_INVALID/);
   let checks = 0;
   const accountAccess: typeof fetch = async (target, options) => {
     checks++;
