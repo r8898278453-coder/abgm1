@@ -584,16 +584,18 @@ export default function App() {
 
   const handleAddNewPost = (post:ContentPost) => setContentPosts(previous=>[post,...previous.filter(item=>item.id!==post.id)]);
 
+  const currentWorkspaceRequest=()=>{const scope=workspaceRequestScopeRef.current,company=activeCompanyId,generation=workspaceLoadGenerationRef.current;if(!scope||scope.companyId!==company||!scope.isCurrent())return null;return {company:scope.companyId,signal:scope.signal,isCurrent:()=>scope.isCurrent()&&activeCompanyIdRef.current===company&&workspaceLoadGenerationRef.current===generation};};
+
   const refreshPublishedPosts=async(_postId:string)=>{
-    const company=activeCompanyId,generation=workspaceLoadGenerationRef.current;if(!company)return;
-    try{const posts=await fetchCompanyPosts(company);if(activeCompanyIdRef.current===company&&workspaceLoadGenerationRef.current===generation)setContentPosts(posts);}
-    catch{if(activeCompanyIdRef.current===company&&workspaceLoadGenerationRef.current===generation)setWorkspaceLoadState('error');}
+    const request=currentWorkspaceRequest();if(!request)return;
+    try{const posts=await fetchCompanyPosts(request.company,request.signal);if(request.isCurrent())setContentPosts(posts);}
+    catch{if(request.isCurrent())setWorkspaceLoadState('error');}
   };
   const handlePublishPost = async (postId: string) => {
-    const company=activeCompanyId;if(!company)return;
+    const request=currentWorkspaceRequest();if(!request)return;const company=request.company;
     const version=contentPosts.find(post=>post.id===postId)?.sourceVersion;
-    const result=await publishContentPostApi(postId,company,undefined,version);
-    if(activeCompanyIdRef.current!==company)return;
+    const result=await publishContentPostApi(postId,company,undefined,version,request.signal);
+    if(!request.isCurrent())return;
     if(!result.success)console.warn('Publishing not confirmed:',result.error || result.result?.message);
     await refreshPublishedPosts(postId);
   };
@@ -601,38 +603,38 @@ export default function App() {
   const handleDeletePost = (postId:string) => setContentPosts(previous=>previous.filter(post=>post.id!==postId));
 
   const handleUpdateLeadStage=async(leadId:string,stage:LeadItem['stage'])=>{
-    const company=activeCompanyId,generation=workspaceLoadGenerationRef.current;
+    const request=currentWorkspaceRequest(),company=request?.company;
     const expectedStage=leads.find(lead=>lead.id===leadId)?.stage;
-    if(!company||!expectedStage)throw new Error('Reload the lead before updating.');
-    const result=await updateLeadStageApi(leadId,stage,company,expectedStage);
-    if(activeCompanyIdRef.current!==company||workspaceLoadGenerationRef.current!==generation)return;
+    if(!request||!company||!expectedStage)throw new Error('Reload the lead before updating.');
+    const result=await updateLeadStageApi(leadId,stage,company,expectedStage,request.signal);
+    if(!request.isCurrent())return;
     if(result.success!==true||result.lead?.id!==leadId||result.lead?.company_id!==company||result.lead.stage!==stage)throw new Error('Lead update unconfirmed. Refresh before retrying.');
     setLeads(previous=>previous.map(lead=>lead.id===leadId?{...lead,stage}:lead));
   };
 
   const handleAddKeyword=async(newKwText:string)=>{
-    const company=activeCompanyId,generation=workspaceLoadGenerationRef.current,target=newKwText.trim();
-    if(!company||!target)throw new Error('Select a workspace and keyword.');
-    const result=await scanKeywordRankApi(company,target,business.city);
-    if(activeCompanyIdRef.current!==company||workspaceLoadGenerationRef.current!==generation)return;
+    const request=currentWorkspaceRequest(),company=request?.company,target=newKwText.trim();
+    if(!request||!company||!target)throw new Error('Select a workspace and keyword.');
+    const result=await scanKeywordRankApi(company,target,business.city,request.signal);
+    if(!request.isCurrent())return;
     if(result.success!==true||result.companyId!==company||!result.keyword||result.keyword.keyword.toLowerCase()!==target.toLowerCase())throw new Error('Rank scan acknowledgement unconfirmed. Reload workspace.');
     setKeywords(previous=>{const index=previous.findIndex(item=>item.keyword.toLowerCase()===target.toLowerCase());return index<0?[result.keyword,...previous]:previous.map((item,i)=>i===index?result.keyword:item);});
     if(!workspaceSaverRef.current?.observe(result.previousVersion,result.version))setWorkspaceWritePaused(true);
   };
   const rankRefreshOffset=useRef({scope:'',offset:0});
   const handleRefreshAllKeywords=async()=>{
-    const company=activeCompanyId,generation=workspaceLoadGenerationRef.current;if(!company)throw new Error('Select a workspace.');
+    const request=currentWorkspaceRequest(),company=request?.company,generation=workspaceLoadGenerationRef.current;if(!request||!company)throw new Error('Select a workspace.');
     const scope=company+'|'+generation+'|'+JSON.stringify(keywords.map(k=>k.keyword));const offset=rankRefreshOffset.current.scope===scope?rankRefreshOffset.current.offset:0;
-    const result=await refreshAllKeywordRanksApi(company,offset);
-    if(activeCompanyIdRef.current!==company||workspaceLoadGenerationRef.current!==generation)return;
+    const result=await refreshAllKeywordRanksApi(company,offset,request.signal);
+    if(!request.isCurrent())return;
     if(result.success!==true||result.companyId!==company||!Array.isArray(result.keywords))throw new Error('Rank refresh unconfirmed.');
     rankRefreshOffset.current={scope,offset:result.nextOffset??0};setKeywords(result.keywords);const delta=result.revisionDelta??1;if(delta===0?result.previousVersion!==result.version:!workspaceSaverRef.current?.observe(result.previousVersion,result.version,delta))setWorkspaceWritePaused(true);
   };
   const handleScanSingleKeyword=handleAddKeyword;
   const handleAddCompetitorFromSerp=async(comp:{name:string;rating:number;reviewsCount:number})=>{
-    const company=activeCompanyId,generation=workspaceLoadGenerationRef.current;if(!company)throw new Error('Select a workspace.');
-    const data=await apiRequest<any>(`/api/companies/${encodeURIComponent(company)}/competitors`,{method:'POST',body:JSON.stringify({name:comp.name,refreshNow:false})});
-    if(activeCompanyIdRef.current!==company||workspaceLoadGenerationRef.current!==generation)return;
+    const request=currentWorkspaceRequest(),company=request?.company;if(!request||!company)throw new Error('Select a workspace.');
+    const data=await apiRequest<{success:boolean;companyId:string;competitors:typeof competitors;previousVersion:string;version:string}>(`/api/companies/${encodeURIComponent(company)}/competitors`,{method:'POST',body:JSON.stringify({name:comp.name,refreshNow:false}),signal:request.signal});
+    if(!request.isCurrent())return;
     if(data.success!==true||data.companyId!==company||!Array.isArray(data.competitors))throw new Error('Competitor save unconfirmed.');
     setCompetitors(data.competitors);if(!workspaceSaverRef.current?.observe(data.previousVersion,data.version))setWorkspaceWritePaused(true);
   };
