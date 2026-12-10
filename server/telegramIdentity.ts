@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {withSqlTransactionConnection} from './core/transactions';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
@@ -18,7 +19,7 @@ async function now(sql:Sql){const [r]:any=await sql.query('SELECT UNIX_TIMESTAMP
 async function actor(sql:Sql,id:string,company:string){const [r]:any=await sql.query('SELECT id,is_platform_admin FROM users WHERE id=?',[id]);if(r.length!==1||!(await agencyClientAccess(sql as any,{id:r[0].id,is_platform_admin:Number(r[0].is_platform_admin)===1},company,'manage')).authorized)throw new TelegramIdentityError(403,'TELEGRAM_IDENTITY_ACCESS_DENIED');}
 /** Only getMe is permitted. Redirects, unbounded bodies and mismatched bot identities never produce proof. */
 export async function inspectTelegramIdentity(token:string,fetcher:typeof fetch=fetch){
- const response=await fetcher(`https://api.telegram.org/bot${token}/getMe`,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)});
+ const response=await fixedProviderRequest('telegram',`https://api.telegram.org/bot${token}/getMe`,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)},fetcher);
  if(!response.ok||!/^application\/json\b/i.test(response.headers.get('content-type')||'')||Number(response.headers.get('content-length')||0)>32768||!response.body){await response.body?.cancel().catch(()=>{});throw new TelegramIdentityError(502,'TELEGRAM_IDENTITY_PROVIDER_UNCONFIRMED');}
  const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>32768)throw new Error();parts.push(value);}}catch{await reader.cancel().catch(()=>{});throw new TelegramIdentityError(502,'TELEGRAM_IDENTITY_PROVIDER_UNCONFIRMED');}finally{reader.releaseLock();}
  let data:any;try{data=JSON.parse(Buffer.concat(parts).toString('utf8'));}catch{throw new TelegramIdentityError(502,'TELEGRAM_IDENTITY_PROVIDER_UNCONFIRMED');}
