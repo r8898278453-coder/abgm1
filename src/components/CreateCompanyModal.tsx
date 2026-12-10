@@ -1,7 +1,9 @@
+import {createScopedWorkspaceSaver} from '../services/workspaceClient';
+import {createWorkspaceRequestScope} from '../services/workspaceRequestScope';
 import {newCompanyProfile} from '../services/newCompanyProfile';
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Building2, Sparkles, MapPin, Globe, Phone, Tag, CheckCircle2, ArrowRight, X } from 'lucide-react';
-import { createCompanyApi, saveCompanyData, fetchCompanyData, ApiRequestError } from '../services/authService';
+import { createCompanyApi, fetchCompanyData, ApiRequestError } from '../services/authService';
 import { CompanyRecord } from '../types';
 
 interface CreateCompanyModalProps {
@@ -36,16 +38,17 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
   const [phone, setPhone] = useState('');
   const [website, setWebsite] = useState('');
   const [googlePlaceId, setGooglePlaceId] = useState('');
-  const pendingCompany=useRef<CompanyRecord|null>(null),operation=useRef(false);
+  const pendingCompany=useRef<CompanyRecord|null>(null),operation=useRef(false),scopeRef=useRef<ReturnType<typeof createWorkspaceRequestScope>|null>(null);
   const [creationUnconfirmed,setCreationUnconfirmed]=useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(()=>{if(!isOpen)return;const scope=createWorkspaceRequestScope('company-creation');scopeRef.current=scope;operation.current=false;setLoading(false);return()=>scope.cancel();},[isOpen]);
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(operation.current||creationUnconfirmed)return;
+    const scope=scopeRef.current;if(!scope?.isCurrent()||operation.current||creationUnconfirmed)return;
     setError(null);
 
     if (!name.trim()) {
@@ -63,7 +66,8 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
         phone: phone.trim() || undefined,
         website: website.trim() || undefined,
         google_place_id: googlePlaceId.trim() || undefined,
-      });
+      },scope.signal);
+      if(!scope.isCurrent())return;
 
       pendingCompany.current=company;
       // Clean initial profile data for this specific company
@@ -72,15 +76,20 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
       const initialPayload={business:profileData};
 
       pendingCompany.current=company;
-      const snapshot=await fetchCompanyData(company.id);
-      await saveCompanyData(company.id, initialPayload,snapshot.version);
+      const companyScope=createWorkspaceRequestScope(company.id);
+      const abort=()=>companyScope.cancel();scope.signal.addEventListener('abort',abort,{once:true});
+      try{if(!scope.isCurrent())throw new Error('Obsolete company setup');const snapshot=await fetchCompanyData(company.id,companyScope.signal);
+      await createScopedWorkspaceSaver(companyScope,snapshot.version,scope.isCurrent).enqueue(initialPayload);
+      }finally{scope.signal.removeEventListener('abort',abort);companyScope.cancel();}
+      if(!scope.isCurrent())return;
       onCompanyCreated(company);pendingCompany.current=null;
       if (onClose) onClose();
     } catch (err: any) {
+      if(!scope.isCurrent())return;
       if(requestedCreation&&!pendingCompany.current&&!(err instanceof ApiRequestError&&[400,401,403,422,429].includes(err.status)))setCreationUnconfirmed(true);
       setError(pendingCompany.current?'Company created; setup save unconfirmed. Retry will use the same company.':err.message||'Company creation unconfirmed. Reload companies before retrying.');
     } finally {
-      operation.current=false;setLoading(false);
+      if(scope.isCurrent()){operation.current=false;setLoading(false);}
     }
   };
 
@@ -107,6 +116,7 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
           {!isFirstCompany && onClose && (
             <button
               onClick={onClose}
+              disabled={loading||creationUnconfirmed}
               className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
             >
               <X className="w-5 h-5" />
