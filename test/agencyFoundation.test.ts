@@ -22,3 +22,11 @@ assert.equal(boundedAssignmentRole('ADMIN','STAFF'),'STAFF');
 for(const previous of ['ADMIN','STAFF','APPROVER','VIEWER'])for(const next of ['ADMIN','STAFF','APPROVER','VIEWER']){const result=boundedAssignmentRole(previous,next);assert.ok(clientRoleWithin(previous,result));assert.ok(clientRoleWithin(next,result));}
 assert.equal(agencyNameInput.safeParse({expectedName:'Agency',name:'  '}).success,false);
 assert.equal(locationEditInput.safeParse({expectedVersion:'0',name:'Branch',city:null,address:null,latitude:91,longitude:0}).success,false);
+
+for(const operation of ['read','write','approve','execute','manage'] as const){
+ const invalidOwner={query:async()=>[[{agency_id:'agency',owner_match:0,member_role:'OWNER',client_role:'OWNER',status:'ACTIVE'}]]} as any;
+ assert.equal((await agencyClientAccess(invalidOwner,{id:'not-owner'},'A',operation)).authorized,false);
+ const legacyOwnerOnly={query:async()=>[[{agency_id:'agency',owner_match:1,member_role:null,client_role:null,status:'ACTIVE'}]]} as any;
+ assert.equal((await agencyClientAccess(legacyOwnerOnly,{id:'owner'},'A',operation)).authorized,false);
+}
+console.log('Canonical RBAC refuses inconsistent OWNER membership and legacy ownership without membership for every operation.');
