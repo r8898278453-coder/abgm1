@@ -9,7 +9,9 @@ export async function attachOwnerAgency(c:PoolConnection,company:string,owner:st
 export async function agencyClientAccess(pool:Pick<Pool,'query'>|ReadOnlySql,user:{id:string;is_platform_admin?:boolean|number},company:string,operation:AgencyOperation=context.getStore()||'write',allowArchivedManagement=false){
  const [rows]:any=await pool.query(`SELECT ac.agency_id,a.owner_user_id,(a.owner_user_id=?) owner_match,m.role member_role,x.role client_role,o.status FROM agency_clients ac JOIN companies c ON c.id=ac.company_id JOIN agencies a ON a.id=ac.agency_id AND a.owner_user_id=c.user_id JOIN client_operations o ON o.company_id=ac.company_id LEFT JOIN agency_memberships m ON m.agency_id=ac.agency_id AND m.user_id=? LEFT JOIN client_assignments x ON x.company_id=ac.company_id AND x.agency_id=ac.agency_id AND x.user_id=m.user_id WHERE ac.company_id=?`,[user.id,user.id,company]);
  if(rows.length!==1)return{authorized:false,status:503,error:'Agency ownership mapping unavailable'};const r=rows[0];if(r.status!=='ACTIVE'&&operation!=='read'&&!(allowArchivedManagement&&operation==='manage'))return{authorized:false,status:409,error:'Client is archived'};
- const owner=r.member_role==='OWNER'&&Number(r.owner_match)===1,admin=r.member_role==='ADMIN';const role=owner?'OWNER':admin?'ADMIN':clientRoleWithin(r.member_role,r.client_role)?r.client_role:null;
+ const owner=r.member_role==='OWNER'&&Number(r.owner_match)===1,admin=r.member_role==='ADMIN';
+ // An OWNER membership is valid only for the mapped agency owner. An assignment must never manufacture ownership.
+ const role=owner?'OWNER':admin?'ADMIN':r.member_role!=='OWNER'&&r.client_role!=='OWNER'&&clientRoleWithin(r.member_role,r.client_role)?r.client_role:null;
  const authorized=Boolean(user.is_platform_admin)||roleAllows(role,operation);return{authorized,status:authorized?200:403,agencyId:r.agency_id,role:role||null};
 }
 export async function clientArchived(pool:Pool,company:string){const [rows]:any=await pool.query('SELECT status FROM client_operations WHERE company_id=?',[company]);return rows.length===1&&rows[0].status==='ARCHIVED';}
