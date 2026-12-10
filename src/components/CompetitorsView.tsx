@@ -180,9 +180,12 @@ export const CompetitorsView: React.FC<CompetitorsViewProps> = ({
           setStatusMessage({ type: 'info', text: 'Competitor removed from radar.' });
           return;
         }
-      } catch (err) {
+        setStatusMessage({ type: 'error', text: 'Competitor deletion was not confirmed.' });
+      } catch (err: any) {
         console.warn('Failed to delete competitor:', err);
+        setStatusMessage({ type: 'error', text: err?.message || 'Failed to delete competitor' });
       }
+      return;
     }
     onUpdateCompetitors?.(competitors.filter((c) => c.id !== id));
   };
