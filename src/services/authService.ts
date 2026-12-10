@@ -1,6 +1,6 @@
 import type {AssetSourceKind} from '../../shared/assetRights';
 import {validateRevenueAttributionView} from '../../shared/revenueAttributionView';
-import {featureSessionRevision,notifyFeatureSessionChanged,USER_SESSION_KEY,ACTIVE_COMPANY_STORAGE_KEY} from './featureSession';
+import {captureFeatureSession,featureSessionRevision,notifyFeatureSessionChanged,USER_SESSION_KEY,ACTIVE_COMPANY_STORAGE_KEY} from './featureSession';
 import {storedSessionToken,CSRF_KEY} from './sessionTransport';
 import {validWorkspaceRevision} from '../../shared/workspaceRevision';
 import {isConfirmedMessageAcceptance} from '../../shared/whatsAppOutcomes';
@@ -72,13 +72,13 @@ export class ApiRequestError extends Error {
 
 // Fetch helper with Authorization Bearer header
 export async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken(),revision=featureSessionRevision();
+  const session=captureFeatureSession(options.signal);
   const headers = new Headers(options.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type','application/json');
   const response = await sessionRequest(url,{...options,headers});
 
   const data = await response.json().catch(() => null);
-  if(token!==getStoredToken()||revision!==featureSessionRevision()||options.signal?.aborted)throw new Error('Session changed or request cancelled');
+  session.assertCurrent();
   if (!response.ok) {
     throw new ApiRequestError(data?.error || `Request failed with status ${response.status}`, response.status);
   }
@@ -931,14 +931,14 @@ export interface GoogleProfileResponse {
   data?: GoogleProfileData;
 }
 
-export async function getGoogleProfileApi(companyId: string, refresh = false): Promise<GoogleProfileResponse> {
+export async function getGoogleProfileApi(companyId: string, refresh = false,signal?:AbortSignal): Promise<GoogleProfileResponse> {
   const query = refresh ? '?refresh=true' : '';
-  return apiRequest<GoogleProfileResponse>(`/api/companies/${encodeURIComponent(companyId)}/google-profile${query}`);
+  return apiRequest<GoogleProfileResponse>(`/api/companies/${encodeURIComponent(companyId)}/google-profile${query}`,{signal});
 }
 
-export async function syncGoogleProfileApi(companyId: string): Promise<GoogleProfileResponse> {
+export async function syncGoogleProfileApi(companyId: string,signal?:AbortSignal): Promise<GoogleProfileResponse> {
   return apiRequest<GoogleProfileResponse>(`/api/companies/${encodeURIComponent(companyId)}/google-profile/sync`, {
-    method: 'POST',
+    method: 'POST',signal,
   });
 }
 
@@ -982,9 +982,9 @@ export async function uploadCompanyAssetApi(
   companyId: string,
   file: File,
   assetType: 'logo' | 'photo',
-  label?: string
+  label?: string,signal?:AbortSignal
 ): Promise<{ success: boolean; asset: CompanyAsset; message?: string }> {
-  const token = getStoredToken();
+  const session=captureFeatureSession(signal);
   const formData = new FormData();
   formData.append('file', file);
   formData.append('asset_type', assetType);
@@ -994,20 +994,20 @@ export async function uploadCompanyAssetApi(
 
   const response = await sessionRequest(`/api/companies/${encodeURIComponent(companyId)}/assets`, {
     method: 'POST',
-    body: formData,
+    body: formData,signal,
   });
 
   const data = await response.json();
-  if(token!==getStoredToken())throw new Error('Session changed during upload');
+  session.assertCurrent();
   if (!response.ok) {
     throw new Error(data.error || `Asset upload failed with status ${response.status}`);
   }
   return data;
 }
 
-export async function fetchCompanyAssetsApi(companyId: string): Promise<CompanyAsset[]> {
+export async function fetchCompanyAssetsApi(companyId: string,signal?:AbortSignal): Promise<CompanyAsset[]> {
   const res = await apiRequest<{ success: boolean; assets: CompanyAsset[] }>(
-    `/api/companies/${encodeURIComponent(companyId)}/assets`
+    `/api/companies/${encodeURIComponent(companyId)}/assets`,{signal}
   );
   return res.assets || [];
 }
@@ -1286,7 +1286,7 @@ export async function saveWebsiteConfigApi(companyId:string,config:Partial<Websi
  return websiteAck<WebsiteConfigRecord>(companyId,await apiRequest<any>(`/api/companies/${encodeURIComponent(companyId)}/website/config`,{method:'PUT',body:JSON.stringify(config),signal}),'config');
 }
 export async function downloadStaticWebsiteZip(companyId:string,domain='bga.aaditechs.in',options:{signal?:AbortSignal;isCurrent?:()=>boolean}={}):Promise<void>{
- const token=getStoredToken();const current=()=>!options.signal?.aborted&&(!options.isCurrent||options.isCurrent())&&token===getStoredToken();
+ const session=captureFeatureSession(options.signal);const current=()=>session.isCurrent()&&(!options.isCurrent||options.isCurrent());
  const response=await sessionRequest(`/api/companies/${encodeURIComponent(companyId)}/website/export`,{signal:options.signal});
  if(!response.ok||!response.headers.get('content-type')?.includes('application/zip'))throw new Error('Website download was not confirmed');
  const blob=await response.blob();if(!current())throw new Error('Website download cancelled after workspace change');
