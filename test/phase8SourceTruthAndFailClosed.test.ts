@@ -373,7 +373,8 @@ async function main() {
       replied: true,
     };
 
-    const created = await createReview(googleReview);
+    const unverified=await createReview(googleReview);assert.equal(unverified.provenance_status,'USER_ENTERED');
+    const created = await createReview({...googleReview,provenance_status:'GOOGLE_VERIFIED'});
     assert.strictEqual(created.rating, 4, 'Provider rating must be preserved');
     assert.strictEqual(created.date, '2026-04-10', 'Provider date must be preserved');
     assert.strictEqual(created.source, 'google', 'Provider source must be google');
