@@ -1,6 +1,6 @@
 import {withSqlTransactionConnection} from './core/transactions';
 import {canonicalJson} from '../shared/canonicalJson';
-import crypto from 'node:crypto';import type {Pool} from 'mysql2/promise';import {encryptCredential,decryptCredential} from './db';import {integrationDefinition} from '../shared/integrationRegistry';import {sessionTokenHash} from './securityStore';import {AgencyError,agencyClientAccess} from './agencyPolicy';
+import crypto from 'node:crypto';import type {Pool} from 'mysql2/promise';import {encryptCredential,decryptCredential} from './core/credentialVault';import {integrationDefinition} from '../shared/integrationRegistry';import {sessionTokenHash} from './securityStore';import {AgencyError,agencyClientAccess} from './agencyPolicy';
 const digest=(v:string)=>crypto.createHash('sha256').update(v).digest('hex');
 function providerId(provider:string){const value=integrationDefinition(provider);if(!value?.requiresOAuth)throw new AgencyError(400,'OAUTH_PROVIDER_UNSUPPORTED');return value.canonical;}
 const validId=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
