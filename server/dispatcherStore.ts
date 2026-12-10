@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {randomUUID} from 'node:crypto';
 import type {Pool} from 'mysql2/promise';
 import {DISPATCHER_STAGES,DISPATCHER_STAGE_STATES,DISPATCHER_TICK_STATES,dispatcherCursor,parseDispatcherStages,type DispatcherStage,type DispatcherStageState} from '../shared/dispatcher';
@@ -5,9 +6,7 @@ import {withReadOnlySqlDeadline} from './readOnlySqlDeadline';
 export interface DispatcherClaim{slot:string;token:string;firstGroup:number}
 /** A minute slot coalesces internal/external overlap; effect ownership remains with each action adapter. */
 export async function claimDispatcherTick(pool:Pool):Promise<DispatcherClaim|null>{
- const connection=await pool.getConnection();
- try{
-  await connection.beginTransaction();
+ return withSqlTransactionConnection(pool,async connection=>{
   await connection.query("INSERT INTO dispatcher_state(cursor_key) VALUES ('universal') ON DUPLICATE KEY UPDATE cursor_key=VALUES(cursor_key)");
   const [state]:any=await connection.query("SELECT next_group FROM dispatcher_state WHERE cursor_key='universal' FOR UPDATE");
   const firstGroup=Number(state[0]?.next_group);if(!Number.isInteger(firstGroup)||firstGroup<0||firstGroup>3)throw new Error('Dispatcher state unavailable');
@@ -20,7 +19,7 @@ export async function claimDispatcherTick(pool:Pool):Promise<DispatcherClaim|nul
   await connection.query("INSERT INTO dispatcher_ticks(slot_key,owner_token,first_group,status,stage_states) VALUES (?,?,?,'RUNNING','{}')",[slot,token,firstGroup]);
   await connection.query("UPDATE dispatcher_state SET next_group=? WHERE cursor_key='universal'",[(firstGroup+1)%4]);
   await connection.commit();return {slot,token,firstGroup};
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
 export async function checkpointDispatcherStage(pool:Pool,claim:DispatcherClaim,stage:DispatcherStage,state:DispatcherStageState){
  if(!DISPATCHER_STAGES.includes(stage)||!DISPATCHER_STAGE_STATES.includes(state))throw new Error('Invalid dispatcher checkpoint');
