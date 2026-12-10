@@ -22,3 +22,22 @@ await assert.rejects(fetchWebsitePage('https://example.com',{resolve:async()=>{t
 for(const address of ['192.0.2.1','198.51.100.1','203.0.113.1','2001:0000:0000:0000:0000:0000:0000:0001','2001:0db8:0000:0000:0000:0000:0000:0001','2001:0020::1','3fff::1','2606:4700::1%lo'])assert.equal(publicWebsiteAddress(address),false,address);
 for(const address of ['192.2.1.1','198.51.99.1','203.0.114.1','2001:4860:4860::8888'])assert.equal(publicWebsiteAddress(address),true,address);
 console.log('Website address policy: precise special-purpose subnets reject expanded IPv6/private/documentation forms without denying unrelated public IPv4 or normal2001 global addresses.');
+
+import {fixedProviderRequest} from '../server/core/safeProviderRequest';
+let fixedCalls=0;
+const providerTransport:typeof fetch=async(url,init)=>{fixedCalls++;assert.equal(String(url),'https://oauth2.googleapis.com/token');assert.equal(init?.redirect,'error');assert.equal(init?.method,'POST');assert.ok(init?.signal);return new Response('{}',{status:200});};
+for(const url of ['http://oauth2.googleapis.com/token','https://oauth2.googleapis.com.evil.invalid/token','https://oauth2.googleapis.com@127.0.0.1/token','https://oauth2.googleapis.com:444/token','https://oauth2.googleapis.com/token#private','https://oauth2.googleapis.com/other','https://user:pass@oauth2.googleapis.com/token','https://169.254.169.254/token']){
+ await assert.rejects(fixedProviderRequest('googleOAuth',url,{method:'POST'},providerTransport),/PROVIDER_URL_REFUSED/);
+}
+assert.equal(fixedCalls,0);
+const aborted=new AbortController();aborted.abort();
+await assert.rejects(fixedProviderRequest('googleOAuth','https://oauth2.googleapis.com/token',{signal:aborted.signal},providerTransport),/PROVIDER_REQUEST_CANCELLED/);
+assert.equal(fixedCalls,0);
+assert.equal((await fixedProviderRequest('googleOAuth','https://oauth2.googleapis.com/token',{method:'POST',redirect:'follow'},providerTransport)).status,200);
+assert.equal(fixedCalls,1);
+let redirects=0;
+await assert.rejects(fixedProviderRequest('googleCalendar','https://www.googleapis.com/calendar/v3/freeBusy',{headers:{Authorization:'Bearer fixture'}},async()=>{redirects++;return new Response(null,{status:302,headers:{Location:'https://127.0.0.1/private'}});}),/PROVIDER_REDIRECT_REFUSED/);
+assert.equal(redirects,1);
+await assert.rejects(fixedProviderRequest('googleCalendar','https://www.googleapis.com/calendar/v3/../../private',{},providerTransport),/PROVIDER_URL_REFUSED/);
+assert.equal(fixedCalls,1);
+console.log('Fixed provider boundary: foreign origin, credentials in URL, non-HTTPS/port, path escape, aborted requests and redirect rejection before credential forwarding passed.');
