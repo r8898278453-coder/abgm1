@@ -3,6 +3,17 @@
  * No redirects, automatic retries or forwarding credentials to another origin.
  */
 const roots={
+ googlePlacesSearch:{origin:'https://maps.googleapis.com',path:'/maps/api/place/findplacefromtext/json',exact:true},
+ serpSearch:{origin:'https://serpapi.com',path:'/search.json',exact:true},
+ resendSend:{origin:'https://api.resend.com',path:'/emails',exact:true},
+ resendKeys:{origin:'https://api.resend.com',path:'/api-keys',exact:true},
+ resendDomain:{origin:'https://api.resend.com',path:'/domains/',exact:false},
+ sendgridSend:{origin:'https://api.sendgrid.com',path:'/v3/mail/send',exact:true},
+ sendgridProfile:{origin:'https://api.sendgrid.com',path:'/v3/user/profile',exact:true},
+ postmarkSend:{origin:'https://api.postmarkapp.com',path:'/email',exact:true},
+ postmarkServer:{origin:'https://api.postmarkapp.com',path:'/server',exact:true},
+ whatsappMediaFacebook:{origin:'https://lookaside.fbsbx.com',path:'/whatsapp_business/attachments/',exact:false},
+ whatsappMedia:{origin:'https://lookaside.whatsapp.net',path:'/whatsapp_business/attachments/',exact:false},
  metaGraph:{origin:'https://graph.facebook.com',path:'/v21.0/',exact:false},
  googlePlaces:{origin:'https://maps.googleapis.com',path:'/maps/api/place/details/json',exact:true},
  telegram:{origin:'https://api.telegram.org',path:'/bot',exact:false},
