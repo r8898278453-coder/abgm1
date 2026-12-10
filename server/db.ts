@@ -4440,76 +4440,60 @@ export async function getKeywordObservationHistory(
 export async function calculateHistoricalTrend(
   companyId: string,
   keyword: string,
-  currentRank: number | null
+  currentRank: number | null,
+  currentCenter?: { provider: string; latitude: number; longitude: number; id: string }
 ): Promise<{ previousRank: number | null; diff: number | null; historyCount: number }> {
+  const summarize = (previous: any, historyCount: number) => {
+    const position = previous?.position == null ? null : Number(previous.position);
+    const previousRank = previous && Number(previous.grid_index) === 4 &&
+      (previous.status === 'LIVE' || previous.status === 'VERIFIED') &&
+      Number.isSafeInteger(position) && position! > 0 &&
+      (!currentCenter || (previous.provider === currentCenter.provider &&
+        Math.abs(Number(previous.latitude) - currentCenter.latitude) < 0.000001 &&
+        Math.abs(Number(previous.longitude) - currentCenter.longitude) < 0.000001))
+      ? position : null;
+    return {
+      previousRank,
+      diff: previousRank !== null && currentRank !== null &&
+        Number.isSafeInteger(currentRank) && currentRank > 0 ? previousRank - currentRank : null,
+      historyCount,
+    };
+  };
+
   try {
     const db = await getDbPool();
     if (db) {
-      // Get distinct timestamps for this keyword
       const [timeRows]: any = await db.query(
         `SELECT DISTINCT timestamp FROM rank_observations
          WHERE company_id = ? AND keyword = ?
+         ${currentCenter ? 'AND timestamp <= (SELECT timestamp FROM rank_observations WHERE id = ? AND company_id = ? AND keyword = ?)' : ''}
          ORDER BY timestamp DESC LIMIT 5`,
-        [companyId, keyword]
+        currentCenter ? [companyId, keyword, currentCenter.id, companyId, keyword] : [companyId, keyword]
       );
-
-      if (timeRows && timeRows.length > 1) {
-        const prevTimestamp = timeRows[1].timestamp;
-        const [prevRows]: any = await db.query(
-          `SELECT position, grid_index FROM rank_observations
-           WHERE company_id = ? AND keyword = ? AND timestamp = ?`,
-          [companyId, keyword, prevTimestamp]
-        );
-
-        const centerObs = prevRows?.find((r: any) => r.grid_index === 4) || prevRows?.[0];
-        const prevRank = centerObs && centerObs.position !== null ? Number(centerObs.position) : null;
-
-        let diff: number | null = null;
-        if (typeof currentRank === 'number' && typeof prevRank === 'number') {
-          diff = prevRank - currentRank; // positive means improved
-        }
-
-        return {
-          previousRank: prevRank,
-          diff,
-          historyCount: timeRows.length,
-        };
-      }
+      if (timeRows.length < 2) return summarize(null, timeRows.length);
+      const [prevRows]: any = await db.query(
+        `SELECT position, grid_index, status, provider, latitude, longitude FROM rank_observations
+         WHERE company_id = ? AND keyword = ? AND timestamp = ? AND grid_index = 4`,
+        [companyId, keyword, timeRows[1].timestamp]
+      );
+      // Ambiguous duplicate center observations must not produce a trend.
+      return summarize(prevRows.length === 1 ? prevRows[0] : null, timeRows.length);
     }
   } catch (err: any) {
     handleDbError('calculateHistoricalTrend', err);
   }
 
   assertNotProductionFallback('calculateHistoricalTrend');
-  // In-memory fallback
   const matching = inMemoryRankObservations.filter(
     (o) => o.company_id === companyId && o.keyword.toLowerCase() === keyword.toLowerCase()
   );
-  const timestamps = Array.from(new Set(matching.map((m) => m.timestamp))).sort((a, b) => b.localeCompare(a));
-
-  if (timestamps.length > 1) {
-    const prevTime = timestamps[1];
-    const prevObs = matching.filter((m) => m.timestamp === prevTime);
-    const centerObs = prevObs.find((o) => o.grid_index === 4) || prevObs[0];
-    const prevRank = centerObs && centerObs.position !== null ? centerObs.position : null;
-
-    let diff: number | null = null;
-    if (typeof currentRank === 'number' && typeof prevRank === 'number') {
-      diff = prevRank - currentRank;
-    }
-
-    return {
-      previousRank: prevRank,
-      diff,
-      historyCount: timestamps.length,
-    };
-  }
-
-  return {
-    previousRank: null,
-    diff: null,
-    historyCount: timestamps.length,
-  };
+  const current = currentCenter ? matching.find((o) => o.id === currentCenter.id) : undefined;
+  if (currentCenter && !current) return summarize(null, 0);
+  const timestamps = Array.from(new Set(matching
+    .filter((o) => !current || o.timestamp <= current.timestamp)
+    .map((o) => o.timestamp))).sort((a, b) => b.localeCompare(a));
+  const previous = matching.filter((o) => o.timestamp === timestamps[1] && o.grid_index === 4);
+  return summarize(previous.length === 1 ? previous[0] : null, timestamps.length);
 }
 
 // ---------------- COMPETITOR OBSERVATIONS & HISTORICAL PERSISTENCE ---------------- //
