@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import crypto from 'node:crypto';
 import type { Pool } from 'mysql2/promise';
 import { z } from 'zod';
@@ -36,11 +37,11 @@ const permissionGranted=(value?:string)=>scopes.every(scope=>value?.split(/\s+/)
 
 async function exchange(settings:OAuthConfig, params:Record<string,string>, transport:typeof fetch) {
   try{
-    const response=await transport(tokenUrl,{
+    const response=await fixedProviderRequest('googleOAuth',tokenUrl,{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(6000),
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
       body:new URLSearchParams({...params,client_id:settings.clientId,client_secret:settings.clientSecret}),
-    });
+    },transport);
     return providerToken.parse(await calendarProviderJson(response));
   }catch{throw new SalesError(503,'CALENDAR_OAUTH_EXCHANGE_UNAVAILABLE');}
 }
