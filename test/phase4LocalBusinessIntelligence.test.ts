@@ -186,7 +186,8 @@ async function runPhase4AcceptanceTests() {
   // Rank history must compare the same center and provider, never another grid node.
   const trendKeyword = 'center history regression';
   const first = { ...fullObservations[4], id: `trend_first_${Date.now()}`,
-    keyword: trendKeyword, timestamp: '2026-01-01T10:00:00.000Z', position: 7 };
+    keyword: trendKeyword, targetPlaceId: 'tracked-place-a', provider: 'dataforseo', status: 'LIVE' as const,
+    timestamp: '2026-01-01T10:00:00.000Z', position: 7 };
   await saveRankObservations(testCompanyId, trendKeyword, [first]);
   const firstTrend = await calculateHistoricalTrend(testCompanyId, trendKeyword, 7, first);
   assert.strictEqual(firstTrend.previousRank, null);
@@ -211,6 +212,21 @@ async function runPhase4AcceptanceTests() {
     timestamp: '2026-01-05T10:00:00.000Z', position: 4 };
   await saveRankObservations(testCompanyId, trendKeyword, [afterOuter]);
   assert.strictEqual((await calculateHistoricalTrend(testCompanyId, trendKeyword, 4, afterOuter)).previousRank, null);
+
+  const changedIdentity = { ...afterOuter, id: `trend_identity_${Date.now()}`,
+    targetPlaceId: 'tracked-place-b', timestamp: '2026-01-06T10:00:00.000Z', position: 2 };
+  await saveRankObservations(testCompanyId, trendKeyword, [changedIdentity]);
+  assert.strictEqual((await calculateHistoricalTrend(testCompanyId, trendKeyword, 2, changedIdentity)).diff, null);
+  assert.strictEqual((await getLatestKeywordObservations(testCompanyId, trendKeyword))[0].target_place_id, 'tracked-place-b');
+
+  const legacy = { ...changedIdentity, id: `trend_legacy_${Date.now()}`,
+    targetPlaceId: undefined, timestamp: '2026-01-07T10:00:00.000Z' };
+  await saveRankObservations(testCompanyId, trendKeyword, [legacy]);
+  const nextVerified = { ...changedIdentity, id: `trend_verified_${Date.now()}`,
+    timestamp: '2026-01-08T10:00:00.000Z', position: 1 };
+  await saveRankObservations(testCompanyId, trendKeyword, [nextVerified]);
+  assert.strictEqual((await calculateHistoricalTrend(testCompanyId, trendKeyword, 1, nextVerified)).previousRank, null);
+
 
 
   // =========================================================================
