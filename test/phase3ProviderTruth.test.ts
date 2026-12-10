@@ -49,6 +49,15 @@ async function runProviderTruthTests() {
   const unknownCityResult = resolveCenterCoordinates('Atlantis Unknown City 999');
   assert.strictEqual(unknownCityResult, null, 'Unknown city must resolve to null coordinates without guessing');
 
+  assert.deepStrictEqual(resolveCenterCoordinates('Navi Mumbai, Maharashtra'), { lat: 19.033, lng: 73.0297 });
+  assert.deepStrictEqual(resolveCenterCoordinates('Mumbai'), { lat: 18.922, lng: 72.8347 });
+  assert.deepStrictEqual(resolveCenterCoordinates('Unknown', 0, 0), { lat: 0, lng: 0 });
+  assert.strictEqual(resolveCenterCoordinates('Mumbai', 91, 72), null);
+  assert.strictEqual(resolveCenterCoordinates('Mumbai', 19, 181), null);
+  assert.strictEqual(resolveCenterCoordinates('Mumbai', Infinity, 72), null);
+  assert.strictEqual(resolveCenterCoordinates('Mumbai', 19), null);
+  assert.strictEqual(resolveCenterCoordinates('Notmumbai'), null);
+
   const knownCityResult = resolveCenterCoordinates('Thane');
   assert(knownCityResult !== null, 'Known city should resolve coordinates');
   assert.strictEqual(typeof knownCityResult?.lat, 'number');
