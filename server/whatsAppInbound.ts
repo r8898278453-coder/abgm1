@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {observeWhatsAppConflict} from './whatsAppConflictLifecycle';
 import {verifiedWhatsAppEvent,inboundDisposition,isWhatsAppOptOut,type VerifiedWhatsAppEvent} from '../shared/whatsAppEvents';
 import {canonicalJson} from '../shared/canonicalJson';
@@ -27,9 +28,7 @@ export function describeWhatsAppInbound(message:any,contact:any){
 export async function recordWhatsAppInboundLead(pool:Pool,company:string,providerId:string,lead:{name:string;company:string;phone:string;service:string;budget:string;stage:string;intent_score:number|null;source:string;notes:string;ai_suggested_reply:string},message?:{body:string;kind:string;mediaId?:string},source?:VerifiedWhatsAppEvent,hooks?:InboundTransactionHooks){
  const event=source===undefined?undefined:verifiedWhatsAppEvent.parse(source);if(event&&!/^[\x21-\x7e]{1,255}$/.test(providerId))throw new Error('INVALID_PROVIDER_ID');
  let key=createHash('sha256').update(`whatsapp-inbound:${company}:${providerId}`).digest('hex');
- const connection=await pool.getConnection();
- try{
-  await connection.beginTransaction();
+ return withSqlTransactionConnection(pool,async connection=>{
   const [owner]:any=await connection.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);
   if(owner.length!==1)throw new Error('Inbound company unavailable');
   company=owner[0].id;await hooks?.beforeWrite(connection);key=createHash('sha256').update(`whatsapp-inbound:${company}:${providerId}`).digest('hex');
@@ -51,5 +50,5 @@ export async function recordWhatsAppInboundLead(pool:Pool,company:string,provide
   if(marker.affectedRows!==1){await hooks?.recorded(connection,false);await connection.commit();return false;}
   await inboundSalesMessage(connection,owner[0].id,providerId,lead,message,event?{...event,disposition}:undefined);
   await hooks?.recorded(connection,true);await connection.commit();return true;
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
