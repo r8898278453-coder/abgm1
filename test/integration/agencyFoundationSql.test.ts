@@ -1,3 +1,5 @@
+import {queuedActorAllowed} from '../../server/queueActorPolicy';
+import {executeJob} from '../../server/jobQueueService';
 import {claimMetaCampaignWrite,verifyMetaCampaignClaim} from '../../server/metaAdsControl';
 import {dispatchManualTelegram} from '../../server/telegramManualIntents';
 import {scopedExecutionBlockFromPool} from '../../server/scopedExecutionStop';
@@ -127,6 +129,25 @@ try{
  stage='assignment-management';assert.equal((await call('owner',base+'/assignments',200)).assignments.length,3);await call('staff',base+'/assignments',403);await call('foreign',base+'/assignments',403);await call('foreign',base+'/assignments/'+users.viewer.id,403,undefined,'DELETE');writeFault=true;await call('owner',base+'/assignments/'+users.viewer.id,503,undefined,'DELETE');writeFault=false;assert.equal((await agencyClientAccess(pool,users.viewer,a,'read')).authorized,true);await call('owner',base+'/assignments/'+users.viewer.id,200,undefined,'DELETE');assert.equal((await agencyClientAccess(pool,users.viewer,a,'read')).authorized,false);assert.equal((await call('owner',`/api/agencies/${agency}/members`,200)).members.some((r:any)=>r.user_id===users.viewer.id),true);await call('owner',base+'/assignments/'+users.viewer.id,404,undefined,'DELETE');await call('owner',base+'/assignments',200,{userId:users.viewer.id,role:'VIEWER'},'PUT');
  stage='bounded-role-change';await call('owner',base+'/assignments',200,{userId:users.staff.id,role:'VIEWER'},'PUT');await call('owner',`/api/agencies/${agency}/members`,200,{userId:users.staff.id,role:'STAFF'},'PUT');assert.equal((await agencyClientAccess(pool,users.staff,a,'write')).authorized,false);await call('owner',base+'/assignments',200,{userId:users.staff.id,role:'STAFF'},'PUT');await call('owner',`/api/agencies/${agency}/members`,200,{userId:users.staff.id,role:'APPROVER'},'PUT');assert.equal((await agencyClientAccess(pool,users.staff,a,'approve')).authorized,false);assert.equal((await agencyClientAccess(pool,users.staff,a,'read')).authorized,true);await call('owner',`/api/agencies/${agency}/members`,200,{userId:users.staff.id,role:'STAFF'},'PUT');await call('owner',base+'/assignments',200,{userId:users.staff.id,role:'STAFF'},'PUT');
  stage='client-permissions';assert.equal((await agencyClientAccess(pool,users.staff,a,'write')).authorized,true);assert.equal((await agencyClientAccess(pool,users.staff,a,'approve')).authorized,false);assert.equal((await agencyClientAccess(pool,users.approver,a,'approve')).authorized,true);assert.equal((await agencyClientAccess(pool,users.approver,a,'execute')).authorized,false);assert.equal((await agencyClientAccess(pool,users.viewer,a,'read')).authorized,true);assert.equal((await agencyClientAccess(pool,users.viewer,a,'write')).authorized,false);assert.equal((await agencyClientAccess(pool,users.staff,b,'read')).authorized,false);assert.equal((await agencyClientAccess(pool,users.owner,c,'read')).authorized,false);assert.equal((await db.getUserCompanies(users.staff.id)).length,1);
+ stage='queued-actor-revocation';
+ {
+  const job=await db.enqueueJob({company_id:a,job_type:'ai_summary',payload:{},requested_by:users.staff.id});
+  try{
+   await pool.query("UPDATE agency_memberships SET role='ADMIN' WHERE agency_id=? AND user_id=?",[agency,users.staff.id]);
+   assert.equal(await queuedActorAllowed(pool,job),true);
+   await pool.query("UPDATE agency_memberships SET role='STAFF' WHERE agency_id=? AND user_id=?",[agency,users.staff.id]);
+   assert.equal(await queuedActorAllowed(pool,job),false);
+   assert.equal(await queuedActorAllowed(pool,{...job,company_id:c}),false);
+   const result=await executeJob(job);assert.equal(result.status,'FAILED');assert.equal(result.error,'QUEUE_ACTOR_REVOKED');
+   const settled=await db.getJobById(job.id);assert.equal(settled?.status,'FAILED');assert.equal(settled?.result,null);
+  }finally{
+   await pool.query("UPDATE agency_memberships SET role='STAFF' WHERE agency_id=? AND user_id=?",[agency,users.staff.id]);
+   await pool.query('DELETE o FROM job_action_outbox o JOIN job_action_events e ON e.id=o.event_id WHERE e.job_id=?',[job.id]);
+   await pool.query('DELETE FROM job_action_events WHERE job_id=?',[job.id]);
+   await pool.query('DELETE FROM job_action_runs WHERE job_id=?',[job.id]);
+   await pool.query('DELETE FROM job_queue WHERE id=?',[job.id]);
+  }
+ }
  stage='foreign-owner-map';await pool.query('UPDATE agency_clients SET agency_id=? WHERE company_id=?',[foreign,a]);assert.equal((await agencyClientAccess(pool,users.foreign,a,'read')).authorized,false);await call('foreign',base+'/assignments',503,{userId:users.foreign.id,role:'VIEWER'},'PUT');assert.ok(!(await db.getUserCompanies(users.foreign.id)).some(row=>row.id===a));await pool.query('UPDATE agency_clients SET agency_id=? WHERE company_id=?',[agency,a]);
  stage='locations';const location=await call('owner',base+'/locations',201,{name:'Branch one',address:null,city:null,latitude:null,longitude:null});const places=await call('viewer',base+'/locations',200);assert.equal(places.locations.length,1);assert.equal(places.locations[0].city,null);assert.equal(places.locations[0].latitude,null);await call('viewer',base+'/locations',403,{name:'Denied',address:null,city:null,latitude:null,longitude:null});await call('owner',base+'/locations',400,{name:'Bad',address:null,city:null,latitude:18,longitude:null});await call('foreign',base+'/locations',403);await call('owner',base+'/locations/'+location.id,409,{expectedVersion:'1'},'DELETE');
  const editPath=base+'/locations/'+location.id,edit={expectedVersion:'0',name:'Updated branch',address:'Real address',city:null,latitude:18.52,longitude:73.85};await call('viewer',editPath,403,edit,'PUT');await call('foreign',editPath,403,edit,'PUT');await call('owner',editPath,400,{...edit,longitude:null},'PUT');writeFault=true;await call('owner',editPath,503,edit,'PUT');writeFault=false;assert.equal((await call('owner',base+'/locations',200)).locations[0].version,'0');const edited=await call('owner',editPath,200,edit,'PUT');assert.equal(edited.version,'1');await call('owner',editPath,409,edit,'PUT');const editedRows=(await call('viewer',base+'/locations',200)).locations;assert.equal(editedRows[0].name,'Updated branch');assert.equal(editedRows[0].city,null);assert.equal(Number(editedRows[0].latitude),18.52);
