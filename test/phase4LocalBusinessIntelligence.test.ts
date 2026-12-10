@@ -19,6 +19,7 @@ import {
   saveRankObservations,
   getLatestKeywordObservations,
   getKeywordObservationHistory,
+  calculateHistoricalTrend,
   saveCompetitorObservation,
   getCompetitorObservationHistory,
   getCompetitorHistoricalBaseline,
@@ -181,6 +182,36 @@ async function runPhase4AcceptanceTests() {
   const history = await getKeywordObservationHistory(testCompanyId, 'local seo agency');
   assert.ok(history.length >= 9, 'Observation history must contain timestamped snapshots');
   console.log('  ✅ Test 6 Passed: 3x3 rank observations persisted into MySQL with full history query support.');
+
+  // Rank history must compare the same center and provider, never another grid node.
+  const trendKeyword = 'center history regression';
+  const first = { ...fullObservations[4], id: `trend_first_${Date.now()}`,
+    keyword: trendKeyword, timestamp: '2026-01-01T10:00:00.000Z', position: 7 };
+  await saveRankObservations(testCompanyId, trendKeyword, [first]);
+  const firstTrend = await calculateHistoricalTrend(testCompanyId, trendKeyword, 7, first);
+  assert.strictEqual(firstTrend.previousRank, null);
+  assert.strictEqual(firstTrend.diff, null);
+
+  const second = { ...first, id: `trend_second_${Date.now()}`,
+    timestamp: '2026-01-02T10:00:00.000Z', position: 3 };
+  await saveRankObservations(testCompanyId, trendKeyword, [second]);
+  const comparableTrend = await calculateHistoricalTrend(testCompanyId, trendKeyword, 3, second);
+  assert.strictEqual(comparableTrend.previousRank, 7);
+  assert.strictEqual(comparableTrend.diff, 4);
+
+  const changedProvider = { ...second, id: `trend_third_${Date.now()}`,
+    timestamp: '2026-01-03T10:00:00.000Z', provider: 'serpapi', position: 2 };
+  await saveRankObservations(testCompanyId, trendKeyword, [changedProvider]);
+  assert.strictEqual((await calculateHistoricalTrend(testCompanyId, trendKeyword, 2, changedProvider)).diff, null);
+
+  const outer = { ...changedProvider, id: `trend_outer_${Date.now()}`,
+    timestamp: '2026-01-04T10:00:00.000Z', gridIndex: 0, position: 1 };
+  await saveRankObservations(testCompanyId, trendKeyword, [outer]);
+  const afterOuter = { ...changedProvider, id: `trend_after_outer_${Date.now()}`,
+    timestamp: '2026-01-05T10:00:00.000Z', position: 4 };
+  await saveRankObservations(testCompanyId, trendKeyword, [afterOuter]);
+  assert.strictEqual((await calculateHistoricalTrend(testCompanyId, trendKeyword, 4, afterOuter)).previousRank, null);
+
 
   // =========================================================================
   // TEST 7: Competitor Baseline Requirement (Zero Fabrication)
