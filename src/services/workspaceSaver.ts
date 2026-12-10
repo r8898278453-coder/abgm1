@@ -11,7 +11,7 @@ export function createWorkspaceSaver(initial:string,isCurrent:()=>boolean,send:(
    if(!isCurrent())throw new Error('Obsolete workspace save');
    if(version===null)throw new Error('Workspace saves paused. Reload before saving.');
    const expected=version;
-   try{const result=await send(snapshot,expected);if(version===null||!validWorkspaceRevision(result?.version)||BigInt(result.version)!==BigInt(expected)+1n)throw new Error('Workspace save acknowledgement unconfirmed');version=result.version;return result;}
+   try{const result=await send(snapshot,expected);if(!isCurrent())throw new Error('Obsolete workspace save acknowledgement');if(version===null||!validWorkspaceRevision(result?.version)||BigInt(result.version)!==BigInt(expected)+1n)throw new Error('Workspace save acknowledgement unconfirmed');version=result.version;return result;}
    catch(error){version=null;throw error;}
   });
   const settled=work.finally(()=>{pending--;});tail=settled.catch(()=>{});return settled;
