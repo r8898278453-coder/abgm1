@@ -3,6 +3,7 @@
  * No redirects, automatic retries or forwarding credentials to another origin.
  */
 const roots={
+ googleBusinessV4:{origin:'https://mybusiness.googleapis.com',path:'/v4/accounts/',exact:false},
  googlePlacesSearch:{origin:'https://maps.googleapis.com',path:'/maps/api/place/findplacefromtext/json',exact:true},
  serpSearch:{origin:'https://serpapi.com',path:'/search.json',exact:true},
  resendSend:{origin:'https://api.resend.com',path:'/emails',exact:true},
