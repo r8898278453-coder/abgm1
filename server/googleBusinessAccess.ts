@@ -1,3 +1,5 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
+import {localProviderJson} from './localProviderJson';
 const RESOURCE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function googleBusinessBinding(credentials: Record<string, unknown>) {
@@ -27,20 +29,20 @@ export async function checkGoogleBusinessAccess(credentials: Record<string, unkn
     signal: AbortSignal.timeout(6000),
   };
   try {
-    const response = await transport('https://mybusinessaccountmanagement.googleapis.com/v1/' + accountName, options);
-    if (!response.ok || (await response.json())?.name !== accountName) {
+    const response = await fixedProviderRequest('googleBusinessAccounts','https://mybusinessaccountmanagement.googleapis.com/v1/' + accountName, options,transport);
+    if (!response.ok || (await localProviderJson(response,256*1024))?.name !== accountName) {
       return { success: false, error: 'Google did not confirm read access to the selected account.' };
     }
     let pageToken = '';
     for (let page = 0; page < 5; page++) {
       const query = new URLSearchParams({ readMask: 'name', pageSize: '100' });
       if (pageToken) query.set('pageToken', pageToken);
-      const locations = await transport(
+      const locations = await fixedProviderRequest('googleBusinessLocations',
         'https://mybusinessbusinessinformation.googleapis.com/v1/' + accountName + '/locations?' + query,
-        options,
+        options,transport,
       );
       if (!locations.ok) return { success: false, error: 'Google did not confirm location read access.' };
-      const result = await locations.json();
+      const result = await localProviderJson(locations,256*1024);
       if (!result || (result.locations !== undefined && !Array.isArray(result.locations))) {
         return { success: false, error: 'Google returned an invalid location list.' };
       }
