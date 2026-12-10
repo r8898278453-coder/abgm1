@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import { appendQueueEvent } from './queueEvents';
 import type { Pool } from 'mysql2/promise';
 import type { DbJobQueue } from './db';
@@ -9,9 +10,7 @@ function decode(row: any): DbJobQueue {
 
 /** Queue intent, minimal audit event and delivery intent commit together or not at all. */
 export async function enqueueSqlJob(pool: Pool, job: DbJobQueue): Promise<DbJobQueue> {
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  return withSqlTransactionConnection(pool,async connection=>{
     if (job.idempotency_key) {
       const [existing]: any = await connection.query('SELECT * FROM job_queue WHERE company_id = ? AND idempotency_key = ? LIMIT 1', [job.company_id, job.idempotency_key]);
       if (existing.length) { await connection.commit(); return decode(existing[0]); }
@@ -25,14 +24,11 @@ export async function enqueueSqlJob(pool: Pool, job: DbJobQueue): Promise<DbJobQ
     await appendQueueEvent(connection, job.id, 'JOB_QUEUED', { userId: job.requested_by });
     await connection.commit();
     return job;
-  } catch (error: any) {
-    await connection.rollback();
+  },async (connection,error:any)=>{
     if (error?.code === 'ER_DUP_ENTRY' && job.idempotency_key) {
       const [existing]: any = await connection.query('SELECT * FROM job_queue WHERE company_id = ? AND idempotency_key = ? LIMIT 1', [job.company_id, job.idempotency_key]);
       if (existing.length) return decode(existing[0]);
     }
     throw error;
-  } finally {
-    connection.release();
-  }
+  });
 }
