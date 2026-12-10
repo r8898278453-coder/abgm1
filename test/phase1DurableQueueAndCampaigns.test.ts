@@ -137,6 +137,42 @@ async function main() {
     ), /COMPETITOR_OBSERVATION_SCOPE_MISMATCH/);
   });
 
+  await runTest('Atomic competitor CRUD preserves unrelated data and retains deleted history', async () => {
+    const id = `crud_comp_${testRunId}`;
+    const record = { id, name: 'CRUD competitor', rating: 4, dataClassification: 'USER_ENTERED' };
+    const observation = {
+      id: `crud_obs_${testRunId}`, company_id: testCompanyId, competitor_id: id,
+      name: record.name, rating: 4, reviews_count: null, photos_count: null,
+      posts_per_week: null, rank_position: null, provider: 'manual',
+      timestamp: new Date().toISOString(), status: 'USER_ENTERED' as const,
+    };
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(
+      testCompanyId, id, '', record, observation, 'create'
+    ), 'UPDATED');
+    const payload = await getCompanyDataPayload(testCompanyId);
+    const created = payload?.competitors.find((c) => c.id === id);
+    assert.ok(created);
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(
+      testCompanyId, id, '', record, { ...observation, id: observation.id + '_duplicate' }, 'create'
+    ), 'CHANGED');
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(
+      testCompanyId, id, JSON.stringify(created), { name: 'Renamed competitor' },
+      { ...observation, id: observation.id + '_edit', name: 'Renamed competitor' }, 'edit'
+    ), 'UPDATED');
+    const renamed = (await getCompanyDataPayload(testCompanyId))?.competitors.find((c) => c.id === id);
+    assert.strictEqual(renamed?.name, 'Renamed competitor');
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(
+      testCompanyId, id, JSON.stringify(created), {}, undefined, 'delete'
+    ), 'CHANGED');
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(
+      testCompanyId, id, JSON.stringify(renamed), {}, undefined, 'delete'
+    ), 'UPDATED');
+    const finalPayload = await getCompanyDataPayload(testCompanyId);
+    assert.ok(!finalPayload?.competitors.some((c) => c.id === id));
+    assert.ok(finalPayload?.competitors.some((c) => c.id === 'queue_regression_competitor'));
+    assert.strictEqual((await getCompetitorObservationHistory(testCompanyId, id)).length, 2);
+  });
+
   // Regression coverage for worker-level tenant isolation and provider truth.
   await runTest('Publishing worker rejects a post owned by another tenant', async () => {
     const foreignPost = await createContentPost({
