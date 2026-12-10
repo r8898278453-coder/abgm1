@@ -16,6 +16,8 @@ import {
   createCompany,
   saveCompanyDataPayload,
   getCompetitorObservationHistory,
+  getCompanyDataPayload,
+  updateTrackedCompetitorSnapshot,
 } from '../server/db';
 import { executeJob, tickJobQueue } from '../server/jobQueueService';
 import { runSchedulerTick } from '../server/scheduler';
@@ -57,6 +59,32 @@ async function main() {
   });
   await saveCompanyDataPayload(testCompanyBId, {
     competitors: [{ id: 'foreign_competitor', name: 'Foreign tenant competitor' }],
+  });
+
+  await runTest('Competitor snapshot merge preserves unrelated tenant data and rejects stale edits', async () => {
+    const current = await getCompanyDataPayload(testCompanyId);
+    assert.ok(current);
+    const original = current.competitors[0];
+    const expected = JSON.stringify(original);
+    await saveCompanyDataPayload(testCompanyId, {
+      ...current, keywords: [{ id: 'concurrent_keyword', keyword: 'Retain this' }],
+      competitors: [...current.competitors, { id: 'another_competitor', name: 'Another' }],
+    });
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(testCompanyId, original.id, expected, {
+      rating: 4.5, reviewsCount: 10, dataClassification: 'LIVE',
+    }), 'UPDATED');
+    const updated = await getCompanyDataPayload(testCompanyId);
+    assert.strictEqual(updated?.competitors[0].rating, 4.5);
+    assert.strictEqual(updated?.competitors[1].id, 'another_competitor');
+    assert.strictEqual(updated?.keywords[0].id, 'concurrent_keyword');
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(testCompanyId, original.id, expected, {
+      rating: 1,
+    }), 'CHANGED');
+    assert.strictEqual((await getCompanyDataPayload(testCompanyId))?.competitors[0].rating, 4.5);
+    assert.strictEqual(await updateTrackedCompetitorSnapshot(testCompanyBId, original.id, expected, {
+      rating: 1,
+    }), 'CHANGED');
+    assert.strictEqual((await getCompanyDataPayload(testCompanyBId))?.competitors[0].id, 'foreign_competitor');
   });
 
   // Regression coverage for worker-level tenant isolation and provider truth.
