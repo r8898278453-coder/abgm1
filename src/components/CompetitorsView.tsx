@@ -130,6 +130,13 @@ export const CompetitorsView: React.FC<CompetitorsViewProps> = ({
                   name: name.trim(),
                   rating: parsedRating,
                   reviewsCount: parsedReviews,
+                  reviewGrowthThisMonth: null,
+                  photosCount: null,
+                  postsPerWeek: null,
+                  localVisibilityRank: null,
+                  provider: 'manual_update',
+                  dataClassification: 'USER_ENTERED' as const,
+                  lastObservedAt: new Date().toISOString(),
                 }
               : c
           );
@@ -143,7 +150,7 @@ export const CompetitorsView: React.FC<CompetitorsViewProps> = ({
             reviewGrowthThisMonth: null,
             photosCount: null,
             postsPerWeek: null,
-            localVisibilityRank: competitors.length + 1,
+            localVisibilityRank: null,
             dataClassification: 'USER_ENTERED',
             lastObservedAt: new Date().toISOString(),
           };
@@ -192,10 +199,13 @@ export const CompetitorsView: React.FC<CompetitorsViewProps> = ({
       );
       if (data.success && data.competitors) {
         onUpdateCompetitors?.(data.competitors);
-        const classification = data.snapshot?.dataClassification || 'UPDATED';
+        const classification = data.snapshot?.dataClassification || 'UNAVAILABLE';
+        const verified = classification === 'LIVE' || classification === 'VERIFIED';
         setStatusMessage({
-          type: 'success',
-          text: `Refreshed "${comp.name}" [${classification}]. Observation saved with baseline diff.`,
+          type: verified ? 'success' : 'info',
+          text: verified
+            ? `Refreshed "${comp.name}" [${classification}]. Observation saved.`
+            : `No verified observation for "${comp.name}". Unavailable metrics were cleared.`,
         });
       } else {
         setStatusMessage({ type: 'error', text: data.error || 'Refresh failed' });
@@ -219,9 +229,12 @@ export const CompetitorsView: React.FC<CompetitorsViewProps> = ({
       );
       if (data.success && data.competitors) {
         onUpdateCompetitors?.(data.competitors);
+        const verifiedCount = data.competitors.filter((c) =>
+          c.dataClassification === 'LIVE' || c.dataClassification === 'VERIFIED'
+        ).length;
         setStatusMessage({
-          type: 'success',
-          text: data.message || `Successfully refreshed ${data.competitors.length} competitors.`,
+          type: verifiedCount === data.competitors.length ? 'success' : 'info',
+          text: `Verified observations: ${verifiedCount}/${data.competitors.length}. Other metrics are unavailable.`,
         });
       } else {
         setStatusMessage({ type: 'error', text: data.error || 'Refresh all failed' });
