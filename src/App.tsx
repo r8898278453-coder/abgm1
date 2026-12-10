@@ -4,6 +4,7 @@ import {apiRequest} from './services/authService';
 import {workspaceDraft} from './services/workspaceDraft';
 import {canonicalJson} from '../shared/canonicalJson';
 import {createWorkspaceSaver} from './services/workspaceSaver';
+import {createWorkspaceRequestScope} from './services/workspaceRequestScope';
 import {PublicationControls} from './components/PublicationControls';
 import { PublishingReview } from './components/PublishingReview';
 import { NotificationStatus } from './components/NotificationStatus';
@@ -136,6 +137,7 @@ export default function App() {
   const [workspaceSaveEpoch,setWorkspaceSaveEpoch]=useState(0);
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGenerationRef = useRef(0);
+  const workspaceRequestScopeRef=useRef<ReturnType<typeof createWorkspaceRequestScope>|null>(null);
   const workspaceSaverRef=useRef<ReturnType<typeof createWorkspaceSaver>|null>(null);
   const [workspaceWritePaused,setWorkspaceWritePaused]=useState(false);
 
@@ -203,9 +205,11 @@ export default function App() {
   const loadCompanyData = async (comp: CompanyRecord) => {
     setWorkspaceLoadState('loading');workspaceSaverRef.current=null;setWorkspaceWritePaused(false);
     setCachedSnapshotAt(null);
+    workspaceRequestScopeRef.current?.cancel();
+    const scope=createWorkspaceRequestScope(comp.id);workspaceRequestScopeRef.current=scope;
     const generation = ++workspaceLoadGenerationRef.current;
     activeCompanyIdRef.current = comp.id;
-    const isCurrentLoad = () => workspaceLoadGenerationRef.current === generation && activeCompanyIdRef.current === comp.id;
+    const isCurrentLoad = () => scope.isCurrent() && workspaceLoadGenerationRef.current === generation && activeCompanyIdRef.current === comp.id;
     setIsLoadingCompanyData(true);
     isInitialLoadRef.current = true;workspaceBaselineRef.current=null;workspaceDraftRef.current=null;
 
@@ -243,15 +247,15 @@ export default function App() {
     try {
       // Prioritize live network request
       const [snapshot, companyReviews, companyPosts, companyLeads] = await Promise.all([
-        fetchCompanyData(comp.id),
-        fetchCompanyReviews(comp.id),
-        fetchCompanyPosts(comp.id),
-        fetchCompanyLeads(comp.id),
+        fetchCompanyData(comp.id,scope.signal),
+        fetchCompanyReviews(comp.id,scope.signal),
+        fetchCompanyPosts(comp.id,scope.signal),
+        fetchCompanyLeads(comp.id,scope.signal),
       ]);
 
       if (!isCurrentLoad()) return;
       const payload=snapshot.data;
-      workspaceSaverRef.current=createWorkspaceSaver(snapshot.version,isCurrentLoad,(data,expected)=>saveCompanyData(comp.id,data,expected));
+      workspaceSaverRef.current=createWorkspaceSaver(snapshot.version,isCurrentLoad,(data,expected)=>saveCompanyData(comp.id,data,expected,scope.signal));
       setWorkspaceLoadState('ready');
       const loadedGrowthScore = payload?.growth_score || freshBlankGrowthScore;
       const loadedAuditItems = Array.isArray(payload?.audit_items) ? payload.audit_items : [];
@@ -382,6 +386,7 @@ export default function App() {
 
   // User Logout
   const handleLogout = (clearSession = true) => {
+    workspaceRequestScopeRef.current?.cancel();workspaceRequestScopeRef.current=null;
     workspaceLoadGenerationRef.current++;workspaceSaverRef.current=null;setWorkspaceWritePaused(false);
     activeCompanyIdRef.current = null;
     setKnowledgeDocs([]);
@@ -440,7 +445,8 @@ export default function App() {
 
     const companyIdToSave = activeCompanyId;
     const generationToSave = workspaceLoadGenerationRef.current;
-    const isCurrentSave = () => activeCompanyIdRef.current === companyIdToSave &&
+    const scopeToSave=workspaceRequestScopeRef.current;
+    const isCurrentSave = () => !!scopeToSave?.isCurrent() && activeCompanyIdRef.current === companyIdToSave &&
       workspaceLoadGenerationRef.current === generationToSave;
 
     autoSaveTimerRef.current = setTimeout(async () => {
