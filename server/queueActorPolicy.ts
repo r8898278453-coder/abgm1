@@ -1,4 +1,5 @@
 import type {Pool} from 'mysql2/promise';
+import type {ReadOnlySql} from './readOnlySqlDeadline';
 import {agencyClientAccess} from './agencyPolicy';
 import type {DbJobQueue} from './db';
 import type {AgencyOperation} from '../shared/agency';
@@ -8,7 +9,7 @@ export function requiresQueueActorCheck(type:string){return legacyTypes.has(type
  * Scheduled system jobs use a null actor; missing or ambiguous audit evidence fails closed.
  * Specialized job types retain their own snapshot/authorization policy.
  */
-export async function queuedActorAllowed(sql:Pick<Pool,'query'>,job:Pick<DbJobQueue,'id'|'company_id'|'job_type'>):Promise<boolean>{
+export async function queuedActorAllowed(sql:Pick<Pool,'query'>|ReadOnlySql,job:Pick<DbJobQueue,'id'|'company_id'|'job_type'>):Promise<boolean>{
  const knowledge=job.job_type==='knowledge_extract'||job.job_type==='website_import';
  if(!requiresQueueActorCheck(job.job_type)&&!knowledge)throw new Error('QUEUE_ACTOR_POLICY_UNSUPPORTED');
  const operation:AgencyOperation=knowledge?'write':'execute';
