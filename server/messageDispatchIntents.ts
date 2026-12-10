@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection,withSqlTransaction} from './core/transactions';
 import {scopedExecutionBlockFromPool} from './scopedExecutionStop';
 import {isGlobalEmergencyStopActive} from './executionStop';
 import {dispatchCallback} from './dispatchCorrelation';
@@ -20,9 +21,7 @@ export async function dispatchMessageIntent(pool:Pool,company:string,key:string,
  if(!actor||actor.length>64||!company||company.length>64||!/^[a-f0-9]{64}$/.test(key))throw new DispatchIntentError(400,'Invalid message request key');
  const sender=typeof (input as any)?.sender==='string'&&/^\d{1,64}$/.test((input as any).sender)?(input as any).sender:null;
  const hash=createHash('sha256').update(canonicalJson(input)).digest('hex'),token=randomUUID();
- const connection=await pool.getConnection();
- try{
-  await connection.beginTransaction();
+ const replay=await withSqlTransactionConnection<(DispatchResult&{reused:boolean;requestKey:string})|null>(pool,async connection=>{
   // Optional guarded claims serialize against the same company lock as approval writers.
   // A failed guard rolls back before any intent, quota admission or transport is possible.
   if(claimGuard){
@@ -43,20 +42,19 @@ export async function dispatchMessageIntent(pool:Pool,company:string,key:string,
   }
   await appendDispatchAudit(connection,company,key,actor,token,'CLAIMED');
   await connection.commit();
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ return null;
+ });
+ if(replay)return replay;
  const channels=typeof (input as any)?.to==='string'?['whatsapp']:(input as any)?.kind==='tenant-sales-email'?['email']:(input as any)?.kind==='tenant-telegram-alert'?['telegram']:[];
  let result:DispatchResult|undefined;if(isGlobalEmergencyStopActive()||await scopedExecutionBlockFromPool(pool,company,channels))result={success:false,status:'PAUSED'};try{if(!result&&typeof (input as any)?.to==='string'){await prepareSalesOutbound(pool,company,key,input);const permitReason=workflowPermit?await validateApprovedSalesPermit(pool,company,key,input,workflowPermit):null;const reason=permitReason||await salesSendEligibility(pool,company,(input as any).to,Boolean((input as any).templateName),(input as any).mode==='automatic'&&!workflowPermit);if(reason){await recordSalesBlock(pool,company,key,reason,actor);result={success:false,status:'PAUSED'};}}}catch{result={success:false,status:'PAUSED'};}try{if(!result)await admitClientAction(pool,company,'MESSAGE',key,channels);}catch{result={success:false,status:'PAUSED'};}if(!result&&(isGlobalEmergencyStopActive()||await scopedExecutionBlockFromPool(pool,company,channels)))result={success:false,status:'PAUSED'};if(!result){try{const opaque=dispatchCallback(key,hash,token,(input as any)?.to);result=await send(opaque?{opaqueCallbackData:opaque}:undefined);}catch{result={success:false,status:'UNKNOWN'};}}
  const accepted=result.success===true&&typeof result.messageId==='string'&&!!result.messageId.trim()&&result.messageId.length<=255;
  const status=accepted?'API_ACCEPTED':result.status==='PAUSED'?'PAUSED':result.status==='REJECTED'?'REJECTED':'UNKNOWN';
  try{
-  const settlement=await pool.getConnection();
-  try{
-   await settlement.beginTransaction();
+  await withSqlTransaction(pool,async settlement=>{
    const [saved]:any=await settlement.query("UPDATE message_dispatch_intents SET status=?,provider_id=? WHERE company_id=? AND request_key=? AND claim_token=? AND status='IN_PROGRESS'",[status,accepted?result.messageId:null,company,key,token]);
    if(saved.affectedRows!==1)throw new Error('Settlement unconfirmed');
    await appendDispatchAudit(settlement,company,key,actor,token,status,accepted?result.messageId!:null);
-   await settlement.commit();
-  }catch(error){await settlement.rollback();throw error;}finally{settlement.release();}
+  });
  }catch{try{const[known]:any=await pool.query("SELECT input_hash,status,provider_id FROM message_dispatch_intents WHERE company_id=? AND request_key=? AND claim_token=?",[company,key,token]);if(known.length===1&&known[0].input_hash===hash&&known[0].status==='API_ACCEPTED'&&typeof known[0].provider_id==='string'&&known[0].provider_id.trim())return{success:true,status:'API_ACCEPTED',messageId:known[0].provider_id,reused:false,requestKey:key};}catch{}return {success:false,status:'UNKNOWN',error:'Dispatch settlement unconfirmed. Do not resend blindly.',reused:false,requestKey:key};}
  return {success:accepted,status,...(accepted?{messageId:result.messageId}:{}),...(!accepted?{error:status==='PAUSED'?'Execution paused by client or global policy':'Dispatch not confirmed. Review the stored request.'}:{}),reused:false,requestKey:key};
 }
