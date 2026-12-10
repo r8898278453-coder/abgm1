@@ -4,7 +4,7 @@ Generated from TASKS.csv — 2026-12-10 IST. Do not edit counts manually; run np
 
 Schema target: 069_sales_prospect_email_approvals; 114 canonical tables. Registered default regression programs: 175 (registry size is not proof of a fresh passing run; see EXECUTION.md and evidence).
 
-Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 77 / 4 / 1 / 11.
+Tasks: 93. Validated locally / in progress / explicitly blocked / planned: 78 / 3 / 1 / 11.
 
 Local validation does not accept prerequisite phases, production hosting, provider behavior or deployment. The tracker includes implementation foundations inside later unaccepted phases. Billing is excluded. Production release is separately authorized.
 
@@ -15,7 +15,7 @@ Local validation does not accept prerequisite phases, production hosting, provid
 | P00 | 5 | 0 | 1 | 0 |
 | P01 | 10 | 0 | 0 | 0 |
 | P02 | 8 | 0 | 0 | 0 |
-| P03 | 6 | 1 | 0 | 0 |
+| P03 | 7 | 0 | 0 | 0 |
 | P04 | 9 | 0 | 0 | 0 |
 | P05 | 7 | 2 | 0 | 2 |
 | P06 | 8 | 0 | 0 | 0 |
@@ -77,8 +77,8 @@ Immediate prerequisites shown below are not yet validated. A dash means no unres
 | P02-07 | validated | Implement reusable OAuth lifecycle and safe network primitives | — |
 | P02-08 | validated | Canonical architecture compatibility gate | — |
 | P03-01 | validated | Add agency memberships and backfill existing owners | — |
-| P03-02 | in_progress | Apply canonical RBAC to every tenant operation | — |
-| P03-03 | validated | Persist locations geography locale and client lifecycle under fixed IST policy | P03-02 |
+| P03-02 | validated | Apply canonical RBAC to every tenant operation | — |
+| P03-03 | validated | Persist locations geography locale and client lifecycle under fixed IST policy | — |
 | P03-04 | validated | Replace local agency branch UI and establish scoped app shell | — |
 | P03-05 | validated | Define capability packs goals and operational limits | — |
 | P03-06 | validated | Secure PWA and client browser storage boundaries | — |
