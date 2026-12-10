@@ -1443,7 +1443,7 @@
     {
       "method": "GET",
       "path": "/api/meta/status",
-      "owner": "server.ts"
+      "owner": "server/channelDispatchRoutes.ts#registerMetaStatusRoutes"
     },
     {
       "method": "GET",
@@ -1593,22 +1593,22 @@
     {
       "method": "POST",
       "path": "/api/whatsapp/broadcast",
-      "owner": "server.ts"
+      "owner": "server/channelDispatchRoutes.ts#registerWhatsAppBroadcastRoutes"
     },
     {
       "method": "POST",
       "path": "/api/whatsapp/send",
-      "owner": "server.ts"
+      "owner": "server/channelDispatchRoutes.ts#registerWhatsAppSendRoutes"
     },
     {
       "method": "GET",
       "path": "/api/whatsapp/status",
-      "owner": "server.ts"
+      "owner": "server/channelDispatchRoutes.ts#registerWhatsAppSendRoutes"
     },
     {
       "method": "GET",
       "path": "/api/whatsapp/webhook",
-      "owner": "server.ts"
+      "owner": "server/channelDispatchRoutes.ts#registerWhatsAppBroadcastRoutes"
     },
     {
       "method": "POST",
@@ -1621,5 +1621,5 @@
       "owner": "server/websiteRoutes.ts#registerStorefrontRoutes"
     }
   ],
-  "registrationCount": 77
+  "registrationCount": 80
 }
