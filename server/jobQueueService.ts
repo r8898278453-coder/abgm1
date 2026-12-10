@@ -13,7 +13,7 @@ import {
 } from './db';
 import { executePublishingJob } from './publishingEngine';
 import { isGlobalEmergencyStopActive } from './autonomousEngine';
-import { generate3x3GridCoordinates, resolveRankProvider } from './localSeoProvider';
+import { generate3x3GridCoordinates, resolveCenterCoordinates, resolveRankProvider } from './localSeoProvider';
 import { resolveCompetitorProvider } from './competitorProvider';
 import { buildStructuredEvidence, generateDeterministicSummary } from './aiExecutiveSummary';
 
@@ -79,10 +79,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
       }
 
       case 'seo_scan': {
-        const keyword = payload?.keyword;
-        const centerLat = Number(payload?.centerLat) || 19.033;
-        const centerLng = Number(payload?.centerLng) || 73.0297;
-        const city = payload?.city || 'Navi Mumbai';
+        const keyword = typeof payload?.keyword === 'string' ? payload.keyword.trim() : '';
 
         if (!keyword) {
           await failJob(jobId, 'INVALID_PAYLOAD: Missing keyword for SEO scan', false);
@@ -91,19 +88,47 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
 
         const company = await getCompanyById(companyId);
         const integrations = await getCompanyIntegrations(companyId);
-        const creds = integrations.find((i) => i.provider === 'dataforseo' || i.provider === 'serpapi')?.credentials || {};
+        const rankIntegration = ['dataforseo', 'serpapi']
+          .map((name) => integrations.find((i) => i.provider === name && i.status !== 'disconnected'))
+          .find((i) => i && resolveRankProvider(i.credentials).providerId === i.provider);
+        const creds = rankIntegration?.credentials || {};
         const provider = resolveRankProvider(creds);
         if (!provider.isConfigured(creds)) {
           const error = 'SEO_PROVIDER_NOT_CONFIGURED';
           await failJob(jobId, error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
+        if (!company) {
+          const error = 'SEO_COMPANY_NOT_FOUND';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
+
+        const city = (typeof payload?.city === 'string' ? payload.city.trim() : '') || company.city || '';
+        const parseCoordinate = (value: unknown): number | undefined =>
+          value == null ? undefined :
+          typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')
+            ? Number(value) : NaN;
+        const center = resolveCenterCoordinates(city, parseCoordinate(payload?.centerLat), parseCoordinate(payload?.centerLng));
+        if (!center) {
+          const error = 'SEO_LOCATION_NOT_RESOLVED';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
+        const { lat: centerLat, lng: centerLng } = center;
         const gridCoords = generate3x3GridCoordinates(centerLat, centerLng);
+        if (gridCoords.some((coord) => !Number.isFinite(coord.lat) || !Number.isFinite(coord.lng) ||
+            Math.abs(coord.lat) > 90 || Math.abs(coord.lng) > 180)) {
+          const error = 'SEO_GRID_OUT_OF_BOUNDS';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
 
         const scanResult = await provider.scanRankGrid(
           {
             companyId,
-            businessName: company?.name || 'Local Business',
+            businessName: company.name,
+            placeId: company.google_place_id,
             keyword,
             city,
             centerLat,
