@@ -1,3 +1,4 @@
+import {fixedProviderRequest} from './core/safeProviderRequest';
 import {isGlobalEmergencyStopActive} from './executionStop';
 import nodemailer from 'nodemailer';
 
@@ -130,7 +131,7 @@ export async function sendTransactionalEmail(options: EmailSendOptions): Promise
     try {
       const apiKey = process.env.RESEND_API_KEY?.trim();
       if(blocked())return paused();
-      const res = await fetch('https://api.resend.com/emails', {
+      const res = await fixedProviderRequest('resendSend','https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -175,7 +176,7 @@ export async function sendTransactionalEmail(options: EmailSendOptions): Promise
     try {
       const apiKey = process.env.SENDGRID_API_KEY?.trim();
       if(blocked())return paused();
-      const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+      const res = await fixedProviderRequest('sendgridSend','https://api.sendgrid.com/v3/mail/send', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -224,7 +225,7 @@ export async function sendTransactionalEmail(options: EmailSendOptions): Promise
     try {
       const serverToken = process.env.POSTMARK_SERVER_TOKEN?.trim();
       if(blocked())return paused();
-      const res = await fetch('https://api.postmarkapp.com/email', {
+      const res = await fixedProviderRequest('postmarkSend','https://api.postmarkapp.com/email', {
         method: 'POST',
         headers: {
           'X-Postmark-Server-Token': serverToken || '',
@@ -443,7 +444,7 @@ export async function testEmailConnection(creds?: Record<string, any>): Promise<
 
     if (provider === 'resend' || apiKey.startsWith('re_')) {
       try {
-        const res = await fetch('https://api.resend.com/api-keys', {
+        const res = await fixedProviderRequest('resendKeys','https://api.resend.com/api-keys', {
           headers: { Authorization: `Bearer ${apiKey}` },
           signal: AbortSignal.timeout(6000),
         });
@@ -458,7 +459,7 @@ export async function testEmailConnection(creds?: Record<string, any>): Promise<
 
     if (provider === 'sendgrid' || apiKey.startsWith('SG.')) {
       try {
-        const res = await fetch('https://api.sendgrid.com/v3/user/profile', {
+        const res = await fixedProviderRequest('sendgridProfile','https://api.sendgrid.com/v3/user/profile', {
           headers: { Authorization: `Bearer ${apiKey}` },
           signal: AbortSignal.timeout(6000),
         });
@@ -473,7 +474,7 @@ export async function testEmailConnection(creds?: Record<string, any>): Promise<
 
     if (provider === 'postmark') {
       try {
-        const res = await fetch('https://api.postmarkapp.com/server', {
+        const res = await fixedProviderRequest('postmarkServer','https://api.postmarkapp.com/server', {
           headers: { 'X-Postmark-Server-Token': apiKey, 'Accept': 'application/json' },
           signal: AbortSignal.timeout(6000),
         });
@@ -535,7 +536,7 @@ export async function testEmailConnection(creds?: Record<string, any>): Promise<
 
   if (config.provider === 'resend') {
     try {
-      const res = await fetch('https://api.resend.com/api-keys', {
+      const res = await fixedProviderRequest('resendKeys','https://api.resend.com/api-keys', {
         headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY?.trim()}` },
         signal: AbortSignal.timeout(6000),
       });
@@ -550,7 +551,7 @@ export async function testEmailConnection(creds?: Record<string, any>): Promise<
 
   if (config.provider === 'sendgrid') {
     try {
-      const res = await fetch('https://api.sendgrid.com/v3/user/profile', {
+      const res = await fixedProviderRequest('sendgridProfile','https://api.sendgrid.com/v3/user/profile', {
         headers: { Authorization: `Bearer ${process.env.SENDGRID_API_KEY?.trim()}` },
         signal: AbortSignal.timeout(6000),
       });
@@ -565,7 +566,7 @@ export async function testEmailConnection(creds?: Record<string, any>): Promise<
 
   if (config.provider === 'postmark') {
     try {
-      const res = await fetch('https://api.postmarkapp.com/server', {
+      const res = await fixedProviderRequest('postmarkServer','https://api.postmarkapp.com/server', {
         headers: { 'X-Postmark-Server-Token': process.env.POSTMARK_SERVER_TOKEN?.trim() || '', 'Accept': 'application/json' },
         signal: AbortSignal.timeout(6000),
       });
