@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {appendKnowledgeHistory,type KnowledgeEvent} from './knowledgeHistory';
 import {websiteImportUrl} from './websiteImportPolicy';
 import crypto from 'node:crypto';
@@ -10,7 +11,7 @@ const metadata='extraction_job_id,(SELECT status FROM job_queue j WHERE j.id=kno
 export const sourceDto=(row:any):KnowledgeSource=>({id:row.id,companyId:row.company_id,filename:row.filename,mediaType:row.media_type,byteSize:Number(row.byte_size),contentSha:row.content_sha,state:row.extraction_state,code:row.extraction_code,version:String(row.revision),approved:row.approved_at!=null,createdAtMs:Number(row.created_ms),extractionJobId:row.extraction_job_id||null,ingestionJobStatus:row.ingestion_job_status||null,sourceUrl:row.source_url||null,fetchedAtMs:row.fetched_at_ms==null?null:Number(row.fetched_at_ms)});
 export async function listKnowledgeSources(pool:Pool,company:string){const [rows]:any=await pool.query(`SELECT ${metadata} FROM knowledge_sources WHERE company_id=? ORDER BY created_at DESC,id DESC LIMIT 50`,[company]);return rows.map(sourceDto);}
 export async function storeKnowledgeSource(pool:Pool,company:string,name:string,bytes:Buffer,website?:{url:string;fetchedAtMs:number;mediaType?:string},actor='system'){
- const connection=await pool.getConnection();try{await connection.beginTransaction();const result=await storeKnowledgeSourceInTransaction(connection,company,name,bytes,website,actor);await connection.commit();return result;}catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ return withSqlTransactionConnection(pool,async connection=>{const result=await storeKnowledgeSourceInTransaction(connection,company,name,bytes,website,actor);await connection.commit();return result;});
 }
 /** Caller owns the transaction; original, history and admission can commit atomically. */
 export async function storeKnowledgeSourceInTransaction(connection:PoolConnection,company:string,name:string,bytes:Buffer,website?:{url:string;fetchedAtMs:number;mediaType?:string},actor='system'){
@@ -28,15 +29,15 @@ export async function storeKnowledgeSourceInTransaction(connection:PoolConnectio
 }
 /** Legacy unbound-source processing seam; queued sources must use the durable worker/lease owner. */
 export async function claimKnowledgeExtraction(pool:Pool,company:string,id:string,expectedVersion?:string,actor='system'){
- const connection=await pool.getConnection();try{await connection.beginTransaction();const [rows]:any=await connection.query(`SELECT *,CAST(revision AS CHAR) version,claimed_at<DATE_SUB(NOW(),INTERVAL 10 MINUTE) stale FROM knowledge_sources WHERE company_id=? AND id=? FOR UPDATE`,[company,id]);
+ return withSqlTransactionConnection(pool,async connection=>{const [rows]:any=await connection.query(`SELECT *,CAST(revision AS CHAR) version,claimed_at<DATE_SUB(NOW(),INTERVAL 10 MINUTE) stale FROM knowledge_sources WHERE company_id=? AND id=? FOR UPDATE`,[company,id]);
   if(rows.length!==1)throw new KnowledgeError(404,'SOURCE_NOT_FOUND');const row=rows[0];const original=originalKnowledgeBytes(row);if(row.extraction_job_id)throw new KnowledgeError(409,'USE_INGESTION_QUEUE');if(expectedVersion!==undefined&&row.version!==expectedVersion)throw new KnowledgeError(409,'SOURCE_RETRY_CHANGED');if(row.extraction_state==='PROCESSING'&&Number(row.stale)!==1)throw new KnowledgeError(409,'EXTRACTION_IN_PROGRESS');
   if(BigInt(row.version)>=18446744073709551614n)throw new KnowledgeError(409,'SOURCE_REVISION_EXHAUSTED');
   const version=String(BigInt(row.version)+1n);await connection.query("UPDATE knowledge_sources SET extraction_state='PROCESSING',extraction_code=NULL,extracted_text=NULL,chunks_json=NULL,approved_by=NULL,approved_at=NULL,revision=?,claimed_at=NOW() WHERE company_id=? AND id=?",[version,company,id]);await appendKnowledgeHistory(connection,company,id,'KNOWLEDGE_EXTRACTION_STARTED',version,'PROCESSING',actor);await connection.commit();return {filename:row.filename,bytes:original,version,website:row.source_url?{url:row.source_url,fetchedAtMs:Number(row.fetched_at_ms),contentType:row.media_type}:undefined};
- }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ });
 }
 async function mutateSource(pool:Pool,company:string,id:string,version:string,event:KnowledgeEvent,state:string,actor:string,sql:string,args:any[],conflict:string){
  if(BigInt(version)>=18446744073709551615n)throw new KnowledgeError(409,'SOURCE_REVISION_EXHAUSTED');
- const connection=await pool.getConnection();try{await connection.beginTransaction();const [result]:any=await connection.query(sql,args);if(result.affectedRows!==1)throw new KnowledgeError(409,conflict);await appendKnowledgeHistory(connection,company,id,event,String(BigInt(version)+1n),state,actor);await connection.commit();}catch(error){await connection.rollback();throw error;}finally{connection.release();}
+ return withSqlTransactionConnection(pool,async connection=>{const [result]:any=await connection.query(sql,args);if(result.affectedRows!==1)throw new KnowledgeError(409,conflict);await appendKnowledgeHistory(connection,company,id,event,String(BigInt(version)+1n),state,actor);await connection.commit();});
 }
 export async function settleKnowledgeExtraction(pool:Pool,company:string,id:string,version:string,result:ExtractedSource,actor='system'){
  await mutateSource(pool,company,id,version,'KNOWLEDGE_EXTRACTION_SETTLED',result.state,actor,"UPDATE knowledge_sources SET extraction_state=?,extraction_code=?,extracted_text=?,chunks_json=?,revision=revision+1,claimed_at=NULL WHERE company_id=? AND id=? AND revision=CAST(? AS UNSIGNED) AND extraction_state='PROCESSING'",[result.state,result.code,result.text,result.chunks.length?JSON.stringify(result.chunks):null,company,id,version],'SOURCE_EXTRACTION_CHANGED');
