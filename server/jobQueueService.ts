@@ -1,3 +1,4 @@
+import {queuedActorAllowed,requiresQueueActorCheck} from './queueActorPolicy';
 import {scopedExecutionBlockFromPool} from './scopedExecutionStop';
 import {normalizeRankGrid} from './observationStore';
 import {recoverSalesEmailReplies} from './salesEmailReplyIntakes';
@@ -107,6 +108,8 @@ export async function executeJob(
     };
     if(isGlobalEmergencyStopActive())return await defer('GLOBAL_EMERGENCY_STOP');
     const operationsPool=await getDbPool();if(operationsPool&&await clientArchived(operationsPool,companyId))return await defer('CLIENT_ARCHIVED');
+    const actorAllowed=async()=>!operationsPool||!requiresQueueActorCheck(jobType)||await queuedActorAllowed(operationsPool,job);
+    if(!await actorAllowed()){await fail(jobId,'QUEUE_ACTOR_REVOKED',false);return {jobId,jobType,status:'FAILED',error:'QUEUE_ACTOR_REVOKED'};}
     // Before the one-shot prospect boundary, a stopped job is deferred rather than consumed.
     if(operationsPool&&['sales_prospect_email_send','sales_prospect_email_prepare'].includes(jobType)&&job.result==null){
       const pause=await scopedExecutionBlockFromPool(operationsPool,companyId,['email']);if(pause)return await defer(pause);
@@ -151,7 +154,7 @@ export async function executeJob(
         }
 
         const pause=await publishingExecutionBlock(companyId,'automatic',post.platforms?.length?post.platforms:[post.channel || 'google']);if(pause)return await defer(pause);
-        const publishResult = await executePublishingJob(post,{executionMode:'automatic'});
+        const publishResult = await executePublishingJob(post,{executionMode:'automatic',beforeProvider:actorAllowed});
         if(publishResult.deferredReason)return await defer(publishResult.deferredReason);
         if (publishResult.overallStatus === 'PUBLISHED' || publishResult.overallStatus === 'SKIPPED_ALREADY_PUBLISHED') {
           await complete(jobId, publishResult);
@@ -190,6 +193,7 @@ export async function executeJob(
         const provider = resolveRankProvider(creds);
         const gridCoords = generate3x3GridCoordinates(centerLat, centerLng);
 
+        if(!await actorAllowed()){await fail(jobId,'QUEUE_ACTOR_REVOKED',false);return {jobId,jobType,status:'FAILED',error:'QUEUE_ACTOR_REVOKED'};}
         const scanResult = await provider.scanRankGrid(
           {
             companyId,
@@ -211,6 +215,7 @@ export async function executeJob(
         }
         const observations = normalizeRankGrid(scanResult.observations,companyId,keyword,scanResult.provider);
         if (observations.some(row=>!['LIVE','VERIFIED'].includes(row.status))) throw new Error('RANK_GRID_INCOMPLETE');
+        if(!await actorAllowed()){await fail(jobId,'QUEUE_ACTOR_REVOKED',false);return {jobId,jobType,status:'FAILED',error:'QUEUE_ACTOR_REVOKED'};}
         await persistence.saveRankObservations(companyId, keyword, observations);
 
         await complete(jobId, scanResult);
@@ -232,6 +237,7 @@ export async function executeJob(
         const serpCreds = integrations.find((i) => i.provider === 'serpapi')?.credentials;
         const provider = resolveCompetitorProvider(googleCreds, serpCreds);
 
+        if(!await actorAllowed()){await fail(jobId,'QUEUE_ACTOR_REVOKED',false);return {jobId,jobType,status:'FAILED',error:'QUEUE_ACTOR_REVOKED'};}
         const obsResult = await provider.fetchCompetitorObservation(
           {
             companyId,
@@ -251,6 +257,7 @@ export async function executeJob(
           await fail(jobId,'OBSERVATION_IDENTITY_UNCONFIRMED',false);
           return {jobId,jobType,status:'FAILED',error:'OBSERVATION_IDENTITY_UNCONFIRMED'};
         }
+        if(!await actorAllowed()){await fail(jobId,'QUEUE_ACTOR_REVOKED',false);return {jobId,jobType,status:'FAILED',error:'QUEUE_ACTOR_REVOKED'};}
         await persistence.saveCompetitorObservation({
               id: obsResult.id || `cobs_${crypto.randomUUID().replace(/-/g, '')}`,
               company_id: companyId,
@@ -287,6 +294,7 @@ export async function executeJob(
           company?.city || 'Local Area',
           evidence
         );
+        if(!await actorAllowed()){await fail(jobId,'QUEUE_ACTOR_REVOKED',false);return {jobId,jobType,status:'FAILED',error:'QUEUE_ACTOR_REVOKED'};}
         await complete(jobId, {
           summary,
           evidenceCounts: { reviews: reviews.length, leads: leads.length },
@@ -309,6 +317,7 @@ export async function executeJob(
           nurtureAction: lead.stage === 'new' ? 'SEND_WELCOME_WHATSAPP' : 'FOLLOW_UP_REMINDER',
           evaluatedAt: new Date().toISOString(),
         };
+        if(!await actorAllowed()){await fail(jobId,'QUEUE_ACTOR_REVOKED',false);return {jobId,jobType,status:'FAILED',error:'QUEUE_ACTOR_REVOKED'};}
         await complete(jobId, outcome);
         return { jobId, jobType, status: 'SUCCEEDED', result: outcome };
       }
