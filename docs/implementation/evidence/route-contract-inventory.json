@@ -1398,7 +1398,7 @@
     {
       "method": "DELETE",
       "path": "/api/integrations/:provider",
-      "owner": "server.ts"
+      "owner": "server/integrationManagementRoutes.ts#registerIntegrationMutationRoutes"
     },
     {
       "method": "POST",
@@ -1408,12 +1408,12 @@
     {
       "method": "POST",
       "path": "/api/integrations/save",
-      "owner": "server.ts"
+      "owner": "server/integrationManagementRoutes.ts#registerIntegrationMutationRoutes"
     },
     {
       "method": "POST",
       "path": "/api/integrations/test",
-      "owner": "server.ts"
+      "owner": "server/integrationManagementRoutes.ts#registerIntegrationCheckRoutes"
     },
     {
       "method": "GET",
@@ -1621,5 +1621,5 @@
       "owner": "server/websiteRoutes.ts#registerStorefrontRoutes"
     }
   ],
-  "registrationCount": 75
+  "registrationCount": 77
 }
