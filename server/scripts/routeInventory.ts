@@ -46,3 +46,16 @@ export async function inventoryRoutes(source:string,load:(module:string)=>Promis
  }
  assertUniqueRoutes(routes);return {routes:routes.sort((a,b)=>a.path.localeCompare(b.path)||a.method.localeCompare(b.method)),registrationCount:registrations.length};
 }
+
+/** Compare the independent pre-refactor contract surface, not the regenerated ownership inventory. */
+export function assertRouteCompatibility(routes:RouteContract[],baseline:readonly string[]){
+ assertUniqueRoutes(routes);
+ const current=routes.map(row=>[row.method,row.path,row.kind||'handler'].join(' ')).sort();
+ const expected=[...baseline].sort();
+ if(new Set(expected).size!==expected.length||expected.length===0)throw new Error('ROUTE_BASELINE_INVALID');
+ if(current.length!==expected.length||current.some((value,index)=>value!==expected[index])){
+  const actualSet=new Set(current),expectedSet=new Set(expected);
+  const missing=expected.filter(value=>!actualSet.has(value)),added=current.filter(value=>!expectedSet.has(value));
+  throw new Error('ROUTE_COMPATIBILITY_DRIFT: missing='+JSON.stringify(missing)+' added='+JSON.stringify(added));
+ }
+}
