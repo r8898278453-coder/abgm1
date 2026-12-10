@@ -93,6 +93,11 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const integrations = await getCompanyIntegrations(companyId);
         const creds = integrations.find((i) => i.provider === 'dataforseo' || i.provider === 'serpapi')?.credentials || {};
         const provider = resolveRankProvider(creds);
+        if (!provider.isConfigured(creds)) {
+          const error = 'SEO_PROVIDER_NOT_CONFIGURED';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
         const gridCoords = generate3x3GridCoordinates(centerLat, centerLng);
 
         const scanResult = await provider.scanRankGrid(
@@ -108,12 +113,15 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           creds
         );
 
-        if (scanResult.observations && scanResult.observations.length > 0) {
-          try {
-            await saveRankObservations(companyId, keyword, scanResult.observations);
-          } catch (dbSaveErr) {
-            console.warn('[JobQueue] Non-fatal saveRankObservations warning:', dbSaveErr);
-          }
+        if (scanResult.observations?.length) {
+          await saveRankObservations(companyId, keyword, scanResult.observations);
+        }
+
+        if (scanResult.status === 'FAILED' || scanResult.status === 'UNAVAILABLE' ||
+            !scanResult.observations?.some((obs) => obs.status === 'LIVE' || obs.status === 'VERIFIED')) {
+          const error = 'SEO_SCAN_NO_VERIFIED_OBSERVATIONS';
+          await failJob(jobId, error, true);
+          return { jobId, jobType, status: 'FAILED', error, result: scanResult };
         }
 
         await completeJob(jobId, scanResult);
@@ -134,6 +142,11 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const googleCreds = integrations.find((i) => i.provider === 'google')?.credentials;
         const serpCreds = integrations.find((i) => i.provider === 'serpapi')?.credentials;
         const provider = resolveCompetitorProvider(googleCreds, serpCreds);
+        if (provider.providerName === 'unconfigured') {
+          const error = 'COMPETITOR_PROVIDER_NOT_CONFIGURED';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
 
         const obsResult = await provider.fetchCompetitorObservation(
           {
@@ -146,8 +159,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         );
 
         if (obsResult) {
-          try {
-            await saveCompetitorObservation({
+          await saveCompetitorObservation({
               id: obsResult.id || `cobs_${crypto.randomUUID().replace(/-/g, '')}`,
               company_id: companyId,
               competitor_id: competitorId,
@@ -163,10 +175,14 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
               timestamp: obsResult.timestamp || new Date().toISOString(),
               status: (obsResult.dataClassification as any) || 'UNAVAILABLE',
               raw_payload: obsResult.rawPayload ? JSON.stringify(obsResult.rawPayload) : null,
-            });
-          } catch (dbSaveErr) {
-            console.warn('[JobQueue] Non-fatal saveCompetitorObservation warning:', dbSaveErr);
-          }
+          });
+        }
+
+        if (!obsResult || obsResult.candidate ||
+            (obsResult.dataClassification !== 'LIVE' && obsResult.dataClassification !== 'VERIFIED')) {
+          const error = 'COMPETITOR_SCAN_NO_VERIFIED_OBSERVATION';
+          await failJob(jobId, error, true);
+          return { jobId, jobType, status: 'FAILED', error, result: obsResult };
         }
 
         await completeJob(jobId, obsResult);
