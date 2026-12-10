@@ -1,3 +1,4 @@
+import {withSqlTransactionConnection} from './core/transactions';
 import {reserveClientActionLocked} from './clientPolicy';
 import {AgencyError} from './agencyPolicy';
 import {scopedExecutionBlock} from './scopedExecutionStop';
@@ -46,9 +47,9 @@ export async function deliverDeveloperWebhook(pool:Pool,user:any,company:string,
  let status:number|null=null;try{status=await(deps.send||postDeveloperWebhook)(c.endpoint_url,headers,body);}catch{/* Ambiguous HTTP result retries the same event; consumer MUST deduplicate. */}
  const accepted=status!==null&&status>=200&&status<300;
  // Settle admitted attempt using its fence even if actor permissions were removed during network I/O.
- const sql=await pool.getConnection();try{await sql.beginTransaction();await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);const[r]:any=await sql.query("SELECT id FROM developer_deliveries WHERE company_id=? AND id=? AND state='SENDING' AND claim_token=? FOR UPDATE",[company,id,c.token]);if(r.length!==1){await sql.commit();return{id,state:'CHANGED',acknowledged:false};}
+ return withSqlTransactionConnection(pool,async sql=>{await sql.query('SELECT id FROM companies WHERE id=? FOR UPDATE',[company]);const[r]:any=await sql.query("SELECT id FROM developer_deliveries WHERE company_id=? AND id=? AND state='SENDING' AND claim_token=? FOR UPDATE",[company,id,c.token]);if(r.length!==1){await sql.commit();return{id,state:'CHANGED',acknowledged:false};}
  const state=accepted?'ACKNOWLEDGED':c.attempt>=MAX_ATTEMPTS?'DEAD':'RETRY',now=Date.now(),next=now+Math.min(3600000,60000*2**(c.attempt-1));await sql.query('UPDATE developer_deliveries SET state=?,claim_token=NULL,http_status=?,result_code=?,next_at_ms=?,updated_at_ms=? WHERE company_id=? AND id=?',[state,status,accepted?'HTTP_ACKNOWLEDGED':status?'HTTP_NOT_ACKNOWLEDGED':'TRANSPORT_UNCONFIRMED',next,now,company,id]);await agencyAudit(sql,company,user.id,'DEVELOPER_DELIVERY_SETTLED',{deliveryId:id,state});await sql.commit();return{id,state,acknowledged:accepted};
- }catch(e){await sql.rollback();throw e;}finally{sql.release();}
+ });
 }
 /** Existing scheduler budget; at most one due delivery per client and five clients per tick. */
 export async function runDeveloperWebhookBatch(pool:Pool,canStart:()=>boolean=()=>true,deps:Parameters<typeof deliverDeveloperWebhook>[4]={}){
