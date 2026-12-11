@@ -1,4 +1,5 @@
 import assert from 'assert';
+import { centerRank, observedPosition } from '../src/components/LocalSeoView';
 import { generateStorefrontHtml, escapeHtml, escapeAttribute } from '../server/websiteService';
 import { freshBlankBusiness, freshBlankGrowthScore } from '../src/data/initialData';
 import { LeadItem, ReviewItem, KeywordRank, CompetitorData } from '../src/types';
@@ -217,4 +218,29 @@ console.log('Test 6: Truthful Status Semantics...');
   console.log('  ✅ Test 6 Passed: Truthful status semantics strictly enforced across UI representations.');
 }
 
-console.log('🎉 ALL 6 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS PASSED PERFECTLY!');
+// TEST 7: Render only identity-bound rank observations.
+{
+  const keyword: KeywordRank = {
+    id: 'rank_truth_test', keyword: 'seo', rank: 2, searchVolume: null,
+    targetPlaceId: 'tracked-place', dataClassification: 'PARTIAL',
+    observations: [{
+      id: 'rank_center', companyId: 'test-company', keyword: 'seo',
+      targetPlaceId: 'tracked-place', latitude: 19, longitude: 72, gridIndex: 4,
+      timestamp: '2026-01-01T00:00:00.000Z', provider: 'serpapi', position: 5, status: 'LIVE',
+    }],
+  };
+  const node = keyword.observations![0];
+  assert.strictEqual(centerRank(keyword), 5);
+  assert.strictEqual(centerRank({ ...keyword, observations: undefined }), null);
+  assert.strictEqual(centerRank({ ...keyword, targetPlaceId: undefined }), null);
+  assert.strictEqual(centerRank({ ...keyword, observations: [{ ...node, targetPlaceId: 'wrong' }] }), null);
+  assert.strictEqual(centerRank({ ...keyword, observations: [{ ...node, status: 'FAILED' }] }), null);
+  assert.strictEqual(centerRank({ ...keyword, observations: [{ ...node, gridIndex: 0 }] }), null);
+  assert.strictEqual(centerRank({ ...keyword, observations: [node, { ...node, id: 'duplicate' }] }), null);
+  assert.strictEqual(observedPosition(0, 'LIVE'), null);
+  assert.strictEqual(observedPosition(1.5, 'LIVE'), null);
+  assert.strictEqual(observedPosition(2, 'UNAVAILABLE'), null);
+  console.log('  ✅ Test 7 Passed: UI rejects legacy, failed and identity-mismatched ranks.');
+}
+
+console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS PASSED PERFECTLY!');
