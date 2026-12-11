@@ -1879,6 +1879,10 @@ export async function updateTrackedCompetitorSnapshot(
   if (observation && (observation.company_id !== companyId || observation.competitor_id !== competitorId)) {
     throw new Error('COMPETITOR_OBSERVATION_SCOPE_MISMATCH');
   }
+  if (lease && !observation) throw new Error('COMPETITOR_SCAN_OBSERVATION_REQUIRED');
+  if (lease?.outcome?.succeeded && (!observation || !['LIVE', 'VERIFIED'].includes(observation.status))) {
+    throw new Error('SCAN_JOB_SUCCESS_REQUIRES_VERIFIED_OBSERVATION');
+  }
   if (lease && mode !== 'refresh') throw new Error('INVALID_COMPETITOR_SCAN_MODE');
   if (mode === 'delete' && observation) throw new Error('COMPETITOR_DELETE_WITH_OBSERVATION');
   const blankPayload = (): DbCompanyData => ({
@@ -1912,7 +1916,7 @@ export async function updateTrackedCompetitorSnapshot(
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
-      await lockScanJobLease(connection, companyId, 'competitor_scan', lease);
+      const finishedJob = await lockScanJobLease(connection, companyId, 'competitor_scan', lease);
       if (mode === 'create') {
         // Seed only missing payloads. Never replace a tenant's existing data.
         await connection.query(
@@ -1937,6 +1941,7 @@ export async function updateTrackedCompetitorSnapshot(
         'UPDATE company_profiles_data SET data_payload = ? WHERE company_id = ?',
         [JSON.stringify(updated), companyId]
       );
+      if (finishedJob) await writeJobTransition(connection, finishedJob);
       await connection.commit();
       return 'UPDATED';
     } catch (err: any) {
@@ -1949,7 +1954,7 @@ export async function updateTrackedCompetitorSnapshot(
   }
 
   assertNotProductionFallback('updateTrackedCompetitorSnapshot');
-  assertMemoryScanLease(companyId, 'competitor_scan', lease);
+  const finishedJob = assertMemoryScanLease(companyId, 'competitor_scan', lease);
   const updated = merge(inMemoryCompanyData[companyId] || null);
   if (!updated) return 'CHANGED';
   if (observation) {
@@ -1959,6 +1964,7 @@ export async function updateTrackedCompetitorSnapshot(
     inMemoryCompetitorObservations.unshift({ ...observation });
   }
   inMemoryCompanyData[companyId] = updated;
+  applyMemoryJobTransition(finishedJob);
   return 'UPDATED';
 }
 
@@ -4366,6 +4372,9 @@ export async function persistRankScanSnapshot(
 ): Promise<DbCompanyData | null> {
   const key = keyword.trim().toLowerCase();
   if (!key || !observations.length) throw new Error('SEO_EMPTY_SCAN');
+  if (lease?.outcome?.succeeded && !observations.some(row => ['LIVE', 'VERIFIED'].includes(row.status))) {
+    throw new Error('SCAN_JOB_SUCCESS_REQUIRES_VERIFIED_OBSERVATION');
+  }
   const timestamp = observations[0].timestamp;
   if (observations.some((row) => ['LIVE', 'VERIFIED'].includes(row.status)) && !targetPlaceId) {
     throw new Error('SEO_TARGET_PLACE_ID_REQUIRED');
@@ -4432,7 +4441,7 @@ export async function persistRankScanSnapshot(
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
-      await lockScanJobLease(connection, companyId, 'seo_scan', lease);
+      const finishedJob = await lockScanJobLease(connection, companyId, 'seo_scan', lease);
       const [companies]: any = await connection.query(
         'SELECT google_place_id FROM companies WHERE id = ? LIMIT 1 FOR UPDATE', [companyId]);
       if (!companies.length || (companies[0].google_place_id?.trim() || null) !== targetPlaceId) {
@@ -4463,6 +4472,7 @@ export async function persistRankScanSnapshot(
         [values]);
       await connection.query('UPDATE company_profiles_data SET data_payload = ? WHERE company_id = ?',
         [JSON.stringify(updated), companyId]);
+      if (finishedJob) await writeJobTransition(connection, finishedJob);
       await connection.commit();
       return updated;
     } catch (err: any) {
@@ -4474,7 +4484,7 @@ export async function persistRankScanSnapshot(
     }
   }
   assertNotProductionFallback('persistRankScanSnapshot');
-  assertMemoryScanLease(companyId, 'seo_scan', lease);
+  const finishedJob = assertMemoryScanLease(companyId, 'seo_scan', lease);
   const company = inMemoryCompanies.find((c) => c.id === companyId);
   if (!company || (company.google_place_id?.trim() || null) !== targetPlaceId) return null;
   const history = inMemoryRankObservations.filter((row) => row.company_id === companyId && row.keyword.trim().toLowerCase() === key);
@@ -4485,6 +4495,7 @@ export async function persistRankScanSnapshot(
   if (inMemoryRankObservations.some((row) => ids.has(row.id))) throw new Error('SEO_DUPLICATE_OBSERVATION');
   inMemoryRankObservations.unshift(...observations);
   inMemoryCompanyData[companyId] = updated;
+  applyMemoryJobTransition(finishedJob);
   return updated;
 }
 
@@ -5397,7 +5408,10 @@ export async function enqueueJob(options: {
 export type JobLease = Pick<DbJobQueue, 'locked_by' | 'attempts'>;
 
 /** Internal worker context. Manual API writes do not carry a queue lease. */
-export type ScanJobLease = JobLease & { jobId: string };
+export type ScanJobOutcome =
+  | { succeeded: true; result: Record<string, any> }
+  | { succeeded: false; error: string; retryable: boolean };
+export type ScanJobLease = JobLease & { jobId: string; outcome: ScanJobOutcome };
 
 function assertScanLeaseRow(row: DbJobQueue | undefined, companyId: string,
   jobType: 'seo_scan' | 'competitor_scan', lease: ScanJobLease): void {
@@ -5407,18 +5421,53 @@ function assertScanLeaseRow(row: DbJobQueue | undefined, companyId: string,
 
 // Lock the job before any company or payload row; reclaim and completion use the same job lock.
 async function lockScanJobLease(connection: mysql.PoolConnection, companyId: string,
-  jobType: 'seo_scan' | 'competitor_scan', lease?: ScanJobLease): Promise<void> {
-  if (!lease) return;
+  jobType: 'seo_scan' | 'competitor_scan', lease?: ScanJobLease): Promise<DbJobQueue | null> {
+  if (!lease) return null;
   const [rows]: any = await connection.query(
-    'SELECT id, company_id, job_type, status, locked_by, attempts FROM job_queue WHERE id = ? FOR UPDATE',
-    [lease.jobId]);
+    'SELECT * FROM job_queue WHERE id = ? FOR UPDATE', [lease.jobId]);
   assertScanLeaseRow(rows[0], companyId, jobType, lease);
+  return prepareScanCompletion(decodeQueueRow(rows[0]), lease);
 }
 
 function assertMemoryScanLease(companyId: string, jobType: 'seo_scan' | 'competitor_scan',
-  lease?: ScanJobLease): void {
-  if (!lease) return;
-  assertScanLeaseRow(inMemoryJobQueue.find((job) => job.id === lease.jobId), companyId, jobType, lease);
+  lease?: ScanJobLease): DbJobQueue | null {
+  if (!lease) return null;
+  const row = inMemoryJobQueue.find((job) => job.id === lease.jobId);
+  assertScanLeaseRow(row, companyId, jobType, lease);
+  return prepareScanCompletion(row!, lease);
+}
+
+function prepareScanCompletion(job: DbJobQueue, lease: ScanJobLease): DbJobQueue {
+  const outcome = lease.outcome;
+  if (!outcome || typeof outcome.succeeded !== 'boolean') throw new Error('SCAN_JOB_OUTCOME_REQUIRED');
+  return JSON.parse(JSON.stringify(outcome.succeeded
+    ? buildJobTransition(job, true, outcome.result, null, false)
+    : buildJobTransition(job, false, null, outcome.error, outcome.retryable)));
+}
+
+function buildJobTransition(job: DbJobQueue, succeeded: boolean, result: Record<string, any> | null,
+  errorMessage: string | null, retryable: boolean): DbJobQueue {
+  const retry = !succeeded && retryable && job.attempts < job.max_attempts;
+  return {
+    ...job, status: succeeded ? 'SUCCEEDED' : retry ? 'RETRY_WAIT' : 'FAILED',
+    result: succeeded ? result : null, error_message: succeeded ? null : errorMessage,
+    scheduled_for: retry ? new Date(Date.now() + job.attempts * 30_000).toISOString() : job.scheduled_for,
+    locked_by: null, locked_at: null, updated_at: new Date().toISOString(),
+  };
+}
+
+async function writeJobTransition(connection: mysql.PoolConnection, updated: DbJobQueue): Promise<void> {
+  const [write] = await connection.query<mysql.ResultSetHeader>(
+    `UPDATE job_queue SET status = ?, result = ?, error_message = ?, scheduled_for = ?,
+       locked_at = NULL, locked_by = NULL, updated_at = NOW() WHERE id = ?`,
+    [updated.status, updated.result ? JSON.stringify(updated.result) : null,
+      updated.error_message, new Date(updated.scheduled_for), updated.id]
+  );
+  if (write.affectedRows !== 1) throw new Error('QUEUE_TRANSITION_WRITE_FAILED');
+}
+
+function applyMemoryJobTransition(updated: DbJobQueue | null): void {
+  if (updated) inMemoryJobQueue[inMemoryJobQueue.findIndex(job => job.id === updated.id)] = updated;
 }
 
 
@@ -5533,15 +5582,6 @@ async function finishClaimedJob(
   retryable: boolean
 ): Promise<DbJobQueue | null> {
   if (!lease?.locked_by || !Number.isSafeInteger(lease.attempts) || lease.attempts < 1) return null;
-  const transition = (job: DbJobQueue): DbJobQueue => {
-    const retry = !succeeded && retryable && job.attempts < job.max_attempts;
-    return {
-      ...job, status: succeeded ? 'SUCCEEDED' : retry ? 'RETRY_WAIT' : 'FAILED',
-      result: succeeded ? result : null, error_message: succeeded ? null : errorMessage,
-      scheduled_for: retry ? new Date(Date.now() + job.attempts * 30_000).toISOString() : job.scheduled_for,
-      locked_by: null, locked_at: null, updated_at: new Date().toISOString(),
-    };
-  };
   const db = await getDbPool();
   if (db) {
     const connection = await db.getConnection();
@@ -5552,13 +5592,8 @@ async function finishClaimedJob(
         await connection.rollback();
         return null;
       }
-      const updated = transition(decodeQueueRow(rows[0]));
-      await connection.query(
-        `UPDATE job_queue SET status = ?, result = ?, error_message = ?, scheduled_for = ?,
-           locked_at = NULL, locked_by = NULL, updated_at = NOW() WHERE id = ?`,
-        [updated.status, updated.result ? JSON.stringify(updated.result) : null,
-          updated.error_message, new Date(updated.scheduled_for), jobId]
-      );
+      const updated = buildJobTransition(decodeQueueRow(rows[0]), succeeded, result, errorMessage, retryable);
+      await writeJobTransition(connection, updated);
       await connection.commit();
       return updated;
     } catch (err: any) {
@@ -5572,7 +5607,7 @@ async function finishClaimedJob(
   assertNotProductionFallback('finishClaimedJob');
   const index = inMemoryJobQueue.findIndex((job) => job.id === jobId);
   if (index < 0 || !matchesJobLease(inMemoryJobQueue[index], lease)) return null;
-  const updated = transition(inMemoryJobQueue[index]);
+  const updated = buildJobTransition(inMemoryJobQueue[index], succeeded, result, errorMessage, retryable);
   inMemoryJobQueue[index] = updated;
   return JSON.parse(JSON.stringify(updated));
 }
