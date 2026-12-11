@@ -1,5 +1,6 @@
 import {
   claimNextJob,
+  getJobById,
   completeJob,
   failJob,
   getCompanyById,
@@ -44,10 +45,26 @@ export interface QueueTickSummary {
 export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
   const { id: jobId, job_type: jobType, company_id: companyId, payload } = job;
 
+  const lostLease = (): JobExecutionResult => ({ jobId, jobType, status: 'SKIPPED', error: 'JOB_LEASE_LOST' });
+  if (job.status !== 'RUNNING' || !job.locked_by || !Number.isSafeInteger(job.attempts) || job.attempts < 1) {
+    return lostLease();
+  }
+  const lease = { locked_by: job.locked_by, attempts: job.attempts };
+  const currentJob = await getJobById(jobId);
+  if (!currentJob || currentJob.status !== 'RUNNING' ||
+      currentJob.locked_by !== lease.locked_by || currentJob.attempts !== lease.attempts) return lostLease();
+  const failClaimed = async (error: string, retryable: boolean) => {
+    if (!await failJob(jobId, error, retryable, lease)) throw new Error('JOB_LEASE_LOST');
+  };
+  const completeClaimed = async (result: Record<string, any>) => {
+    if (!await completeJob(jobId, result, lease)) throw new Error('JOB_LEASE_LOST');
+  };
+
+  try {
   // Emergency kill switch safety gate
   if (isGlobalEmergencyStopActive()) {
     console.warn(`[JobQueue] Job ${jobId} execution BLOCKED: Global Emergency Kill Switch is ACTIVE.`);
-    await failJob(jobId, 'BLOCKED_BY_GLOBAL_EMERGENCY_STOP', true);
+    await failClaimed('BLOCKED_BY_GLOBAL_EMERGENCY_STOP', true);
     return {
       jobId,
       jobType,
@@ -56,27 +73,26 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
     };
   }
 
-  try {
     switch (jobType) {
       case 'publishing': {
         const postId = payload?.postId;
         if (!postId) {
-          await failJob(jobId, 'INVALID_PAYLOAD: Missing postId for publishing job', false);
+          await failClaimed('INVALID_PAYLOAD: Missing postId for publishing job', false);
           return { jobId, jobType, status: 'FAILED', error: 'Missing postId' };
         }
         const post = await getPostById(postId);
         if (!post || post.company_id !== companyId) {
-          await failJob(jobId, `POST_NOT_FOUND: Post ${postId} does not exist`, false);
+          await failClaimed(`POST_NOT_FOUND: Post ${postId} does not exist`, false);
           return { jobId, jobType, status: 'FAILED', error: 'Post not found' };
         }
 
         const publishResult = await executePublishingJob(post);
         if (publishResult.overallStatus === 'PUBLISHED' || publishResult.overallStatus === 'SKIPPED_ALREADY_PUBLISHED') {
-          await completeJob(jobId, publishResult);
+          await completeClaimed(publishResult);
           return { jobId, jobType, status: 'SUCCEEDED', result: publishResult };
         } else {
           const isRetryable = publishResult.platformResults.some((r) => r.errorType === 'RETRYABLE');
-          await failJob(jobId, publishResult.message || 'Publishing failed', isRetryable);
+          await failClaimed(publishResult.message || 'Publishing failed', isRetryable);
           return { jobId, jobType, status: 'FAILED', error: publishResult.message };
         }
       }
@@ -85,7 +101,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const keyword = typeof payload?.keyword === 'string' ? payload.keyword.trim() : '';
 
         if (!keyword) {
-          await failJob(jobId, 'INVALID_PAYLOAD: Missing keyword for SEO scan', false);
+          await failClaimed('INVALID_PAYLOAD: Missing keyword for SEO scan', false);
           return { jobId, jobType, status: 'FAILED', error: 'Missing keyword' };
         }
 
@@ -100,19 +116,19 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const provider = resolveRankProvider(creds);
         if (!provider.isConfigured(creds)) {
           const error = 'SEO_PROVIDER_NOT_CONFIGURED';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
         if (!company) {
           const error = 'SEO_COMPANY_NOT_FOUND';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
 
         const placeId = company.google_place_id?.trim() || null;
         if (!placeId) {
           const error = 'SEO_TARGET_PLACE_ID_REQUIRED';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
         const before = await getCompanyDataPayload(companyId);
@@ -127,7 +143,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const center = resolveCenterCoordinates(city, parseCoordinate(payload?.centerLat), parseCoordinate(payload?.centerLng));
         if (!center) {
           const error = 'SEO_LOCATION_NOT_RESOLVED';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
         const { lat: centerLat, lng: centerLng } = center;
@@ -135,7 +151,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         if (gridCoords.some((coord) => !Number.isFinite(coord.lat) || !Number.isFinite(coord.lng) ||
             Math.abs(coord.lat) > 90 || Math.abs(coord.lng) > 180)) {
           const error = 'SEO_GRID_OUT_OF_BOUNDS';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
 
@@ -175,7 +191,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           });
           if (!stored) {
             const error = 'SEO_SCAN_SNAPSHOT_CHANGED';
-            await failJob(jobId, error, false);
+            await failClaimed(error, false);
             return { jobId, jobType, status: 'FAILED', error };
           }
         }
@@ -183,11 +199,11 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         if (scanResult.status === 'FAILED' || scanResult.status === 'UNAVAILABLE' ||
             !scanResult.observations?.some((obs) => obs.status === 'LIVE' || obs.status === 'VERIFIED')) {
           const error = 'SEO_SCAN_NO_VERIFIED_OBSERVATIONS';
-          await failJob(jobId, error, true);
+          await failClaimed(error, true);
           return { jobId, jobType, status: 'FAILED', error, result: scanResult };
         }
 
-        await completeJob(jobId, scanResult);
+        await completeClaimed(scanResult);
         return { jobId, jobType, status: 'SUCCEEDED', result: scanResult };
       }
 
@@ -195,7 +211,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const competitorId = typeof payload?.competitorId === 'string' ? payload.competitorId.trim() : '';
         if (!competitorId) {
           const error = 'COMPETITOR_ID_REQUIRED';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
 
@@ -206,7 +222,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           : null;
         if (!company || !tracked || typeof tracked.name !== 'string' || !tracked.name.trim()) {
           const error = 'TRACKED_COMPETITOR_NOT_FOUND';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
         const expectedSnapshot = JSON.stringify(tracked);
@@ -224,7 +240,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const provider = resolveCompetitorProvider(googleCreds, serpCreds);
         if (provider.providerName === 'unconfigured') {
           const error = 'COMPETITOR_PROVIDER_NOT_CONFIGURED';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
 
@@ -246,7 +262,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           : null;
         if (!current || JSON.stringify(current) !== expectedSnapshot) {
           const error = 'TRACKED_COMPETITOR_CHANGED';
-          await failJob(jobId, error, false);
+          await failClaimed(error, false);
           return { jobId, jobType, status: 'FAILED', error };
         }
 
@@ -261,7 +277,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           if (!Number.isFinite(observedAt) ||
               (Number.isFinite(lastObservedAt) && observedAt < lastObservedAt)) {
             const error = 'COMPETITOR_OBSERVATION_STALE_OR_INVALID';
-            await failJob(jobId, error, false);
+            await failClaimed(error, false);
             return { jobId, jobType, status: 'FAILED', error };
           }
 
@@ -309,18 +325,18 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           }, observation);
           if (snapshotStatus !== 'UPDATED') {
             const error = snapshotStatus === 'CHANGED' ? 'TRACKED_COMPETITOR_CHANGED' : 'COMPETITOR_SNAPSHOT_CONFLICT';
-            await failJob(jobId, error, snapshotStatus === 'CONFLICT');
+            await failClaimed(error, snapshotStatus === 'CONFLICT');
             return { jobId, jobType, status: 'FAILED', error };
           }
         }
 
         if (!verified) {
           const error = 'COMPETITOR_SCAN_NO_VERIFIED_OBSERVATION';
-          await failJob(jobId, error, true);
+          await failClaimed(error, true);
           return { jobId, jobType, status: 'FAILED', error, result: obsResult };
         }
 
-        await completeJob(jobId, obsResult);
+        await completeClaimed(obsResult);
         return { jobId, jobType, status: 'SUCCEEDED', result: obsResult };
       }
 
@@ -338,7 +354,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           company?.city || 'Local Area',
           evidence
         );
-        await completeJob(jobId, {
+        await completeClaimed({
           summary,
           evidenceCounts: { reviews: reviews.length, leads: leads.length },
         });
@@ -350,7 +366,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const leads = await getAllLeads(companyId);
         const lead = leads.find((l) => l.id === leadId);
         if (!lead) {
-          await failJob(jobId, `LEAD_NOT_FOUND: Lead ${leadId} not found`, false);
+          await failClaimed(`LEAD_NOT_FOUND: Lead ${leadId} not found`, false);
           return { jobId, jobType, status: 'FAILED', error: 'Lead not found' };
         }
         const outcome = {
@@ -360,19 +376,21 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           nurtureAction: lead.stage === 'new' ? 'SEND_WELCOME_WHATSAPP' : 'FOLLOW_UP_REMINDER',
           evaluatedAt: new Date().toISOString(),
         };
-        await completeJob(jobId, outcome);
+        await completeClaimed(outcome);
         return { jobId, jobType, status: 'SUCCEEDED', result: outcome };
       }
 
       default: {
         console.warn(`[JobQueue] Unknown job type encountered: ${jobType}`);
-        await failJob(jobId, `UNSUPPORTED_JOB_TYPE: ${jobType}`, false);
+        await failClaimed(`UNSUPPORTED_JOB_TYPE: ${jobType}`, false);
         return { jobId, jobType, status: 'FAILED', error: `Unsupported job type: ${jobType}` };
       }
     }
   } catch (err: any) {
+    if (err?.message === 'JOB_LEASE_LOST') return lostLease();
     console.error(`[JobQueue] Error executing job ${jobId}:`, err?.message);
-    await failJob(jobId, err?.message || 'Unexpected job execution error', true);
+    const failed = await failJob(jobId, err?.message || 'Unexpected job execution error', true, lease);
+    if (!failed) return lostLease();
     return { jobId, jobType, status: 'FAILED', error: err?.message };
   }
 }
