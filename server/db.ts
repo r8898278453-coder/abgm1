@@ -1811,6 +1811,58 @@ export async function saveCompanyDataPayload(companyId: string, payload: any): P
 }
 
 /**
+ * Merge a synchronous mutation into the latest tenant payload under a row lock.
+ * Null means the caller rejected the mutation; no data is committed.
+ */
+export async function mutateCompanyDataPayload(
+  companyId: string,
+  mutate: (current: DbCompanyData) => DbCompanyData | null,
+  createIfMissing = true
+): Promise<DbCompanyData | null> {
+  const blank = (): DbCompanyData => ({
+    company_id: companyId, growth_score: null, audit_items: [], reviews: [], keywords: [],
+    competitors: [], posts: [], campaigns: [], autonomous_actions: [],
+  });
+  const db = await getDbPool();
+  if (db) {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      if (createIfMissing) {
+        await connection.query(
+          'INSERT INTO company_profiles_data (company_id, data_payload) VALUES (?, ?) ON DUPLICATE KEY UPDATE company_id = company_id',
+          [companyId, JSON.stringify(blank())]);
+      }
+      const [rows]: any = await connection.query(
+        'SELECT data_payload FROM company_profiles_data WHERE company_id = ? LIMIT 1 FOR UPDATE',
+        [companyId]);
+      const updated = rows.length ? mutate(JSON.parse(rows[0].data_payload)) : null;
+      if (!updated) {
+        await connection.rollback();
+        return null;
+      }
+      await connection.query('UPDATE company_profiles_data SET data_payload = ? WHERE company_id = ?',
+        [JSON.stringify(updated), companyId]);
+      await connection.commit();
+      return updated;
+    } catch (err: any) {
+      try { await connection.rollback(); } catch {}
+      handleDbError('mutateCompanyDataPayload', err);
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+  assertNotProductionFallback('mutateCompanyDataPayload');
+  const current = inMemoryCompanyData[companyId];
+  if (!current && !createIfMissing) return null;
+  // Clone before invoking the callback so a rejected mutation cannot alter the stored object.
+  const updated = mutate(current ? JSON.parse(JSON.stringify(current)) : blank());
+  if (updated) inMemoryCompanyData[companyId] = updated;
+  return updated;
+}
+
+/**
  * Update only a tracked competitor, without replacing a stale copy of the tenant payload.
  * The expected snapshot prevents a late worker from overwriting a newer edit or refresh.
  */
