@@ -95,7 +95,7 @@ export const CANONICAL_EXPECTED_INDEXES: Record<string, string[]> = {
   schema_migrations: ['PRIMARY', 'migration_name'],
   schema_migrations_lock: ['PRIMARY'],
   system_settings: ['PRIMARY'],
-  job_queue: ['PRIMARY', 'idx_jq_status_sched', 'idx_jq_company'],
+  job_queue: ['PRIMARY', 'idx_jq_status_sched', 'idx_jq_company', 'uq_jq_company_idempotency'],
 };
 
 // Canonical List of Expected Critical Table Constraints
@@ -109,7 +109,7 @@ export const CANONICAL_EXPECTED_CONSTRAINTS: Record<string, string[]> = {
   schema_migrations: ['PRIMARY', 'migration_name'],
   schema_migrations_lock: ['PRIMARY'],
   system_settings: ['PRIMARY'],
-  job_queue: ['PRIMARY'],
+  job_queue: ['PRIMARY', 'uq_jq_company_idempotency'],
 };
 
 // Canonical, runtime-independent SHA-256 checksums for each schema migration
@@ -121,6 +121,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '005_system_settings_and_metadata_schema': '05c541e1ab362e666710c11656b7e278a92a2a10389e10a3bc736b653506eb22',
   '006_durable_job_queue_and_campaign_binding': 'dd6a1f67d4eabf850c26127dbb75fc4a55116f278ed5f52dfeeae0e6c587097d',
   '007_rank_observation_identity': 'acfb51b541f38b2863753c35d1d03d285b59792bb9cffb56e3393628f4123f0d',
+  '008_job_queue_tenant_idempotency': '8fe066ba6456242c12df2bda98e730a0ee41866342d7adc6cf6a98c804fce4ca',
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -725,6 +726,29 @@ export const MIGRATIONS: MigrationDefinition[] = [
       if (!columns.length) {
         await db.query('ALTER TABLE rank_observations ADD COLUMN target_place_id VARCHAR(128) DEFAULT NULL AFTER keyword');
       }
+    },
+  },
+  {
+    name: '008_job_queue_tenant_idempotency',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['008_job_queue_tenant_idempotency'],
+    up: async (db) => {
+      const [indexRows]: any = await db.query(
+        "SELECT COLUMN_NAME, NON_UNIQUE FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'job_queue' AND INDEX_NAME = 'uq_jq_company_idempotency' ORDER BY SEQ_IN_INDEX"
+      );
+      if (indexRows.length) {
+        if (indexRows.length !== 2 || indexRows[0].COLUMN_NAME !== 'company_id' ||
+            indexRows[1].COLUMN_NAME !== 'idempotency_key' ||
+            indexRows.some((row: any) => Number(row.NON_UNIQUE) !== 0)) {
+          throw new Error('QUEUE_IDEMPOTENCY_INDEX_INVALID');
+        }
+        return;
+      }
+      // Do not silently erase or rewrite existing job history.
+      const [duplicates]: any = await db.query(
+        'SELECT 1 FROM job_queue WHERE idempotency_key IS NOT NULL GROUP BY company_id, idempotency_key HAVING COUNT(*) > 1 LIMIT 1'
+      );
+      if (duplicates.length) throw new Error('QUEUE_IDEMPOTENCY_DUPLICATES_REQUIRE_RECONCILIATION');
+      await db.query('ALTER TABLE job_queue ADD UNIQUE KEY uq_jq_company_idempotency (company_id, idempotency_key)');
     },
   },
 ];
