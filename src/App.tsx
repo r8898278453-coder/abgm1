@@ -443,8 +443,6 @@ export default function App() {
         business,
         growth_score: growthScore,
         audit_items: auditItems,
-        keywords,
-        competitors,
         campaigns,
         autonomous_actions: actions,
         knowledge_base: {
@@ -740,20 +738,16 @@ export default function App() {
     setCompetitors(res.competitors);
   };
 
-  const handleDeleteKeyword = async (kwId: string) => {
-    const updatedKeywords = keywords.filter((k) => k.id !== kwId);
-    setKeywords(updatedKeywords);
-    if (activeCompanyId) {
-      try {
-        await saveCompanyData(activeCompanyId, {
-          business,
-          keywords: updatedKeywords,
-          competitors,
-        });
-      } catch (err) {
-        console.warn('Failed to persist keyword deletion to MySQL:', err);
-      }
-    }
+  const handleDeleteKeyword = async (kwId: string): Promise<void> => {
+    const companyId = activeCompanyId;
+    if (!companyId) throw new Error('Select a company first.');
+    const res = await apiRequest<{ success: boolean; keywords: KeywordRank[]; error?: string }>(
+      `/api/companies/${encodeURIComponent(companyId)}/keywords/${encodeURIComponent(kwId)}`,
+      { method: 'DELETE' }
+    );
+    if (!res.success || !Array.isArray(res.keywords)) throw new Error(res.error || 'Keyword deletion was not confirmed.');
+    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during deletion.');
+    setKeywords(res.keywords);
   };
 
   const handleApproveAction = (actionId: string) => {
