@@ -1420,7 +1420,8 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           INDEX idx_jq_status_sched (status, scheduled_for),
           INDEX idx_jq_company (company_id),
-          INDEX idx_jq_idempotency (idempotency_key)
+          INDEX idx_jq_idempotency (idempotency_key),
+          UNIQUE KEY uq_jq_company_idempotency (company_id, idempotency_key)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
 
@@ -5271,6 +5272,22 @@ export async function getAutonomousAuditLogsByCompany(
 
 // ---------------- PERSISTENT JOB QUEUE (HOSTINGER SHARED-SAFE WORKER ENGINE) ---------------- //
 
+function queueInputError(code: string, statusCode = 400): Error {
+  return Object.assign(new Error(code), { statusCode, code });
+}
+
+// JSON object key order is not part of a job's identity. Array order is.
+function canonicalQueuePayload(value: any): string {
+  const sortKeys = (item: any): any => {
+    if (Array.isArray(item)) return item.map(sortKeys);
+    if (item !== null && typeof item === 'object') {
+      return Object.fromEntries(Object.keys(item).sort().map((key) => [key, sortKeys(item[key])]));
+    }
+    return item;
+  };
+  return JSON.stringify(sortKeys(value));
+}
+
 export async function enqueueJob(options: {
   company_id: string;
   job_type: string;
@@ -5279,71 +5296,95 @@ export async function enqueueJob(options: {
   scheduled_for?: string;
   max_attempts?: number;
 }): Promise<DbJobQueue> {
-  const scheduledTime = options.scheduled_for || new Date().toISOString();
-  const maxAttempts = options.max_attempts || 3;
+  if (typeof options.company_id !== 'string' || !options.company_id.trim() ||
+      options.company_id.length > 64 || typeof options.job_type !== 'string' ||
+      !options.job_type.trim() || options.job_type.length > 64) {
+    throw queueInputError('INVALID_JOB_SCOPE_OR_TYPE');
+  }
+  if (!options.payload || typeof options.payload !== 'object' || Array.isArray(options.payload)) {
+    throw queueInputError('INVALID_JOB_PAYLOAD');
+  }
+  let payload: Record<string, any>;
+  try {
+    payload = JSON.parse(JSON.stringify(options.payload));
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('INVALID_JOB_PAYLOAD');
+  } catch {
+    throw queueInputError('INVALID_JOB_PAYLOAD');
+  }
+  const key = options.idempotency_key == null ? null : options.idempotency_key;
+  if (key !== null && (typeof key !== 'string' || !key.trim() || key.length > 128 || key !== key.trim())) {
+    throw queueInputError('INVALID_JOB_IDEMPOTENCY_KEY');
+  }
+  const maxAttempts = options.max_attempts ?? 3;
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 2147483647) {
+    throw queueInputError('INVALID_JOB_MAX_ATTEMPTS');
+  }
+  const scheduled = options.scheduled_for == null ? new Date() :
+    typeof options.scheduled_for === 'string' && options.scheduled_for.trim()
+      ? new Date(options.scheduled_for) : new Date(NaN);
+  if (!Number.isFinite(scheduled.getTime())) throw queueInputError('INVALID_JOB_SCHEDULE');
+  const now = new Date().toISOString();
   const newJob: DbJobQueue = {
-    id: `jq_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+    id: `jq_${crypto.randomUUID().replace(/-/g, '')}`,
     company_id: options.company_id,
     job_type: options.job_type,
-    payload: options.payload,
+    payload,
     status: 'QUEUED',
     attempts: 0,
     max_attempts: maxAttempts,
-    idempotency_key: options.idempotency_key || null,
-    scheduled_for: scheduledTime,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    idempotency_key: key,
+    scheduled_for: scheduled.toISOString(),
+    created_at: now,
+    updated_at: now,
+  };
+  const replay = (existing: DbJobQueue): DbJobQueue => {
+    if (existing.job_type !== newJob.job_type ||
+        canonicalQueuePayload(existing.payload) !== canonicalQueuePayload(payload) ||
+        (options.max_attempts != null && Number(existing.max_attempts) !== maxAttempts)) {
+      throw queueInputError('JOB_IDEMPOTENCY_CONFLICT', 409);
+    }
+    // Keep the first request's schedule and current execution state, including retry backoff.
+    return JSON.parse(JSON.stringify(existing));
   };
 
-  try {
-    const db = await getDbPool();
-    if (db) {
-      // Idempotency check: if an idempotency key was supplied, check if job already exists
-      if (options.idempotency_key) {
-        const [existing]: any = await db.query(
-          'SELECT * FROM job_queue WHERE company_id = ? AND idempotency_key = ? LIMIT 1',
-          [options.company_id, options.idempotency_key]
-        );
-        if (existing && existing.length > 0) {
-          const row = existing[0];
-          return {
-            ...row,
-            payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
-            result: typeof row.result === 'string' ? JSON.parse(row.result) : row.result,
-          };
-        }
-      }
-
+  const db = await getDbPool();
+  if (db) {
+    try {
+      // A unique (company_id, idempotency_key) index is the concurrency arbiter.
+      // NULL keys intentionally allow independent jobs.
       await db.query(
         `INSERT INTO job_queue (id, company_id, job_type, payload, status, attempts, max_attempts, idempotency_key, scheduled_for)
          VALUES (?, ?, ?, ?, 'QUEUED', 0, ?, ?, ?)`,
-        [
-          newJob.id,
-          newJob.company_id,
-          newJob.job_type,
-          JSON.stringify(newJob.payload),
-          newJob.max_attempts,
-          newJob.idempotency_key,
-          newJob.scheduled_for,
-        ]
+        [newJob.id, newJob.company_id, newJob.job_type, JSON.stringify(newJob.payload),
+          newJob.max_attempts, newJob.idempotency_key, scheduled]
       );
       return newJob;
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_ENTRY' && key !== null) {
+        const [rows]: any = await db.query(
+          'SELECT * FROM job_queue WHERE company_id = ? AND idempotency_key = ? LIMIT 2',
+          [newJob.company_id, key]
+        );
+        if (rows.length === 1) return replay(decodeQueueRow(rows[0]));
+        if (rows.length > 1) throw new Error('QUEUE_IDEMPOTENCY_DUPLICATES_REQUIRE_RECONCILIATION');
+      }
+      handleDbError('enqueueJob', err);
+      throw err;
     }
-  } catch (err: any) {
-    handleDbError('enqueueJob', err);
   }
 
   assertNotProductionFallback('enqueueJob');
-
-  if (options.idempotency_key) {
+  // Match the case-insensitive key semantics of the default MySQL collation for ordinary keys.
+  if (key !== null) {
+    const fold = (value: string) => value.trimEnd().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
     const existing = inMemoryJobQueue.find(
-      (j) => j.company_id === options.company_id && j.idempotency_key === options.idempotency_key
+      (job) => job.company_id === options.company_id && job.idempotency_key != null &&
+        fold(job.idempotency_key) === fold(key)
     );
-    if (existing) return existing;
+    if (existing) return replay(existing);
   }
-
   inMemoryJobQueue.push(newJob);
-  return newJob;
+  return JSON.parse(JSON.stringify(newJob));
 }
 
 export type JobLease = Pick<DbJobQueue, 'locked_by' | 'attempts'>;
