@@ -70,7 +70,7 @@ import {
   saveRankObservations,
   getLatestKeywordObservations,
   getKeywordObservationHistory,
-  calculateHistoricalTrend,
+  persistRankScanSnapshot,
   saveCompetitorObservation,
   saveCompetitorObservations,
   getCompetitorObservationHistory,
@@ -1814,7 +1814,8 @@ async function performRankScan(
   company: any,
   keyword: string,
   city?: string,
-  rankCreds?: any
+  rankCreds?: any,
+  expectedSnapshot?: string | null
 ): Promise<{
   rank: number | null;
   previousRank: number | null;
@@ -1827,7 +1828,14 @@ async function performRankScan(
   gridRankings: Record<string, number>;
   evidenceNotes: string;
   recommendation?: string;
+  stored: Awaited<ReturnType<typeof persistRankScanSnapshot>>;
 }> {
+  if (expectedSnapshot === undefined) {
+    const before = await getCompanyDataPayload(company.id);
+    const existing = Array.isArray(before?.keywords) ? before.keywords.find((k: any) =>
+      typeof k?.keyword === 'string' && k.keyword.trim().toLowerCase() === keyword.trim().toLowerCase()) : null;
+    expectedSnapshot = existing ? JSON.stringify(existing) : null;
+  }
   const targetCity = (city || company.city || '').trim();
   const centerCoords = resolveCenterCoordinates(targetCity, company.latitude, company.longitude);
 
@@ -1849,7 +1857,7 @@ async function performRankScan(
   const context: RankScanContext = {
     companyId: company.id,
     businessName: company.name,
-    placeId: company.google_place_id,
+    placeId: company.google_place_id?.trim() || undefined,
     keyword: keyword.trim(),
     city: targetCity,
     centerLat: centerCoords.lat,
@@ -1859,34 +1867,6 @@ async function performRankScan(
   };
 
   const scanResult = await provider.scanRankGrid(context, rankCreds);
-
-  // Persist all 9 real observations to relational table
-  if (scanResult.observations && scanResult.observations.length > 0) {
-    await saveRankObservations(
-      scanResult.observations.map((obs) => ({
-        id: obs.id,
-        company_id: obs.companyId,
-        keyword: obs.keyword,
-        target_place_id: obs.targetPlaceId ?? null,
-        latitude: obs.latitude,
-        longitude: obs.longitude,
-        grid_index: obs.gridIndex,
-        grid_label: obs.gridLabel,
-        timestamp: obs.timestamp,
-        provider: obs.provider,
-        position: obs.position,
-        status: obs.status,
-        source_evidence: obs.sourceEvidence,
-        top_competitors_json: scanResult.topCompetitors ? JSON.stringify(scanResult.topCompetitors) : undefined,
-      }))
-    );
-  }
-
-  // Calculate historical trend strictly from stored DB observations
-  const centerObservation = scanResult.observations.find((obs) => obs.gridIndex === 4);
-  const trend = centerObservation
-    ? await calculateHistoricalTrend(company.id, context.keyword, scanResult.overallRank, centerObservation)
-    : { previousRank: null, diff: null, historyCount: 0 };
 
   // Map 9 node observations to gridRankings dictionary for frontend visualizer
   const gridRankings: Record<string, number> = {};
@@ -1899,10 +1879,28 @@ async function performRankScan(
     if (obs.gridIndex === 8) gridRankings.belapur = obs.position || 0;
   });
 
+  const rows = scanResult.observations.map((obs) => ({
+    id: obs.id, company_id: obs.companyId, keyword: obs.keyword,
+    target_place_id: obs.targetPlaceId ?? null, latitude: obs.latitude, longitude: obs.longitude,
+    grid_index: obs.gridIndex, grid_label: obs.gridLabel, timestamp: obs.timestamp,
+    provider: obs.provider, position: obs.position, status: obs.status,
+    source_evidence: obs.sourceEvidence,
+    top_competitors_json: JSON.stringify(scanResult.topCompetitors || []),
+  }));
+  const stored = await persistRankScanSnapshot(company.id, context.keyword, context.placeId || null,
+    expectedSnapshot ?? null, rows, {
+      searchVolume: scanResult.searchVolume, dataClassification: scanResult.status,
+      observations: scanResult.observations, topCompetitors: scanResult.topCompetitors,
+      gridRankings, evidenceNotes: scanResult.evidenceNotes, city: targetCity,
+    });
+  if (!stored) throw Object.assign(new Error('SEO_SCAN_SNAPSHOT_CHANGED'), { statusCode: 409, code: 'SEO_SCAN_SNAPSHOT_CHANGED' });
+  const entry = stored.keywords.find((k: any) => k.keyword.trim().toLowerCase() === context.keyword.toLowerCase());
+  if (!entry) throw new Error('SEO_SNAPSHOT_NOT_FOUND');
   return {
-    rank: scanResult.overallRank,
-    previousRank: trend.previousRank,
-    diff: trend.diff,
+    stored,
+    rank: entry.rank,
+    previousRank: entry.previousRank,
+    diff: entry.diff,
     searchVolume: scanResult.searchVolume,
     dataClassification: scanResult.status,
     provider: scanResult.provider,
@@ -1949,49 +1947,11 @@ app.post('/api/companies/:id/rank-radar/scan', validateBody(rankScanSchema), asy
 
     const scanResult = await performRankScan(company, keyword, city, rankCredentials);
 
-    // Persist into company profile payload
-    const payload = (await getCompanyDataPayload(id)) || { keywords: [], competitors: [] };
-    if (!Array.isArray(payload.keywords)) payload.keywords = [];
-    if (!Array.isArray(payload.competitors)) payload.competitors = [];
-
-    const existingIndex = payload.keywords.findIndex(
-      (k: any) => (k.keyword || '').toLowerCase().trim() === keyword.toLowerCase().trim()
-    );
-
-    const newKeywordEntry = {
-      id: existingIndex >= 0 ? payload.keywords[existingIndex].id : `kw_${crypto.randomUUID().slice(0, 8)}`,
-      keyword: keyword.trim(),
-      rank: scanResult.rank,
-      previousRank: scanResult.previousRank,
-      diff: scanResult.diff,
-      searchVolume: scanResult.searchVolume,
-      dataClassification: scanResult.dataClassification,
-      provider: scanResult.provider,
-      lastScannedAt: new Date().toISOString(),
-      observations: scanResult.observations,
-      topCompetitors: scanResult.topCompetitors,
-      gridRankings: scanResult.gridRankings,
-      evidenceNotes: scanResult.evidenceNotes,
-    };
-
-    if (existingIndex >= 0) {
-      payload.keywords[existingIndex] = newKeywordEntry;
-    } else {
-      payload.keywords.unshift(newKeywordEntry);
-    }
-
-    // Search-result listings remain scan evidence, not automatically verified tracked competitors.
-    // Competitor tracking requires its own identity and observation lifecycle.
-
-    await saveCompanyDataPayload(id, payload);
-
+    const stored = scanResult.stored!;
+    const entry = stored.keywords.find((k: any) => k.keyword.trim().toLowerCase() === keyword.trim().toLowerCase());
     res.json({
-      success: true,
-      keyword: newKeywordEntry,
-      keywords: payload.keywords,
-      competitors: payload.competitors,
-      observations: scanResult.observations,
-      recommendation: scanResult.recommendation,
+      success: true, keyword: entry, keywords: stored.keywords, competitors: stored.competitors || [],
+      observations: scanResult.observations, recommendation: scanResult.recommendation,
     });
   } catch (err: any) {
     const status = err?.statusCode || (err?.code === 'LOCATION_NOT_RESOLVED' ? 422 : 500);
@@ -2028,33 +1988,22 @@ app.post('/api/companies/:id/rank-radar/refresh-all', async (req, res) => {
 
     const rankCredentials = await resolveCompanyRankCredentials(id);
 
-    const updatedKeywords: any[] = [];
-
+    let verifiedCount = 0, unavailableCount = 0;
+    const failures: Array<{ keyword: string; error: string }> = [];
     for (const kw of payload.keywords) {
-      const scanResult = await performRankScan(company, kw.keyword, company.city, rankCredentials);
-      updatedKeywords.push({
-        ...kw,
-        previousRank: scanResult.previousRank,
-        diff: scanResult.diff,
-        rank: scanResult.rank,
-        searchVolume: scanResult.searchVolume,
-        dataClassification: scanResult.dataClassification,
-        provider: scanResult.provider,
-        lastScannedAt: new Date().toISOString(),
-        observations: scanResult.observations,
-        topCompetitors: scanResult.topCompetitors,
-        gridRankings: scanResult.gridRankings,
-        evidenceNotes: scanResult.evidenceNotes,
-      });
+      try {
+        const result = await performRankScan(company, kw.keyword, kw.city || company.city, rankCredentials, JSON.stringify(kw));
+        if (result.dataClassification === 'LIVE' || result.dataClassification === 'VERIFIED' || result.dataClassification === 'PARTIAL') verifiedCount++;
+        else unavailableCount++;
+      } catch (err: any) {
+        failures.push({ keyword: kw.keyword, error: err?.message || 'Scan failed' });
+      }
     }
-
-    payload.keywords = updatedKeywords;
-    await saveCompanyDataPayload(id, payload);
-
+    const latest = await getCompanyDataPayload(id);
     res.json({
-      success: true,
-      message: `Refreshed rank radar for ${updatedKeywords.length} keywords.`,
-      keywords: payload.keywords,
+      success: true, attemptedCount: payload.keywords.length, verifiedCount, unavailableCount, failedCount: failures.length, failures,
+      message: `Observed: ${verifiedCount}/${payload.keywords.length}. Unavailable: ${unavailableCount}. Failed: ${failures.length}.`,
+      keywords: latest?.keywords || [],
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Refresh all ranks failed' });
