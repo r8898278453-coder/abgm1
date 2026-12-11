@@ -4294,6 +4294,136 @@ export async function saveRankObservations(
   }
 }
 
+/**
+ * Commit a rank scan and its dashboard record together, without replacing unrelated tenant data.
+ * The expected keyword snapshot and tracked Place ID fence late scans.
+ */
+export async function persistRankScanSnapshot(
+  companyId: string,
+  keyword: string,
+  targetPlaceId: string | null,
+  expectedSnapshot: string | null,
+  observations: DbRankObservation[],
+  patch: Record<string, unknown>
+): Promise<DbCompanyData | null> {
+  const key = keyword.trim().toLowerCase();
+  if (!key || !observations.length) throw new Error('SEO_EMPTY_SCAN');
+  const timestamp = observations[0].timestamp;
+  const provider = observations[0].provider;
+  const center = observations.find((row) => row.grid_index === 4);
+  const seen = new Set<number>();
+  const ids = new Set<string>();
+  for (const row of observations) {
+    if (row.company_id !== companyId || row.keyword.trim().toLowerCase() !== key ||
+        (row.target_place_id ?? null) !== targetPlaceId || row.timestamp !== timestamp ||
+        row.provider !== provider || !Number.isFinite(Date.parse(row.timestamp)) ||
+        !Number.isInteger(row.grid_index) || row.grid_index < 0 || row.grid_index > 8 ||
+        seen.has(row.grid_index) || !row.id || ids.has(row.id) ||
+        !Number.isFinite(row.latitude) || Math.abs(row.latitude) > 90 ||
+        !Number.isFinite(row.longitude) || Math.abs(row.longitude) > 180 ||
+        !['LIVE', 'VERIFIED', 'FAILED', 'UNAVAILABLE'].includes(row.status) ||
+        (row.position !== null && (!Number.isSafeInteger(row.position) || row.position <= 0 ||
+          !targetPlaceId || !['LIVE', 'VERIFIED'].includes(row.status)))) {
+      throw new Error('SEO_INVALID_OBSERVATION_SCOPE');
+    }
+    seen.add(row.grid_index);
+    ids.add(row.id);
+  }
+  const rank = center && ['LIVE', 'VERIFIED'].includes(center.status) ? center.position : null;
+  const merge = (payload: DbCompanyData | null, previous: DbRankObservation | null): DbCompanyData | null => {
+    const base = payload || {
+      company_id: companyId, growth_score: null, audit_items: [], reviews: [], keywords: [],
+      competitors: [], posts: [], campaigns: [], autonomous_actions: [],
+    };
+    const keywords = Array.isArray(base.keywords) ? [...base.keywords] : [];
+    const index = keywords.findIndex((k) => typeof k?.keyword === 'string' && k.keyword.trim().toLowerCase() === key);
+    const existing = index >= 0 ? keywords[index] : null;
+    if ((existing ? JSON.stringify(existing) : null) !== expectedSnapshot) return null;
+    const oldTime = Date.parse(existing?.lastScannedAt || '');
+    if (Number.isFinite(oldTime) && Date.parse(timestamp) < oldTime) return null;
+    const previousPosition = previous?.position == null ? null : Number(previous.position);
+    const previousRank = center && previous && targetPlaceId &&
+      previous.target_place_id === targetPlaceId && previous.provider === center.provider &&
+      ['LIVE', 'VERIFIED'].includes(previous.status) &&
+      Math.abs(Number(previous.latitude) - center.latitude) < 0.000001 &&
+      Math.abs(Number(previous.longitude) - center.longitude) < 0.000001 &&
+      Date.parse(previous.timestamp) < Date.parse(timestamp) &&
+      previousPosition !== null && Number.isSafeInteger(previousPosition) && previousPosition > 0
+      ? previousPosition : null;
+    const entry = {
+      ...existing, ...patch, id: existing?.id || `kw_${crypto.randomUUID().replace(/-/g, '')}`,
+      keyword: keyword.trim(), rank, previousRank,
+      diff: rank !== null && previousRank !== null ? previousRank - rank : null,
+      targetPlaceId, provider, lastScannedAt: timestamp,
+    };
+    if (index >= 0) keywords[index] = entry;
+    else keywords.unshift(entry);
+    return { ...base, keywords };
+  };
+  const values = observations.map((row) => [
+    row.id, companyId, keyword.trim(), targetPlaceId, row.latitude, row.longitude,
+    row.grid_index, row.grid_label ?? null, new Date(timestamp), provider,
+    row.position, row.status, row.source_evidence ?? null, row.top_competitors_json ?? null,
+  ]);
+  const db = await getDbPool();
+  if (db) {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [companies]: any = await connection.query(
+        'SELECT google_place_id FROM companies WHERE id = ? LIMIT 1 FOR UPDATE', [companyId]);
+      if (!companies.length || (companies[0].google_place_id?.trim() || null) !== targetPlaceId) {
+        await connection.rollback();
+        return null;
+      }
+      await connection.query(
+        'INSERT INTO company_profiles_data (company_id, data_payload) VALUES (?, ?) ON DUPLICATE KEY UPDATE company_id = company_id',
+        [companyId, JSON.stringify({ company_id: companyId, keywords: [] })]);
+      const [rows]: any = await connection.query(
+        'SELECT data_payload FROM company_profiles_data WHERE company_id = ? LIMIT 1 FOR UPDATE', [companyId]);
+      const [previousRows]: any = await connection.query(
+        `SELECT * FROM rank_observations WHERE company_id = ? AND keyword = ? AND grid_index = 4
+         AND timestamp = (SELECT MAX(timestamp) FROM rank_observations WHERE company_id = ? AND keyword = ?)`,
+        [companyId, keyword.trim(), companyId, keyword.trim()]);
+      const previous = previousRows.length === 1 ? {
+        ...previousRows[0], timestamp: previousRows[0].timestamp instanceof Date
+          ? previousRows[0].timestamp.toISOString() : String(previousRows[0].timestamp),
+      } : null;
+      const updated = merge(JSON.parse(rows[0].data_payload), previous);
+      if (!updated) {
+        await connection.rollback();
+        return null;
+      }
+      await connection.query(
+        `INSERT INTO rank_observations (id, company_id, keyword, target_place_id, latitude, longitude,
+          grid_index, grid_label, timestamp, provider, position, status, source_evidence, top_competitors_json) VALUES ?`,
+        [values]);
+      await connection.query('UPDATE company_profiles_data SET data_payload = ? WHERE company_id = ?',
+        [JSON.stringify(updated), companyId]);
+      await connection.commit();
+      return updated;
+    } catch (err: any) {
+      try { await connection.rollback(); } catch {}
+      handleDbError('persistRankScanSnapshot', err);
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+  assertNotProductionFallback('persistRankScanSnapshot');
+  const company = inMemoryCompanies.find((c) => c.id === companyId);
+  if (!company || (company.google_place_id?.trim() || null) !== targetPlaceId) return null;
+  const history = inMemoryRankObservations.filter((row) => row.company_id === companyId && row.keyword.trim().toLowerCase() === key);
+  const latest = history.map((row) => row.timestamp).sort().pop();
+  const previousRows = history.filter((row) => row.timestamp === latest && row.grid_index === 4);
+  const updated = merge(inMemoryCompanyData[companyId] || null, previousRows.length === 1 ? previousRows[0] : null);
+  if (!updated) return null;
+  if (inMemoryRankObservations.some((row) => ids.has(row.id))) throw new Error('SEO_DUPLICATE_OBSERVATION');
+  inMemoryRankObservations.unshift(...observations);
+  inMemoryCompanyData[companyId] = updated;
+  return updated;
+}
+
 export async function getLatestKeywordObservations(
   companyId: string,
   keyword?: string
