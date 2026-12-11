@@ -41,13 +41,16 @@ function isObserved(status?: string) {
   return status === 'LIVE' || status === 'VERIFIED';
 }
 
-function observedPosition(position: number | null | undefined, status?: string): number | null {
+export function observedPosition(position: number | null | undefined, status?: string): number | null {
   return isObserved(status) && typeof position === 'number' && Number.isSafeInteger(position) && position > 0 ? position : null;
 }
 
-function centerRank(keyword: KeywordRank): number | null {
-  const node = keyword.observations?.find((o) => o.gridIndex === 4);
-  return observedPosition(node?.position, node?.status);
+export function centerRank(keyword: KeywordRank): number | null {
+  const nodes = keyword.observations?.filter((o) => o.gridIndex === 4) || [];
+  if (nodes.length !== 1) return null;
+  const node = nodes[0];
+  if (!keyword.targetPlaceId || node.targetPlaceId !== keyword.targetPlaceId) return null;
+  return observedPosition(node.position, node.status);
 }
 
 export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
@@ -144,8 +147,10 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
       label: obs?.gridLabel || label,
       lat: obs?.latitude ?? null,
       lng: obs?.longitude ?? null,
-      position: observedPosition(obs?.position, obs?.status),
-      status: obs?.status || 'UNAVAILABLE',
+      position: selectedKw?.targetPlaceId && obs?.targetPlaceId === selectedKw.targetPlaceId
+        ? observedPosition(obs?.position, obs?.status) : null,
+      status: selectedKw?.targetPlaceId && obs?.targetPlaceId === selectedKw.targetPlaceId
+        ? obs.status : obs?.status === 'FAILED' ? 'FAILED' : 'UNAVAILABLE',
       evidence: obs?.sourceEvidence,
     };
   });
