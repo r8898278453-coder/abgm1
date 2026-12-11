@@ -4309,6 +4309,9 @@ export async function persistRankScanSnapshot(
   const key = keyword.trim().toLowerCase();
   if (!key || !observations.length) throw new Error('SEO_EMPTY_SCAN');
   const timestamp = observations[0].timestamp;
+  if (observations.some((row) => ['LIVE', 'VERIFIED'].includes(row.status)) && !targetPlaceId) {
+    throw new Error('SEO_TARGET_PLACE_ID_REQUIRED');
+  }
   const provider = observations[0].provider;
   const center = observations.find((row) => row.grid_index === 4);
   const seen = new Set<number>();
@@ -4330,11 +4333,12 @@ export async function persistRankScanSnapshot(
     ids.add(row.id);
   }
   const rank = center && ['LIVE', 'VERIFIED'].includes(center.status) ? center.position : null;
+  const blankPayload = (): DbCompanyData => ({
+    company_id: companyId, growth_score: null, audit_items: [], reviews: [], keywords: [],
+    competitors: [], posts: [], campaigns: [], autonomous_actions: [],
+  });
   const merge = (payload: DbCompanyData | null, previous: DbRankObservation | null): DbCompanyData | null => {
-    const base = payload || {
-      company_id: companyId, growth_score: null, audit_items: [], reviews: [], keywords: [],
-      competitors: [], posts: [], campaigns: [], autonomous_actions: [],
-    };
+    const base = payload || blankPayload();
     const keywords = Array.isArray(base.keywords) ? [...base.keywords] : [];
     const index = keywords.findIndex((k) => typeof k?.keyword === 'string' && k.keyword.trim().toLowerCase() === key);
     const existing = index >= 0 ? keywords[index] : null;
@@ -4378,7 +4382,7 @@ export async function persistRankScanSnapshot(
       }
       await connection.query(
         'INSERT INTO company_profiles_data (company_id, data_payload) VALUES (?, ?) ON DUPLICATE KEY UPDATE company_id = company_id',
-        [companyId, JSON.stringify({ company_id: companyId, keywords: [] })]);
+        [companyId, JSON.stringify(blankPayload())]);
       const [rows]: any = await connection.query(
         'SELECT data_payload FROM company_profiles_data WHERE company_id = ? LIMIT 1 FOR UPDATE', [companyId]);
       const [previousRows]: any = await connection.query(
