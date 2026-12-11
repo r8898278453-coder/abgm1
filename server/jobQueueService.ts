@@ -169,6 +169,9 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           creds
         );
 
+        const verified = scanResult.status !== 'FAILED' && scanResult.status !== 'UNAVAILABLE' &&
+          Boolean(scanResult.observations?.some(obs => obs.status === 'LIVE' || obs.status === 'VERIFIED'));
+        const error = 'SEO_SCAN_NO_VERIFIED_OBSERVATIONS';
         if (scanResult.observations?.length) {
           const rows = scanResult.observations.map((obs) => ({
             id: obs.id, company_id: obs.companyId, keyword: obs.keyword,
@@ -188,23 +191,21 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
             gridRankings,
             evidenceNotes: scanResult.evidenceNotes,
             city,
-          }, lease);
+          }, { ...lease, outcome: verified
+            ? { succeeded: true, result: scanResult }
+            : { succeeded: false, error, retryable: true } });
           if (!stored) {
             const error = 'SEO_SCAN_SNAPSHOT_CHANGED';
             await failClaimed(error, false);
             return { jobId, jobType, status: 'FAILED', error };
           }
+          return verified
+            ? { jobId, jobType, status: 'SUCCEEDED', result: scanResult }
+            : { jobId, jobType, status: 'FAILED', error, result: scanResult };
         }
 
-        if (scanResult.status === 'FAILED' || scanResult.status === 'UNAVAILABLE' ||
-            !scanResult.observations?.some((obs) => obs.status === 'LIVE' || obs.status === 'VERIFIED')) {
-          const error = 'SEO_SCAN_NO_VERIFIED_OBSERVATIONS';
-          await failClaimed(error, true);
-          return { jobId, jobType, status: 'FAILED', error, result: scanResult };
-        }
-
-        await completeClaimed(scanResult);
-        return { jobId, jobType, status: 'SUCCEEDED', result: scanResult };
+        await failClaimed(error, true);
+        return { jobId, jobType, status: 'FAILED', error, result: scanResult };
       }
 
       case 'competitor_scan': {
@@ -322,22 +323,22 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
             provider: obsResult.provider,
             lastObservedAt: obsResult.timestamp,
             dataClassification: verified ? obsResult.dataClassification : 'UNAVAILABLE',
-          }, observation, 'refresh', lease);
+          }, observation, 'refresh', { ...lease, outcome: verified
+            ? { succeeded: true, result: obsResult }
+            : { succeeded: false, error: 'COMPETITOR_SCAN_NO_VERIFIED_OBSERVATION', retryable: true } });
           if (snapshotStatus !== 'UPDATED') {
             const error = snapshotStatus === 'CHANGED' ? 'TRACKED_COMPETITOR_CHANGED' : 'COMPETITOR_SNAPSHOT_CONFLICT';
             await failClaimed(error, snapshotStatus === 'CONFLICT');
             return { jobId, jobType, status: 'FAILED', error };
           }
+          return verified
+            ? { jobId, jobType, status: 'SUCCEEDED', result: obsResult }
+            : { jobId, jobType, status: 'FAILED', error: 'COMPETITOR_SCAN_NO_VERIFIED_OBSERVATION', result: obsResult };
         }
 
-        if (!verified) {
-          const error = 'COMPETITOR_SCAN_NO_VERIFIED_OBSERVATION';
-          await failClaimed(error, true);
-          return { jobId, jobType, status: 'FAILED', error, result: obsResult };
-        }
-
-        await completeClaimed(obsResult);
-        return { jobId, jobType, status: 'SUCCEEDED', result: obsResult };
+        const error = 'COMPETITOR_SCAN_NO_VERIFIED_OBSERVATION';
+        await failClaimed(error, true);
+        return { jobId, jobType, status: 'FAILED', error, result: obsResult };
       }
 
       case 'ai_summary': {
