@@ -20,56 +20,34 @@ import {
   Globe,
   Info,
 } from 'lucide-react';
-import { KeywordRank, RankObservation } from '../types';
+import { KeywordRank } from '../types';
 import { DataStatusBadge } from './DataStatusBadge';
 
 interface LocalSeoViewProps {
   keywords: KeywordRank[];
-  onAddKeyword?: (kw: string) => Promise<void> | void;
+  onAddKeyword?: (kw: string) => Promise<string> | string;
   onDeleteKeyword?: (id: string) => void;
-  onRefreshAll?: () => Promise<void> | void;
-  onScanSingle?: (kw: string) => Promise<void> | void;
-  onAddCompetitor?: (comp: { name: string; rating: number; reviewsCount: number }) => void;
+  onRefreshAll?: () => Promise<string> | string;
+  onScanSingle?: (kw: string) => Promise<string> | string;
+  onAddCompetitor?: (comp: { name: string }) => Promise<void> | void;
   city?: string;
   category?: string;
   isScanning?: boolean;
 }
 
-const CITY_COORDS: Record<string, { lat: number; lng: number }> = {
-  thane: { lat: 19.2183, lng: 72.9781 },
-  mumbai: { lat: 19.076, lng: 72.8777 },
-  'navi mumbai': { lat: 19.033, lng: 73.0297 },
-  pune: { lat: 18.5204, lng: 73.8567 },
-  delhi: { lat: 28.7041, lng: 77.1025 },
-  bangalore: { lat: 12.9716, lng: 77.5946 },
-  bengaluru: { lat: 12.9716, lng: 77.5946 },
-  hyderabad: { lat: 17.385, lng: 78.4867 },
-};
+const GRID_LABELS = ['NW', 'N', 'NE', 'W', 'Center', 'E', 'SW', 'S', 'SE'];
 
-function fallback9Grid(city: string) {
-  const norm = city.toLowerCase().trim();
-  const center = CITY_COORDS[norm] || CITY_COORDS.thane;
-  const latDelta = 3.5 / 111.32;
-  const lngDelta = 3.5 / (111.32 * Math.cos((center.lat * Math.PI) / 180));
+function isObserved(status?: string) {
+  return status === 'LIVE' || status === 'VERIFIED';
+}
 
-  const offsets = [
-    { label: 'NW (-3.5km, +3.5km)', dLat: latDelta, dLng: -lngDelta },
-    { label: 'N (0km, +3.5km)', dLat: latDelta, dLng: 0 },
-    { label: 'NE (+3.5km, +3.5km)', dLat: latDelta, dLng: lngDelta },
-    { label: 'W (-3.5km, 0km)', dLat: 0, dLng: -lngDelta },
-    { label: 'Center (0km, 0km)', dLat: 0, dLng: 0 },
-    { label: 'E (+3.5km, 0km)', dLat: 0, dLng: lngDelta },
-    { label: 'SW (-3.5km, -3.5km)', dLat: -latDelta, dLng: -lngDelta },
-    { label: 'S (0km, -3.5km)', dLat: -latDelta, dLng: 0 },
-    { label: 'SE (+3.5km, -3.5km)', dLat: -latDelta, dLng: lngDelta },
-  ];
+function observedPosition(position: number | null | undefined, status?: string): number | null {
+  return isObserved(status) && typeof position === 'number' && Number.isSafeInteger(position) && position > 0 ? position : null;
+}
 
-  return offsets.map((o, idx) => ({
-    gridIndex: idx,
-    label: o.label,
-    lat: Number((center.lat + o.dLat).toFixed(6)),
-    lng: Number((center.lng + o.dLng).toFixed(6)),
-  }));
+function centerRank(keyword: KeywordRank): number | null {
+  const node = keyword.observations?.find((o) => o.gridIndex === 4);
+  return observedPosition(node?.position, node?.status);
 }
 
 export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
@@ -88,6 +66,7 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
   const [isRefreshingAll, setIsRefreshingAll] = useState(false);
   const [activeScanningKw, setActiveScanningKw] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState(false);
 
   const selectedKw = keywords.length > 0 ? keywords.find((k) => k.id === selectedKwId) || keywords[0] : null;
 
@@ -95,14 +74,18 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
     e.preventDefault();
     if (!newKw.trim() || isScanning) return;
     const target = newKw.trim();
-    setNewKw('');
+    setStatusError(false);
+    setStatusMessage(null);
     setActiveScanningKw(target);
     try {
       if (onAddKeyword) {
-        await onAddKeyword(target);
-        setStatusMessage(`Local SERP scan processed for "${target}".`);
-        setTimeout(() => setStatusMessage(null), 5000);
+        const message = await onAddKeyword(target);
+        setNewKw('');
+        setStatusMessage(message);
       }
+    } catch (err: any) {
+      setStatusError(true);
+      setStatusMessage(err?.message || 'Scan request failed.');
     } finally {
       setActiveScanningKw(null);
     }
@@ -110,26 +93,33 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
 
   const handleRefreshAllClick = async () => {
     if (isRefreshingAll || keywords.length === 0) return;
+    setStatusError(false);
+    setStatusMessage(null);
     setIsRefreshingAll(true);
     try {
       if (onRefreshAll) {
-        await onRefreshAll();
-        setStatusMessage('Tracked keyword rank observations refreshed.');
-        setTimeout(() => setStatusMessage(null), 5000);
+        setStatusMessage(await onRefreshAll());
       }
+    } catch (err: any) {
+      setStatusError(true);
+      setStatusMessage(err?.message || 'Refresh request failed.');
     } finally {
       setIsRefreshingAll(false);
     }
   };
 
   const handleRescanSingle = async (kwText: string) => {
+    if (activeScanningKw || isRefreshingAll) return;
+    setStatusError(false);
+    setStatusMessage(null);
     setActiveScanningKw(kwText);
     try {
       if (onScanSingle) {
-        await onScanSingle(kwText);
-        setStatusMessage(`Refreshed rank radar for "${kwText}".`);
-        setTimeout(() => setStatusMessage(null), 5000);
+        setStatusMessage(await onScanSingle(kwText));
       }
+    } catch (err: any) {
+      setStatusError(true);
+      setStatusMessage(err?.message || 'Scan request failed.');
     } finally {
       setActiveScanningKw(null);
     }
@@ -146,40 +136,30 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
     return <DataStatusBadge status={classification || 'UNAVAILABLE'} />;
   };
 
-  // Build the 9 nodes for the 3x3 visualizer
-  const gridCoords = fallback9Grid(city);
-  const observationsList: Array<{
-    gridIndex: number;
-    label: string;
-    lat: number;
-    lng: number;
-    position: number | null;
-    status: string;
-    evidence?: string;
-  }> = gridCoords.map((c, idx) => {
-    const matchedObs = selectedKw?.observations?.find((o) => o.gridIndex === idx);
-    if (matchedObs) {
-      return {
-        gridIndex: idx,
-        label: matchedObs.gridLabel || c.label,
-        lat: matchedObs.latitude,
-        lng: matchedObs.longitude,
-        position: matchedObs.position,
-        status: matchedObs.status,
-        evidence: matchedObs.sourceEvidence,
-      };
-    }
-    // Check fallback gridRankings dictionary
-    const posVal = selectedKw?.gridRankings?.[`node_${idx}`];
+  // Missing nodes are not observations. Never infer coordinates or ranks from legacy data.
+  const observationsList = GRID_LABELS.map((label, idx) => {
+    const obs = selectedKw?.observations?.find((o) => o.gridIndex === idx);
     return {
       gridIndex: idx,
-      label: c.label,
-      lat: c.lat,
-      lng: c.lng,
-      position: typeof posVal === 'number' && posVal > 0 ? posVal : null,
-      status: selectedKw?.dataClassification || 'UNAVAILABLE',
+      label: obs?.gridLabel || label,
+      lat: obs?.latitude ?? null,
+      lng: obs?.longitude ?? null,
+      position: observedPosition(obs?.position, obs?.status),
+      status: obs?.status || 'UNAVAILABLE',
+      evidence: obs?.sourceEvidence,
     };
   });
+
+  const handleTrack = async (name: string) => {
+    setStatusError(false);
+    try {
+      await onAddCompetitor?.({ name });
+      setStatusMessage('Competitor saved as a manual entry. Refresh it to verify identity and metrics.');
+    } catch (err: any) {
+      setStatusError(true);
+      setStatusMessage(err?.message || 'Competitor was not saved.');
+    }
+  };
 
   return (
     <div className="space-y-6 pb-12">
@@ -191,14 +171,14 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
             Local SEO 3x3 Geo-Rank Radar
           </h1>
           <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
-            Real provider-based 9-node Google Maps 3-Pack rank tracking across physical coordinates for {city}.
+            Provider-based 9-node Google Maps rank tracking across physical coordinates for {city}.
           </p>
         </div>
 
         <div className="flex items-center gap-2.5">
           <button
             onClick={handleRefreshAllClick}
-            disabled={isRefreshingAll || keywords.length === 0}
+            disabled={isRefreshingAll || Boolean(activeScanningKw) || keywords.length === 0}
             className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition flex items-center gap-2 shadow-2xs disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isRefreshingAll ? 'animate-spin text-indigo-600' : ''}`} />
@@ -209,8 +189,8 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
 
       {/* Live Status Toast Banner */}
       {statusMessage && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 text-xs text-emerald-800 flex items-center gap-2.5 shadow-2xs">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+        <div className={`border rounded-2xl p-3.5 text-xs flex items-center gap-2.5 shadow-2xs ${statusError ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-slate-50 border-slate-200 text-slate-800'}`}>
+          <Info className="w-4 h-4 flex-shrink-0" />
           <span className="font-semibold">{statusMessage}</span>
         </div>
       )}
@@ -221,11 +201,11 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
           <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
           <div className="space-y-1 text-xs">
             <div className="font-bold text-amber-900 flex items-center gap-2">
-              <span>Verified Rank Tracking Provider Not Configured</span>
+              <span>Verified Rank Measurement Unavailable</span>
               <DataStatusBadge status="UNAVAILABLE" />
             </div>
             <p className="text-amber-800 leading-relaxed">
-              Google does not provide arbitrary Local SERP rank queries through the standard Google Places or Business Profile APIs. To collect real 3-Pack ranking observations across the 9 geo-coordinates below, configure a verified provider (such as <strong>DataForSEO</strong> or <strong>SerpAPI</strong>) under Settings &gt; Integrations.
+              {selectedKw.evidenceNotes || 'A tracked Google Place ID and configured ranking provider are required for verified measurements.'}
             </p>
           </div>
         </div>
@@ -253,7 +233,7 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
           </div>
           <button
             type="submit"
-            disabled={!newKw.trim() || Boolean(activeScanningKw)}
+            disabled={!newKw.trim() || Boolean(activeScanningKw) || isRefreshingAll}
             className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-xs"
           >
             {activeScanningKw ? (
@@ -313,12 +293,12 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
               <div className="text-right">
                 <div className="text-[10px] text-slate-400 uppercase font-semibold">Center Position</div>
                 <div className="text-base font-black text-slate-900">
-                  {selectedKw.rank ? `#${selectedKw.rank}` : <span className="text-slate-400 font-normal">Unranked</span>}
+                  {centerRank(selectedKw) !== null ? `#${centerRank(selectedKw)}` : <span className="text-slate-400 font-normal">Not verified</span>}
                 </div>
               </div>
               <button
                 onClick={() => handleRescanSingle(selectedKw.keyword)}
-                disabled={activeScanningKw === selectedKw.keyword}
+                disabled={Boolean(activeScanningKw) || isRefreshingAll}
                 className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition text-xs font-semibold flex items-center gap-1.5"
                 title="Rescan 3x3 grid for this keyword"
               >
@@ -366,7 +346,7 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
                         </div>
                         <div className="text-[10px] font-mono text-slate-400 mt-1 flex items-center gap-1">
                           <Globe className="w-3 h-3 text-slate-400 flex-shrink-0" />
-                          <span>{obs.lat.toFixed(4)}°, {obs.lng.toFixed(4)}°</span>
+                          <span>{typeof obs.lat === 'number' && Number.isFinite(obs.lat) && typeof obs.lng === 'number' && Number.isFinite(obs.lng) ? `${obs.lat.toFixed(4)}°, ${obs.lng.toFixed(4)}°` : 'No measured coordinates'}</span>
                         </div>
                       </div>
 
@@ -377,7 +357,7 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
                           </div>
                         ) : (
                           <div className="text-xs font-semibold text-slate-400 mt-1">
-                            {obs.status === 'UNAVAILABLE' ? 'N/A' : 'Unranked'}
+                            {isObserved(obs.status) ? 'Not found' : obs.status === 'FAILED' ? 'Failed' : 'N/A'}
                           </div>
                         )}
                       </div>
@@ -391,11 +371,11 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
                         <span className={`px-2 py-0.5 rounded-full font-bold text-[9px] ${
                           isTop3 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                         }`}>
-                          {isTop3 ? '3-Pack ⭐' : `Position #${obs.position}`}
+                          {isTop3 ? 'Top 3 Maps' : `Position #${obs.position}`}
                         </span>
                       ) : (
                         <span className="text-slate-400 italic">
-                          {obs.status === 'UNAVAILABLE' ? 'Provider Required' : '>20 SERP'}
+                          {isObserved(obs.status) ? 'Not in returned listings' : obs.status === 'FAILED' ? 'Scan failed' : 'No verified observation'}
                         </span>
                       )}
                     </div>
@@ -420,19 +400,19 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="w-4 h-4 rounded-full bg-slate-200 text-slate-800 text-[10px] font-black flex items-center justify-center">
-                          {comp.position || cIdx + 1}
+                          {Number.isSafeInteger(comp.position) && comp.position > 0 ? comp.position : '—'}
                         </span>
                         <h4 className="text-xs font-bold text-slate-900 truncate">{comp.name}</h4>
                       </div>
                       <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500">
-                        <span>⭐ {comp.rating}</span>
+                        <span>⭐ {comp.rating ?? 'N/A'}</span>
                         <span>•</span>
-                        <span>{comp.reviewsCount} reviews</span>
+                        <span>{comp.reviewsCount == null ? 'Reviews unavailable' : `${comp.reviewsCount} reviews`}</span>
                       </div>
                     </div>
                     {onAddCompetitor && (
                       <button
-                        onClick={() => onAddCompetitor({ name: comp.name, rating: comp.rating, reviewsCount: comp.reviewsCount })}
+                        onClick={() => handleTrack(comp.name)}
                         className="px-2 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-[10px] font-bold whitespace-nowrap transition"
                       >
                         + Track
@@ -475,7 +455,7 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {keywords.map((kw) => {
-                const diff = typeof kw.diff === 'number' ? kw.diff : (kw.previousRank && kw.rank ? kw.previousRank - kw.rank : 0);
+                const diff = centerRank(kw) !== null && typeof kw.diff === 'number' && Number.isFinite(kw.diff) ? kw.diff : null;
                 const isSelected = selectedKw?.id === kw.id;
                 return (
                   <tr
@@ -489,13 +469,13 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
                       {kw.keyword}
                     </td>
                     <td className="p-3 font-black text-slate-900">
-                      {kw.rank ? `#${kw.rank}` : <span className="text-slate-400 font-normal">--</span>}
+                      {centerRank(kw) !== null ? `#${centerRank(kw)}` : <span className="text-slate-400 font-normal">--</span>}
                     </td>
                     <td className="p-3">
                       {getClassificationBadge(kw.dataClassification)}
                     </td>
                     <td className="p-3">
-                      {diff > 0 ? (
+                      {diff === null ? <span className="text-slate-400">No baseline</span> : diff > 0 ? (
                         <span className="text-emerald-700 flex items-center gap-1 font-bold">
                           <ArrowUp className="w-3 h-3" /> +{diff} spots
                         </span>
@@ -514,7 +494,7 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
                       <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
                         <button
                           onClick={() => handleRescanSingle(kw.keyword)}
-                          disabled={activeScanningKw === kw.keyword}
+                          disabled={Boolean(activeScanningKw) || isRefreshingAll}
                           title="Rescan on Google SERP"
                           className="p-1 text-slate-500 hover:text-indigo-600 rounded-lg transition"
                         >
