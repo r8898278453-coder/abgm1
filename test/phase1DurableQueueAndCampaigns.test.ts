@@ -254,6 +254,7 @@ async function main() {
   console.log('1️⃣  JOB QUEUE STATE MACHINE & IDEMPOTENCY');
 
   let testJobId = '';
+  let testJobLease: { locked_by?: string | null; attempts: number };
 
   await runTest('enqueueJob creates new job with QUEUED status and attempts=0', async () => {
     const job = await enqueueJob({
@@ -300,6 +301,8 @@ async function main() {
     assert.strictEqual(claimed.locked_by, workerA);
     assert.strictEqual(claimed.attempts, 1);
     assert.ok(claimed.locked_at, 'locked_at timestamp must be set');
+    assert.strictEqual(claimed.id, testJobId);
+    testJobLease = { locked_by: claimed.locked_by, attempts: claimed.attempts };
 
     // Worker B attempts to claim the same job class while locked
     const workerB = 'worker_node_beta';
@@ -312,13 +315,17 @@ async function main() {
 
   await runTest('completeJob transitions status to SUCCEEDED and releases worker lock', async () => {
     const resultData = { rankFound: 3, nodesScanned: 9 };
-    const completed = await completeJob(testJobId, resultData);
+    assert.strictEqual(await completeJob(testJobId, resultData, { ...testJobLease, attempts: testJobLease.attempts + 1 }), null);
+    assert.strictEqual(await failJob(testJobId, 'wrong worker', false, { ...testJobLease, locked_by: 'wrong_worker' }), null);
+    const completed = await completeJob(testJobId, resultData, testJobLease);
 
     assert.ok(completed, 'Job must exist');
     assert.strictEqual(completed.status, 'SUCCEEDED');
     assert.strictEqual(completed.locked_by, null);
     assert.strictEqual(completed.locked_at, null);
     assert.deepStrictEqual(completed.result, resultData);
+    assert.strictEqual(await failJob(testJobId, 'late failure', false, testJobLease), null);
+    assert.strictEqual((await getJobById(testJobId))?.status, 'SUCCEEDED');
   });
 
   await runTest('failJob transitions to RETRY_WAIT with backoff when attempts < max_attempts', async () => {
@@ -330,10 +337,12 @@ async function main() {
     });
 
     // Claim attempt 1
-    await claimNextJob('worker_retry_test', ['publishing']);
+    const retryClaim = await claimNextJob('worker_retry_test', ['publishing']);
+    assert.ok(retryClaim);
+    assert.strictEqual(retryClaim.id, retryJob.id);
 
     // Fail attempt 1
-    const failed = await failJob(retryJob.id, 'Network timeout connecting to Meta Graph API', true);
+    const failed = await failJob(retryJob.id, 'Network timeout connecting to Meta Graph API', true, retryClaim);
     assert.ok(failed);
     assert.strictEqual(failed.status, 'RETRY_WAIT', 'First transient failure must set RETRY_WAIT');
     assert.strictEqual(failed.locked_by, null, 'Lock must be released on failure');
@@ -349,12 +358,28 @@ async function main() {
     });
 
     // Claim attempt 1
-    await claimNextJob('worker_dead_test', ['publishing']);
+    const deadClaim = await claimNextJob('worker_dead_test', ['publishing']);
+    assert.ok(deadClaim);
+    assert.strictEqual(deadClaim.id, deadJob.id);
 
     // Fail attempt 1
-    const dead = await failJob(deadJob.id, 'Permanent 401 Unauthorized', false);
+    const dead = await failJob(deadJob.id, 'Permanent 401 Unauthorized', false, deadClaim);
     assert.ok(dead);
     assert.strictEqual(dead.status, 'FAILED', 'Exhausted or non-retryable job must transition to FAILED');
+  });
+
+  await runTest('Concurrent claims return a job to at most one worker', async () => {
+    const type = `lease_regression_${testRunId}`;
+    const job = await enqueueJob({ company_id: testCompanyId, job_type: type, payload: {}, max_attempts: 1 });
+    const claims = await Promise.all([claimNextJob('lease_a', [type]), claimNextJob('lease_b', [type])]);
+    const active = claims.filter((claim) => claim !== null);
+    assert.strictEqual(active.length, 1);
+    assert.strictEqual(active[0]?.id, job.id);
+    const lease = active[0]!;
+    assert.strictEqual(await completeJob(job.id, {}, { ...lease, locked_by: 'other_worker' }), null);
+    assert.strictEqual((await failJob(job.id, 'retry exhausted', true, lease))?.status, 'FAILED');
+    assert.strictEqual(await completeJob(job.id, {}, lease), null);
+    assert.strictEqual(await claimNextJob('lease_c', [type]), null);
   });
 
   await runTest('cancelJob transitions queued job to CANCELLED', async () => {
