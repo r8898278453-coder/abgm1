@@ -5577,13 +5577,14 @@ export async function cancelJob(jobId: string, companyId?: string): Promise<DbJo
     if (db) {
       const whereComp = companyId ? ' AND company_id = ?' : '';
       const params = companyId ? [jobId, companyId] : [jobId];
-      await db.query(
+      const [updated] = await db.query<mysql.ResultSetHeader>(
         `UPDATE job_queue 
          SET status = 'CANCELLED', locked_at = NULL, locked_by = NULL, updated_at = NOW()
          WHERE id = ? AND status IN ('QUEUED', 'RETRY_WAIT') ${whereComp}`,
         params
       );
-      const [rows]: any = await db.query('SELECT * FROM job_queue WHERE id = ? LIMIT 1', [jobId]);
+      if (updated.affectedRows !== 1) return null;
+      const [rows]: any = await db.query(`SELECT * FROM job_queue WHERE id = ?${whereComp} LIMIT 1`, params);
       if (rows && rows.length > 0) {
         const row = rows[0];
         return {
@@ -5596,6 +5597,7 @@ export async function cancelJob(jobId: string, companyId?: string): Promise<DbJo
     }
   } catch (err: any) {
     handleDbError('cancelJob', err);
+    throw err;
   }
 
   assertNotProductionFallback('cancelJob');
