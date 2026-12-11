@@ -5346,195 +5346,178 @@ export async function enqueueJob(options: {
   return newJob;
 }
 
+export type JobLease = Pick<DbJobQueue, 'locked_by' | 'attempts'>;
+
+function decodeQueueRow(row: any): DbJobQueue {
+  return {
+    ...row,
+    payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
+    result: typeof row.result === 'string' ? JSON.parse(row.result) : row.result,
+  };
+}
+
+function matchesJobLease(job: DbJobQueue, lease: JobLease): boolean {
+  return job.status === 'RUNNING' && Boolean(lease?.locked_by) &&
+    job.locked_by === lease.locked_by && Number(job.attempts) === lease.attempts;
+}
+
 export async function claimNextJob(
   workerId: string,
   supportedTypes?: string[]
 ): Promise<DbJobQueue | null> {
-  const nowIso = new Date().toISOString();
-  try {
-    const db = await getDbPool();
-    if (db) {
-      // Lease timeout threshold: if worker crashed, lease expires after 5 minutes
-      let typeClause = '';
-      const params: any[] = [];
-      if (supportedTypes && supportedTypes.length > 0) {
-        typeClause = `AND job_type IN (${supportedTypes.map(() => '?').join(', ')})`;
-        params.push(...supportedTypes);
-      }
-
-      // Find runnable job with lease timeout
-      const [candidates]: any = await db.query(
-        `SELECT id FROM job_queue 
-         WHERE (status IN ('QUEUED', 'RETRY_WAIT') AND scheduled_for <= NOW())
-            OR (status = 'RUNNING' AND locked_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE))
-         ${typeClause}
-         ORDER BY scheduled_for ASC
-         LIMIT 1
-         FOR UPDATE`,
-        params
+  if (!workerId.trim() || workerId.length > 128) throw new Error('INVALID_QUEUE_WORKER_ID');
+  const db = await getDbPool();
+  if (db) {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const types = supportedTypes?.length ? supportedTypes : [];
+      const typeClause = types.length ? `AND job_type IN (${types.map(() => '?').join(', ')})` : '';
+      // Expired publishing attempts may have already reached an external platform.
+      // Do not automatically replay an ambiguous publishing operation.
+      await connection.query(
+        `UPDATE job_queue SET error_message = CASE WHEN job_type = 'publishing' AND status = 'RUNNING'
+             THEN 'PUBLISHING_LEASE_EXPIRED_RECONCILIATION_REQUIRED' ELSE 'JOB_ATTEMPTS_EXHAUSTED' END,
+           status = 'FAILED', locked_at = NULL, locked_by = NULL, updated_at = NOW()
+         WHERE ((status IN ('QUEUED', 'RETRY_WAIT') AND attempts >= max_attempts)
+           OR (status = 'RUNNING' AND locked_at <= DATE_SUB(NOW(), INTERVAL 5 MINUTE)
+             AND (attempts >= max_attempts OR job_type = 'publishing'))) ${typeClause}`,
+        types
       );
-
-      if (candidates && candidates.length > 0) {
-        const jobId = candidates[0].id;
-        await db.query(
-          `UPDATE job_queue 
-           SET status = 'RUNNING', locked_at = NOW(), locked_by = ?, attempts = attempts + 1, updated_at = NOW()
-           WHERE id = ?`,
-          [workerId, jobId]
-        );
-
-        const [claimed]: any = await db.query('SELECT * FROM job_queue WHERE id = ? LIMIT 1', [jobId]);
-        if (claimed && claimed.length > 0) {
-          const row = claimed[0];
-          return {
-            ...row,
-            payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
-            result: typeof row.result === 'string' ? JSON.parse(row.result) : row.result,
-          };
-        }
+      const [candidates]: any = await connection.query(
+        `SELECT id FROM job_queue
+         WHERE attempts < max_attempts AND (
+           (status IN ('QUEUED', 'RETRY_WAIT') AND scheduled_for <= NOW())
+           OR (status = 'RUNNING' AND job_type <> 'publishing'
+             AND locked_at <= DATE_SUB(NOW(), INTERVAL 5 MINUTE))
+         ) ${typeClause}
+         ORDER BY scheduled_for ASC, id ASC LIMIT 1 FOR UPDATE`,
+        types
+      );
+      if (!candidates.length) {
+        await connection.commit();
+        return null;
       }
-      return null;
+      const jobId = candidates[0].id;
+      await connection.query(
+        `UPDATE job_queue SET status = 'RUNNING', locked_at = NOW(), locked_by = ?,
+           attempts = attempts + 1, updated_at = NOW() WHERE id = ?`,
+        [workerId, jobId]
+      );
+      const [claimed]: any = await connection.query('SELECT * FROM job_queue WHERE id = ? LIMIT 1', [jobId]);
+      if (!claimed.length) throw new Error('QUEUE_CLAIM_ROW_MISSING');
+      const job = decodeQueueRow(claimed[0]);
+      await connection.commit();
+      return job;
+    } catch (err: any) {
+      try { await connection.rollback(); } catch {}
+      handleDbError('claimNextJob', err);
+      throw err;
+    } finally {
+      connection.release();
     }
-  } catch (err: any) {
-    handleDbError('claimNextJob', err);
   }
-
   assertNotProductionFallback('claimNextJob');
-
   const nowMs = Date.now();
-  const candidate = inMemoryJobQueue.find((j) => {
-    if (supportedTypes && supportedTypes.length > 0 && !supportedTypes.includes(j.job_type)) {
-      return false;
+  const nowIso = new Date(nowMs).toISOString();
+  const allowed = (j: DbJobQueue) => !supportedTypes?.length || supportedTypes.includes(j.job_type);
+  const pending = (j: DbJobQueue) => j.status === 'QUEUED' || j.status === 'RETRY_WAIT';
+  const expired = (j: DbJobQueue) => j.status === 'RUNNING' && Boolean(j.locked_at) &&
+    Date.parse(j.locked_at!) <= nowMs - 5 * 60 * 1000;
+  for (const job of inMemoryJobQueue) {
+    if (!allowed(job)) continue;
+    if ((pending(job) && job.attempts >= job.max_attempts) ||
+        (expired(job) && (job.attempts >= job.max_attempts || job.job_type === 'publishing'))) {
+      job.error_message = expired(job) && job.job_type === 'publishing'
+        ? 'PUBLISHING_LEASE_EXPIRED_RECONCILIATION_REQUIRED' : 'JOB_ATTEMPTS_EXHAUSTED';
+      job.status = 'FAILED';
+      job.locked_at = null;
+      job.locked_by = null;
+      job.updated_at = nowIso;
     }
-    const schedMs = Date.parse(j.scheduled_for);
-    const isDue = isNaN(schedMs) || schedMs <= nowMs;
-    const isPending = (j.status === 'QUEUED' || j.status === 'RETRY_WAIT') && isDue;
-    const isStalled = j.status === 'RUNNING' && j.locked_at && (nowMs - Date.parse(j.locked_at) > 5 * 60 * 1000);
-    return isPending || isStalled;
-  });
-
-  if (candidate) {
-    candidate.status = 'RUNNING';
-    candidate.locked_at = nowIso;
-    candidate.locked_by = workerId;
-    candidate.attempts += 1;
-    candidate.updated_at = nowIso;
-    return candidate;
   }
+  const candidate = inMemoryJobQueue.filter((j) => allowed(j) && j.attempts < j.max_attempts &&
+    ((pending(j) && Date.parse(j.scheduled_for) <= nowMs) || (expired(j) && j.job_type !== 'publishing')))
+    .sort((a, b) => Date.parse(a.scheduled_for) - Date.parse(b.scheduled_for) || a.id.localeCompare(b.id))[0];
+  if (!candidate) return null;
+  candidate.status = 'RUNNING';
+  candidate.locked_at = nowIso;
+  candidate.locked_by = workerId;
+  candidate.attempts += 1;
+  candidate.updated_at = nowIso;
+  // Return an immutable claim snapshot (the stored job is mutated on later attempts).
+  return JSON.parse(JSON.stringify(candidate));
+}
 
-  return null;
+/** Terminal transitions must be fenced by both worker ID and claim attempt. */
+async function finishClaimedJob(
+  jobId: string,
+  lease: JobLease,
+  succeeded: boolean,
+  result: Record<string, any> | null,
+  errorMessage: string | null,
+  retryable: boolean
+): Promise<DbJobQueue | null> {
+  if (!lease?.locked_by || !Number.isSafeInteger(lease.attempts) || lease.attempts < 1) return null;
+  const transition = (job: DbJobQueue): DbJobQueue => {
+    const retry = !succeeded && retryable && job.attempts < job.max_attempts;
+    return {
+      ...job, status: succeeded ? 'SUCCEEDED' : retry ? 'RETRY_WAIT' : 'FAILED',
+      result: succeeded ? result : null, error_message: succeeded ? null : errorMessage,
+      scheduled_for: retry ? new Date(Date.now() + job.attempts * 30_000).toISOString() : job.scheduled_for,
+      locked_by: null, locked_at: null, updated_at: new Date().toISOString(),
+    };
+  };
+  const db = await getDbPool();
+  if (db) {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows]: any = await connection.query('SELECT * FROM job_queue WHERE id = ? LIMIT 1 FOR UPDATE', [jobId]);
+      if (!rows.length || !matchesJobLease(rows[0], lease)) {
+        await connection.rollback();
+        return null;
+      }
+      const updated = transition(decodeQueueRow(rows[0]));
+      await connection.query(
+        `UPDATE job_queue SET status = ?, result = ?, error_message = ?, scheduled_for = ?,
+           locked_at = NULL, locked_by = NULL, updated_at = NOW() WHERE id = ?`,
+        [updated.status, updated.result ? JSON.stringify(updated.result) : null,
+          updated.error_message, new Date(updated.scheduled_for), jobId]
+      );
+      await connection.commit();
+      return updated;
+    } catch (err: any) {
+      try { await connection.rollback(); } catch {}
+      handleDbError('finishClaimedJob', err);
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+  assertNotProductionFallback('finishClaimedJob');
+  const index = inMemoryJobQueue.findIndex((job) => job.id === jobId);
+  if (index < 0 || !matchesJobLease(inMemoryJobQueue[index], lease)) return null;
+  const updated = transition(inMemoryJobQueue[index]);
+  inMemoryJobQueue[index] = updated;
+  return JSON.parse(JSON.stringify(updated));
 }
 
 export async function completeJob(
   jobId: string,
-  result?: Record<string, any>
+  result: Record<string, any> | undefined,
+  lease: JobLease
 ): Promise<DbJobQueue | null> {
-  const nowIso = new Date().toISOString();
-  try {
-    const db = await getDbPool();
-    if (db) {
-      await db.query(
-        `UPDATE job_queue 
-         SET status = 'SUCCEEDED', result = ?, locked_at = NULL, locked_by = NULL, error_message = NULL, updated_at = NOW()
-         WHERE id = ?`,
-        [result ? JSON.stringify(result) : null, jobId]
-      );
-      const [rows]: any = await db.query('SELECT * FROM job_queue WHERE id = ? LIMIT 1', [jobId]);
-      if (rows && rows.length > 0) {
-        const row = rows[0];
-        return {
-          ...row,
-          payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
-          result: typeof row.result === 'string' ? JSON.parse(row.result) : row.result,
-        };
-      }
-      return null;
-    }
-  } catch (err: any) {
-    handleDbError('completeJob', err);
-  }
-
-  assertNotProductionFallback('completeJob');
-
-  const job = inMemoryJobQueue.find((j) => j.id === jobId);
-  if (job) {
-    job.status = 'SUCCEEDED';
-    job.result = result || null;
-    job.locked_at = null;
-    job.locked_by = null;
-    job.error_message = null;
-    job.updated_at = nowIso;
-    return job;
-  }
-  return null;
+  return finishClaimedJob(jobId, lease, true, result ?? null, null, false);
 }
 
 export async function failJob(
   jobId: string,
   errorMessage: string,
-  retryable = true
+  retryable: boolean,
+  lease: JobLease
 ): Promise<DbJobQueue | null> {
-  const nowIso = new Date().toISOString();
-  try {
-    const db = await getDbPool();
-    if (db) {
-      const [curr]: any = await db.query('SELECT attempts, max_attempts FROM job_queue WHERE id = ? LIMIT 1', [jobId]);
-      const attempts = curr && curr[0] ? curr[0].attempts : 1;
-      const maxAttempts = curr && curr[0] ? curr[0].max_attempts : 3;
-
-      if (!retryable || attempts >= maxAttempts) {
-        // Dead letter: permanent failure
-        await db.query(
-          `UPDATE job_queue 
-           SET status = 'FAILED', error_message = ?, locked_at = NULL, locked_by = NULL, updated_at = NOW()
-           WHERE id = ?`,
-          [errorMessage, jobId]
-        );
-      } else {
-        // Exponential retry backoff: (attempts * 30) seconds delay
-        await db.query(
-          `UPDATE job_queue 
-           SET status = 'RETRY_WAIT', error_message = ?, 
-               scheduled_for = DATE_ADD(NOW(), INTERVAL (? * 30) SECOND), 
-               locked_at = NULL, locked_by = NULL, updated_at = NOW()
-           WHERE id = ?`,
-          [errorMessage, attempts, jobId]
-        );
-      }
-
-      const [rows]: any = await db.query('SELECT * FROM job_queue WHERE id = ? LIMIT 1', [jobId]);
-      if (rows && rows.length > 0) {
-        const row = rows[0];
-        return {
-          ...row,
-          payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
-          result: typeof row.result === 'string' ? JSON.parse(row.result) : row.result,
-        };
-      }
-      return null;
-    }
-  } catch (err: any) {
-    handleDbError('failJob', err);
-  }
-
-  assertNotProductionFallback('failJob');
-
-  const job = inMemoryJobQueue.find((j) => j.id === jobId);
-  if (job) {
-    if (!retryable || job.attempts >= job.max_attempts) {
-      job.status = 'FAILED';
-    } else {
-      job.status = 'RETRY_WAIT';
-      const backoffSec = job.attempts * 30;
-      job.scheduled_for = new Date(Date.now() + backoffSec * 1000).toISOString();
-    }
-    job.error_message = errorMessage;
-    job.locked_at = null;
-    job.locked_by = null;
-    job.updated_at = nowIso;
-    return job;
-  }
-  return null;
+  return finishClaimedJob(jobId, lease, false, null, errorMessage, retryable);
 }
 
 export async function getJobById(jobId: string): Promise<DbJobQueue | null> {
