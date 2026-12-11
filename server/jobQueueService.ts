@@ -49,7 +49,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
   if (job.status !== 'RUNNING' || !job.locked_by || !Number.isSafeInteger(job.attempts) || job.attempts < 1) {
     return lostLease();
   }
-  const lease = { locked_by: job.locked_by, attempts: job.attempts };
+  const lease = { jobId, locked_by: job.locked_by, attempts: job.attempts };
   const currentJob = await getJobById(jobId);
   if (!currentJob || currentJob.status !== 'RUNNING' ||
       currentJob.locked_by !== lease.locked_by || currentJob.attempts !== lease.attempts) return lostLease();
@@ -188,7 +188,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
             gridRankings,
             evidenceNotes: scanResult.evidenceNotes,
             city,
-          });
+          }, lease);
           if (!stored) {
             const error = 'SEO_SCAN_SNAPSHOT_CHANGED';
             await failClaimed(error, false);
@@ -322,7 +322,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
             provider: obsResult.provider,
             lastObservedAt: obsResult.timestamp,
             dataClassification: verified ? obsResult.dataClassification : 'UNAVAILABLE',
-          }, observation);
+          }, observation, 'refresh', lease);
           if (snapshotStatus !== 'UPDATED') {
             const error = snapshotStatus === 'CHANGED' ? 'TRACKED_COMPETITOR_CHANGED' : 'COMPETITOR_SNAPSHOT_CONFLICT';
             await failClaimed(error, snapshotStatus === 'CONFLICT');
