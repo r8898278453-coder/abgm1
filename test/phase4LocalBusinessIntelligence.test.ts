@@ -232,6 +232,26 @@ async function runPhase4AcceptanceTests() {
 
 
 
+  // The latest grid is a single scan, not a blend of old and new observations.
+  const partialKeyword = `partial_grid_${testCompanyId}`;
+  assert.deepStrictEqual(await getLatestKeywordObservations(testCompanyId, partialKeyword), []);
+  assert.deepStrictEqual(await getKeywordObservationHistory(testCompanyId, partialKeyword), []);
+  await saveRankObservations(testCompanyId, partialKeyword, [
+    { ...first, id: first.id + '_partial_center', keyword: partialKeyword, gridIndex: 4 },
+    { ...first, id: first.id + '_partial_outer', keyword: partialKeyword, gridIndex: 0 },
+  ]);
+  const latestOuter = { ...second, id: second.id + '_partial_new', keyword: partialKeyword,
+    gridIndex: 0, position: null, status: 'FAILED' as const };
+  await saveRankObservations(testCompanyId, partialKeyword, [latestOuter]);
+  const latestGrid = await getLatestKeywordObservations(testCompanyId, partialKeyword);
+  assert.deepStrictEqual(latestGrid.map(row => row.id), [latestOuter.id]);
+  assert.strictEqual(latestGrid[0].position, null);
+  assert.strictEqual(latestGrid[0].status, 'FAILED');
+  assert.deepStrictEqual((await getLatestKeywordObservations(testCompanyId))
+    .filter(row => row.keyword === partialKeyword).map(row => row.id), [latestOuter.id]);
+  assert.strictEqual((await getKeywordObservationHistory(testCompanyId, partialKeyword))[0].id, latestOuter.id);
+  assert.strictEqual((await getKeywordObservationHistory(testCompanyId, partialKeyword, 1)).length, 1);
+
   // Atomic keyword snapshot and history regression.
   const atomicKeyword = 'atomic rank regression';
   const rankRow = {
