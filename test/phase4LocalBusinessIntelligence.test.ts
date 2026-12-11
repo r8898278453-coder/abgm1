@@ -20,6 +20,8 @@ import {
   getLatestKeywordObservations,
   getKeywordObservationHistory,
   calculateHistoricalTrend,
+  persistRankScanSnapshot,
+  getCompanyDataPayload,
   saveCompetitorObservation,
   getCompetitorObservationHistory,
   getCompetitorHistoricalBaseline,
@@ -36,10 +38,9 @@ function calculateGridStatus(successCount: number, totalNodes = 9): 'LIVE' | 'PA
 async function runPhase4AcceptanceTests() {
   console.log('🧪 Starting Phase 4 — Real Local Business Intelligence Tests...\n');
 
-  const testUserId = `user_p4_${Date.now()}`;
   const testCompanyId = `comp_p4_${Date.now()}`;
 
-  await createUser({
+  const testUser = await createUser({
     email: `p4_tester_${Date.now()}@aaditechs.in`,
     password: 'SecurePassword123!',
     full_name: 'Phase 4 Tester',
@@ -48,10 +49,11 @@ async function runPhase4AcceptanceTests() {
 
   await createCompany({
     id: testCompanyId,
-    user_id: testUserId,
+    user_id: testUser.id,
     name: 'Aaditech Phase 4 Intelligence Lab',
     category: 'IT Solutions',
     city: 'Thane',
+    google_place_id: 'phase4-tracked-place',
     phone: '+919876543210',
     autopilot_enabled: true,
   });
@@ -228,6 +230,42 @@ async function runPhase4AcceptanceTests() {
   assert.strictEqual((await calculateHistoricalTrend(testCompanyId, trendKeyword, 1, nextVerified)).previousRank, null);
 
 
+
+  // Atomic keyword snapshot and history regression.
+  const atomicKeyword = 'atomic rank regression';
+  const rankRow = {
+    id: `atomic_rank_${Date.now()}`, company_id: testCompanyId, keyword: atomicKeyword,
+    target_place_id: 'phase4-tracked-place', grid_index: 4, latitude: grid9[4].lat,
+    longitude: grid9[4].lng, timestamp: '2026-02-01T10:00:00.000Z',
+    provider: 'serpapi', position: 7, status: 'LIVE' as const,
+  };
+  const initialRankPayload = await persistRankScanSnapshot(
+    testCompanyId, atomicKeyword, 'phase4-tracked-place', null, [rankRow], { dataClassification: 'LIVE' }
+  );
+  const initialEntry = initialRankPayload?.keywords.find((k) => k.keyword === atomicKeyword);
+  assert.ok(initialEntry);
+  assert.strictEqual(initialEntry.rank, 7);
+  assert.strictEqual(initialEntry.previousRank, null);
+  const nextRankRow = { ...rankRow, id: rankRow.id + '_next', position: 3,
+    timestamp: '2026-02-02T10:00:00.000Z' };
+  assert.strictEqual(await persistRankScanSnapshot(
+    testCompanyId, atomicKeyword, 'phase4-tracked-place', null, [nextRankRow], {}
+  ), null);
+  assert.strictEqual((await getKeywordObservationHistory(testCompanyId, atomicKeyword)).length, 1);
+  const secondPayload = await persistRankScanSnapshot(
+    testCompanyId, atomicKeyword, 'phase4-tracked-place', JSON.stringify(initialEntry),
+    [nextRankRow], { dataClassification: 'LIVE' }
+  );
+  const secondEntry = secondPayload?.keywords.find((k) => k.keyword === atomicKeyword);
+  assert.strictEqual(secondEntry?.rank, 3);
+  assert.strictEqual(secondEntry?.diff, 4);
+  assert.strictEqual((await getKeywordObservationHistory(testCompanyId, atomicKeyword)).length, 2);
+  await assert.rejects(() => persistRankScanSnapshot(
+    testCompanyId, atomicKeyword, 'phase4-tracked-place', JSON.stringify(secondEntry),
+    [{ ...nextRankRow, id: rankRow.id + '_foreign', company_id: 'another-tenant' }], {}
+  ), /SEO_INVALID_OBSERVATION_SCOPE/);
+  assert.strictEqual((await getCompanyDataPayload(testCompanyId))?.keywords
+    .find((k) => k.keyword === atomicKeyword)?.rank, 3);
 
   // =========================================================================
   // TEST 7: Competitor Baseline Requirement (Zero Fabrication)
