@@ -99,13 +99,22 @@ export const DataStatusBadge: React.FC<DataStatusBadgeProps> = ({
         </span>
       );
 
+    case 'PARTIAL':
+      return (
+        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-300 uppercase ${className}`}>
+          {showIcon && <AlertCircle className="w-3 h-3 flex-shrink-0" />}
+          {label || 'PARTIAL'}
+        </span>
+      );
+
+    case 'FAILED':
     case 'ERROR':
       return (
         <span
           className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-300 shadow-2xs tracking-wide uppercase ${className}`}
         >
           {showIcon && <XCircle className="w-3 h-3 text-rose-600 flex-shrink-0" />}
-          {label || 'ERROR'}
+          {label || normalizedStatus}
         </span>
       );
 
