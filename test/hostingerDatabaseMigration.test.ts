@@ -34,6 +34,8 @@ class MockMySqlConnection {
   public systemSettings = new Map<string, any>();
   public users = new Map<string, any>();
   public failQueries = false;
+  public queueIdempotencyIndex = false;
+  public duplicateQueueKeys = false;
 
   async query(sql: string, params: any[] = []): Promise<[any[], any[]]> {
     if (this.failQueries) {
@@ -111,6 +113,20 @@ class MockMySqlConnection {
       }
       const tableRows = Array.from(this.tables).map((t) => ({ TABLE_NAME: t }));
       return [tableRows, []];
+    }
+
+    if (cleanSql.includes("INDEX_NAME = 'uq_jq_company_idempotency'")) {
+      return [this.queueIdempotencyIndex ? [
+        { COLUMN_NAME: 'company_id', NON_UNIQUE: 0 },
+        { COLUMN_NAME: 'idempotency_key', NON_UNIQUE: 0 },
+      ] : [], []];
+    }
+    if (cleanSql.includes('GROUP BY company_id, idempotency_key HAVING COUNT(*) > 1')) {
+      return [this.duplicateQueueKeys ? [{ duplicate: 1 }] : [], []];
+    }
+    if (cleanSql.startsWith('ALTER TABLE job_queue ADD UNIQUE KEY uq_jq_company_idempotency')) {
+      this.queueIdempotencyIndex = true;
+      return [[], []];
     }
 
     // INFORMATION_SCHEMA.STATISTICS
@@ -232,6 +248,20 @@ async function runAllTests() {
         assert.equal(pool.conn.tables.has(table), true, `Table ${table} must exist after migrations`);
       }
     }
+  });
+
+  await runTest('Queue idempotency migration preserves legacy duplicates and is repeatable', async () => {
+    const migration = MIGRATIONS.find((m) => m.name === '008_job_queue_tenant_idempotency');
+    assert.ok(migration);
+    const conn = new MockMySqlConnection();
+    conn.duplicateQueueKeys = true;
+    await assert.rejects(() => migration.up(conn as any), /QUEUE_IDEMPOTENCY_DUPLICATES_REQUIRE_RECONCILIATION/);
+    assert.equal(conn.queueIdempotencyIndex, false);
+    conn.duplicateQueueKeys = false;
+    await migration.up(conn as any);
+    assert.equal(conn.queueIdempotencyIndex, true);
+    await migration.up(conn as any);
+    assert.equal(conn.queueIdempotencyIndex, true);
   });
 
   // Test 3: Migration Idempotency & Zero Duplicate Re-Runs
