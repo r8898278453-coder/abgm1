@@ -21,6 +21,7 @@ import {
   getKeywordObservationHistory,
   calculateHistoricalTrend,
   persistRankScanSnapshot,
+  mutateCompanyDataPayload,
   getCompanyDataPayload,
   saveCompetitorObservation,
   getCompetitorObservationHistory,
@@ -266,6 +267,29 @@ async function runPhase4AcceptanceTests() {
   ), /SEO_INVALID_OBSERVATION_SCOPE/);
   assert.strictEqual((await getCompanyDataPayload(testCompanyId))?.keywords
     .find((k) => k.keyword === atomicKeyword)?.rank, 3);
+
+  // Autosave-style mutations must merge the latest record, not a stale tenant payload.
+  const beforeMetadata = await getCompanyDataPayload(testCompanyId);
+  assert.ok(beforeMetadata);
+  const afterMetadata = await mutateCompanyDataPayload(testCompanyId, (current) => ({
+    ...current, engine_settings: { rankRegression: true },
+  }));
+  assert.deepStrictEqual(afterMetadata?.keywords, beforeMetadata.keywords);
+  assert.deepStrictEqual(afterMetadata?.competitors, beforeMetadata.competitors);
+  assert.strictEqual(await mutateCompanyDataPayload(testCompanyId, (current) => {
+    current.keywords = [];
+    return null;
+  }), null);
+  assert.deepStrictEqual((await getCompanyDataPayload(testCompanyId))?.keywords, beforeMetadata.keywords);
+
+  const removed = await mutateCompanyDataPayload(testCompanyId, (current) => ({
+    ...current, keywords: current.keywords.filter((k) => k.id !== secondEntry?.id),
+  }), false);
+  assert.ok(removed);
+  assert.ok(!removed.keywords.some((k) => k.keyword === atomicKeyword));
+  assert.deepStrictEqual(removed.competitors, beforeMetadata.competitors);
+  assert.strictEqual((await getKeywordObservationHistory(testCompanyId, atomicKeyword)).length, 2);
+
 
   // =========================================================================
   // TEST 7: Competitor Baseline Requirement (Zero Fabrication)
