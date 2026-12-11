@@ -26,7 +26,7 @@ import { DataStatusBadge } from './DataStatusBadge';
 interface LocalSeoViewProps {
   keywords: KeywordRank[];
   onAddKeyword?: (kw: string) => Promise<string> | string;
-  onDeleteKeyword?: (id: string) => void;
+  onDeleteKeyword?: (id: string) => Promise<void> | void;
   onRefreshAll?: () => Promise<string> | string;
   onScanSingle?: (kw: string) => Promise<string> | string;
   onAddCompetitor?: (comp: { name: string }) => Promise<void> | void;
@@ -154,6 +154,23 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
       evidence: obs?.sourceEvidence,
     };
   });
+
+  const [deletingKeywordId, setDeletingKeywordId] = useState<string | null>(null);
+  const handleDelete = async (id: string) => {
+    if (!onDeleteKeyword || deletingKeywordId || activeScanningKw || isRefreshingAll) return;
+    setDeletingKeywordId(id);
+    setStatusError(false);
+    setStatusMessage(null);
+    try {
+      await onDeleteKeyword(id);
+      setStatusMessage('Keyword removed from tracking. Historical observations retained.');
+    } catch (err: any) {
+      setStatusError(true);
+      setStatusMessage(err?.message || 'Keyword deletion failed.');
+    } finally {
+      setDeletingKeywordId(null);
+    }
+  };
 
   const handleTrack = async (name: string) => {
     setStatusError(false);
@@ -515,7 +532,8 @@ export const LocalSeoView: React.FC<LocalSeoViewProps> = ({
                         </button>
                         {onDeleteKeyword && (
                           <button
-                            onClick={() => onDeleteKeyword(kw.id)}
+                            onClick={() => handleDelete(kw.id)}
+                            disabled={Boolean(deletingKeywordId) || Boolean(activeScanningKw) || isRefreshingAll}
                             title="Delete tracker"
                             className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition"
                           >
