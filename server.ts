@@ -7053,8 +7053,8 @@ app.post('/api/companies/:id/jobs', async (req, res) => {
       return;
     }
 
-    const { job_type, jobType, payload, idempotency_key, idempotencyKey, scheduled_for, scheduledFor } = req.body;
-    const effectiveType = job_type || jobType;
+    const { job_type, jobType, payload, idempotency_key, idempotencyKey, scheduled_for, scheduledFor, max_attempts, maxAttempts } = req.body || {};
+    const effectiveType = job_type ?? jobType;
 
     if (!effectiveType) {
       res.status(400).json({ success: false, error: 'job_type is required' });
@@ -7064,9 +7064,10 @@ app.post('/api/companies/:id/jobs', async (req, res) => {
     const job = await enqueueJob({
       company_id: companyId,
       job_type: effectiveType,
-      payload: payload || {},
-      idempotency_key: idempotency_key || idempotencyKey || undefined,
-      scheduled_for: scheduled_for || scheduledFor || undefined,
+      payload: payload ?? {},
+      idempotency_key: idempotency_key ?? idempotencyKey,
+      scheduled_for: scheduled_for ?? scheduledFor,
+      max_attempts: max_attempts ?? maxAttempts,
     });
 
     res.status(201).json({
@@ -7074,7 +7075,8 @@ app.post('/api/companies/:id/jobs', async (req, res) => {
       job,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    const status = err?.statusCode === 400 || err?.statusCode === 409 ? err.statusCode : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Job enqueue failed' });
   }
 });
 
