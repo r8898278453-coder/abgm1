@@ -5440,7 +5440,7 @@ function assertMemoryScanLease(companyId: string, jobType: 'seo_scan' | 'competi
 function prepareScanCompletion(job: DbJobQueue, lease: ScanJobLease): DbJobQueue {
   const outcome = lease.outcome;
   if (!outcome || typeof outcome.succeeded !== 'boolean') throw new Error('SCAN_JOB_OUTCOME_REQUIRED');
-  return JSON.parse(JSON.stringify(outcome.succeeded
+  return JSON.parse(JSON.stringify(outcome.succeeded === true
     ? buildJobTransition(job, true, outcome.result, null, false)
     : buildJobTransition(job, false, null, outcome.error, outcome.retryable)));
 }
