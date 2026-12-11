@@ -105,7 +105,7 @@ export default function App() {
   const [isAskAiOpen, setIsAskAiOpen] = useState<boolean>(false);
   const [isResetModalOpen, setIsResetModalOpen] = useState<boolean>(false);
   const [isLiveMode, setIsLiveMode] = useState<boolean>(true);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [infoModalTab, setInfoModalTab] = useState<PublicInfoTab | null>(null);
 
   useEffect(() => {
@@ -432,10 +432,11 @@ export default function App() {
     }
 
     const companyIdToSave = activeCompanyId;
+    let disposed = false;
 
     autoSaveTimerRef.current = setTimeout(async () => {
       // Guard against company having switched during the debounce window
-      if (activeCompanyIdRef.current !== companyIdToSave) {
+      if (disposed || activeCompanyIdRef.current !== companyIdToSave) {
         return;
       }
 
@@ -458,7 +459,9 @@ export default function App() {
 
       setSaveStatus('saving');
       try {
-        await saveCompanyData(companyIdToSave, payload);
+        const saved = await saveCompanyData(companyIdToSave, payload);
+        if (disposed || activeCompanyIdRef.current !== companyIdToSave) return;
+        if (!saved) throw new Error('Company settings were not saved');
         setSaveStatus('saved');
         // Update company-scoped localStorage cache
         const scopedStorageKey = getCompanyStorageKey(companyIdToSave);
@@ -479,15 +482,18 @@ export default function App() {
           })
         );
         setTimeout(() => {
-          setSaveStatus((current) => (current === 'saved' ? 'idle' : current));
+          if (!disposed && activeCompanyIdRef.current === companyIdToSave) {
+            setSaveStatus((current) => (current === 'saved' ? 'idle' : current));
+          }
         }, 2000);
       } catch (err) {
         console.warn(`Auto-save failed for company ${companyIdToSave}:`, err);
-        setSaveStatus('idle');
+        if (!disposed && activeCompanyIdRef.current === companyIdToSave) setSaveStatus('error');
       }
     }, 1500);
 
     return () => {
+      disposed = true;
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
       }
@@ -507,6 +513,11 @@ export default function App() {
     contentPosts,
     leads,
     getCompanyStorageKey,
+    knowledgeDocs,
+    knowledgeFaqs,
+    approvalSettings,
+    isAutopilotOn,
+    isHolidayPaused,
   ]);
 
   // Factory reset to clean slate for real business onboarding
