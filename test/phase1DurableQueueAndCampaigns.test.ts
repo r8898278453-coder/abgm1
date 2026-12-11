@@ -183,7 +183,8 @@ async function main() {
     const claim = await claimNextJob('scan_fence_comp', ['competitor_scan']);
     assert.ok(claim);
     assert.strictEqual(claim.id, competitorJob.id);
-    const lease = { jobId: claim.id, locked_by: claim.locked_by, attempts: claim.attempts };
+    const lease = { jobId: claim.id, locked_by: claim.locked_by, attempts: claim.attempts,
+      outcome: { succeeded: true as const, result: { observationSaved: true } } };
     const observation = {
       id: `lease_comp_${testRunId}`, company_id: testCompanyId, competitor_id: comp.id,
       name: comp.name, rating: 4.2, reviews_count: null, photos_count: null,
@@ -197,7 +198,8 @@ async function main() {
     assert.strictEqual(await updateTrackedCompetitorSnapshot(
       testCompanyId, comp.id, JSON.stringify(comp), { rating: 4.2 }, observation, 'refresh', lease
     ), 'UPDATED');
-    assert.ok(await completeJob(claim.id, {}, lease));
+    assert.strictEqual((await getJobById(claim.id))?.status, 'SUCCEEDED');
+    assert.strictEqual(await completeJob(claim.id, {}, lease), null);
     const saved = (await getCompanyDataPayload(testCompanyId))!.competitors[0];
     await assert.rejects(() => updateTrackedCompetitorSnapshot(
       testCompanyId, comp.id, JSON.stringify(saved), { rating: 1 },
@@ -213,7 +215,8 @@ async function main() {
     const seoClaim = await claimNextJob('scan_fence_seo', ['seo_scan']);
     assert.ok(seoClaim);
     assert.strictEqual(seoClaim.id, seoJob.id);
-    const seoLease = { jobId: seoClaim.id, locked_by: seoClaim.locked_by, attempts: seoClaim.attempts };
+    const seoLease = { jobId: seoClaim.id, locked_by: seoClaim.locked_by, attempts: seoClaim.attempts,
+      outcome: { succeeded: true as const, result: { rank: 3 } } };
     const rank = {
       id: `lease_rank_${testRunId}`, company_id: testCompanyId, keyword,
       target_place_id: 'queue-test-place', grid_index: 4, latitude: 18.52, longitude: 73.85,
@@ -223,12 +226,35 @@ async function main() {
       testCompanyId, keyword, 'queue-test-place', null, [rank], {}, { ...seoLease, locked_by: 'other_worker' }
     ), /JOB_LEASE_LOST/);
     assert.ok(await persistRankScanSnapshot(testCompanyId, keyword, 'queue-test-place', null, [rank], {}, seoLease));
-    assert.ok(await completeJob(seoClaim.id, {}, seoLease));
+    assert.strictEqual((await getJobById(seoClaim.id))?.status, 'SUCCEEDED');
+    assert.strictEqual(await completeJob(seoClaim.id, {}, seoLease), null);
     const entry = (await getCompanyDataPayload(testCompanyId))!.keywords.find(k => k.keyword === keyword);
     await assert.rejects(() => persistRankScanSnapshot(testCompanyId, keyword, 'queue-test-place',
       JSON.stringify(entry), [{ ...rank, id: rank.id + '_late', position: 1 }], {}, seoLease), /JOB_LEASE_LOST/);
     assert.strictEqual((await getCompanyDataPayload(testCompanyId))?.keywords.find(k => k.keyword === keyword)?.rank, 3);
     assert.strictEqual((await getKeywordObservationHistory(testCompanyId, keyword)).length, 1);
+
+    const unavailableJob = await enqueueJob({
+      company_id: testCompanyId, job_type: 'seo_scan', payload: { keyword }, max_attempts: 1,
+    });
+    const unavailableClaim = await claimNextJob('scan_fence_unavailable', ['seo_scan']);
+    assert.ok(unavailableClaim);
+    assert.strictEqual(unavailableClaim.id, unavailableJob.id);
+    const unavailableLease = { jobId: unavailableClaim.id, locked_by: unavailableClaim.locked_by,
+      attempts: unavailableClaim.attempts };
+    const unavailableRank = { ...rank, id: rank.id + '_unavailable', position: null,
+      status: 'UNAVAILABLE' as const, timestamp: new Date(Date.parse(rank.timestamp) + 1000).toISOString() };
+    await assert.rejects(() => persistRankScanSnapshot(testCompanyId, keyword, 'queue-test-place',
+      JSON.stringify(entry), [unavailableRank], {}, { ...unavailableLease, outcome: { succeeded: true, result: {} } }),
+      /SCAN_JOB_SUCCESS_REQUIRES_VERIFIED_OBSERVATION/);
+    assert.strictEqual((await getJobById(unavailableJob.id))?.status, 'RUNNING');
+    assert.ok(await persistRankScanSnapshot(testCompanyId, keyword, 'queue-test-place',
+      JSON.stringify(entry), [unavailableRank], { dataClassification: 'UNAVAILABLE' },
+      { ...unavailableLease, outcome: { succeeded: false, error: 'SEO_SCAN_NO_VERIFIED_OBSERVATIONS', retryable: true } }));
+    assert.strictEqual((await getJobById(unavailableJob.id))?.status, 'FAILED');
+    assert.strictEqual((await getCompanyDataPayload(testCompanyId))?.keywords.find(k => k.keyword === keyword)?.rank, null);
+    assert.strictEqual((await getKeywordObservationHistory(testCompanyId, keyword)).length, 2);
+
   });
 
   // Regression coverage for worker-level tenant isolation and provider truth.
