@@ -292,6 +292,30 @@ async function main() {
     assert.strictEqual(job1.id, job2.id, 'Duplicate idempotency key must return existing job');
   });
 
+  await runTest('Concurrent keyed enqueues return a single job per tenant', async () => {
+    const request = {
+      company_id: testCompanyId, job_type: `idem_concurrent_${testRunId}`,
+      payload: { keyword: 'test', filters: { a: 1, b: 2 } },
+      idempotency_key: `idem_concurrent_${testRunId}`,
+    };
+    const jobs = await Promise.all(Array.from({ length: 8 }, () => enqueueJob(request)));
+    assert.strictEqual(new Set(jobs.map((job) => job.id)).size, 1);
+    const reordered = await enqueueJob({ ...request, payload: { filters: { b: 2, a: 1 }, keyword: 'test' } });
+    assert.strictEqual(reordered.id, jobs[0].id);
+    const foreign = await enqueueJob({ ...request, company_id: testCompanyBId });
+    assert.notStrictEqual(foreign.id, jobs[0].id);
+    await assert.rejects(() => enqueueJob({ ...request, payload: { keyword: 'different' } }), /JOB_IDEMPOTENCY_CONFLICT/);
+    await assert.rejects(() => enqueueJob({ ...request, job_type: 'report' }), /JOB_IDEMPOTENCY_CONFLICT/);
+    const independent = await Promise.all([
+      enqueueJob({ ...request, idempotency_key: undefined }),
+      enqueueJob({ ...request, idempotency_key: undefined }),
+    ]);
+    assert.notStrictEqual(independent[0].id, independent[1].id);
+    await assert.rejects(() => enqueueJob({ ...request, max_attempts: 0 }), /INVALID_JOB_MAX_ATTEMPTS/);
+    await assert.rejects(() => enqueueJob({ ...request, scheduled_for: 'invalid' }), /INVALID_JOB_SCHEDULE/);
+    await assert.rejects(() => enqueueJob({ ...request, idempotency_key: ' ' }), /INVALID_JOB_IDEMPOTENCY_KEY/);
+  });
+
   await runTest('claimNextJob atomically locks job with lease and worker ID', async () => {
     const workerA = 'worker_node_alpha';
     const claimed = await claimNextJob(workerA, ['seo_scan']);
