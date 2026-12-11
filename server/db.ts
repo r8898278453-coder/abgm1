@@ -1873,11 +1873,13 @@ export async function updateTrackedCompetitorSnapshot(
   expectedSnapshot: string,
   patch: Record<string, unknown>,
   observation?: DbCompetitorObservation,
-  mode: 'refresh' | 'create' | 'edit' | 'delete' = 'refresh'
+  mode: 'refresh' | 'create' | 'edit' | 'delete' = 'refresh',
+  lease?: ScanJobLease
 ): Promise<'UPDATED' | 'CHANGED' | 'CONFLICT'> {
   if (observation && (observation.company_id !== companyId || observation.competitor_id !== competitorId)) {
     throw new Error('COMPETITOR_OBSERVATION_SCOPE_MISMATCH');
   }
+  if (lease && mode !== 'refresh') throw new Error('INVALID_COMPETITOR_SCAN_MODE');
   if (mode === 'delete' && observation) throw new Error('COMPETITOR_DELETE_WITH_OBSERVATION');
   const blankPayload = (): DbCompanyData => ({
     company_id: companyId, growth_score: null, audit_items: [], reviews: [], keywords: [],
@@ -1910,6 +1912,7 @@ export async function updateTrackedCompetitorSnapshot(
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
+      await lockScanJobLease(connection, companyId, 'competitor_scan', lease);
       if (mode === 'create') {
         // Seed only missing payloads. Never replace a tenant's existing data.
         await connection.query(
@@ -1946,6 +1949,7 @@ export async function updateTrackedCompetitorSnapshot(
   }
 
   assertNotProductionFallback('updateTrackedCompetitorSnapshot');
+  assertMemoryScanLease(companyId, 'competitor_scan', lease);
   const updated = merge(inMemoryCompanyData[companyId] || null);
   if (!updated) return 'CHANGED';
   if (observation) {
@@ -4357,7 +4361,8 @@ export async function persistRankScanSnapshot(
   targetPlaceId: string | null,
   expectedSnapshot: string | null,
   observations: DbRankObservation[],
-  patch: Record<string, unknown>
+  patch: Record<string, unknown>,
+  lease?: ScanJobLease
 ): Promise<DbCompanyData | null> {
   const key = keyword.trim().toLowerCase();
   if (!key || !observations.length) throw new Error('SEO_EMPTY_SCAN');
@@ -4427,6 +4432,7 @@ export async function persistRankScanSnapshot(
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
+      await lockScanJobLease(connection, companyId, 'seo_scan', lease);
       const [companies]: any = await connection.query(
         'SELECT google_place_id FROM companies WHERE id = ? LIMIT 1 FOR UPDATE', [companyId]);
       if (!companies.length || (companies[0].google_place_id?.trim() || null) !== targetPlaceId) {
@@ -4468,6 +4474,7 @@ export async function persistRankScanSnapshot(
     }
   }
   assertNotProductionFallback('persistRankScanSnapshot');
+  assertMemoryScanLease(companyId, 'seo_scan', lease);
   const company = inMemoryCompanies.find((c) => c.id === companyId);
   if (!company || (company.google_place_id?.trim() || null) !== targetPlaceId) return null;
   const history = inMemoryRankObservations.filter((row) => row.company_id === companyId && row.keyword.trim().toLowerCase() === key);
@@ -5388,6 +5395,32 @@ export async function enqueueJob(options: {
 }
 
 export type JobLease = Pick<DbJobQueue, 'locked_by' | 'attempts'>;
+
+/** Internal worker context. Manual API writes do not carry a queue lease. */
+export type ScanJobLease = JobLease & { jobId: string };
+
+function assertScanLeaseRow(row: DbJobQueue | undefined, companyId: string,
+  jobType: 'seo_scan' | 'competitor_scan', lease: ScanJobLease): void {
+  if (!row || row.company_id !== companyId || row.job_type !== jobType ||
+      !matchesJobLease(row, lease)) throw new Error('JOB_LEASE_LOST');
+}
+
+// Lock the job before any company or payload row; reclaim and completion use the same job lock.
+async function lockScanJobLease(connection: mysql.PoolConnection, companyId: string,
+  jobType: 'seo_scan' | 'competitor_scan', lease?: ScanJobLease): Promise<void> {
+  if (!lease) return;
+  const [rows]: any = await connection.query(
+    'SELECT id, company_id, job_type, status, locked_by, attempts FROM job_queue WHERE id = ? FOR UPDATE',
+    [lease.jobId]);
+  assertScanLeaseRow(rows[0], companyId, jobType, lease);
+}
+
+function assertMemoryScanLease(companyId: string, jobType: 'seo_scan' | 'competitor_scan',
+  lease?: ScanJobLease): void {
+  if (!lease) return;
+  assertScanLeaseRow(inMemoryJobQueue.find((job) => job.id === lease.jobId), companyId, jobType, lease);
+}
+
 
 function decodeQueueRow(row: any): DbJobQueue {
   return {
