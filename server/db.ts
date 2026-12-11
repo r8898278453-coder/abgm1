@@ -4499,113 +4499,59 @@ export async function persistRankScanSnapshot(
   return updated;
 }
 
+function decodeRankObservation(row: any): DbRankObservation {
+  return {
+    id: row.id, company_id: row.company_id, keyword: row.keyword,
+    target_place_id: row.target_place_id ?? null,
+    latitude: Number(row.latitude), longitude: Number(row.longitude),
+    grid_index: Number(row.grid_index), grid_label: row.grid_label,
+    timestamp: row.timestamp instanceof Date ? row.timestamp.toISOString() : String(row.timestamp),
+    provider: row.provider, position: row.position == null ? null : Number(row.position),
+    status: row.status, source_evidence: row.source_evidence,
+    top_competitors_json: row.top_competitors_json,
+  };
+}
+
 export async function getLatestKeywordObservations(
   companyId: string,
   keyword?: string
 ): Promise<DbRankObservation[]> {
-  try {
-    const db = await getDbPool();
-    if (db) {
-      if (keyword) {
-        // Find the most recent timestamp for this keyword
-        const [timeRows]: any = await db.query(
-          `SELECT timestamp FROM rank_observations
-           WHERE company_id = ? AND keyword = ?
-           ORDER BY timestamp DESC LIMIT 1`,
-          [companyId, keyword]
-        );
-
-        if (timeRows && timeRows.length > 0) {
-          const latestTime = timeRows[0].timestamp;
-          const [rows]: any = await db.query(
-            `SELECT * FROM rank_observations
-             WHERE company_id = ? AND keyword = ? AND timestamp = ?
-             ORDER BY grid_index ASC`,
-            [companyId, keyword, latestTime]
-          );
-          if (rows && rows.length > 0) {
-            return rows.map((r: any) => ({
-              id: r.id,
-              company_id: r.company_id,
-              keyword: r.keyword,
-              target_place_id: r.target_place_id ?? null,
-              latitude: Number(r.latitude),
-              longitude: Number(r.longitude),
-              grid_index: Number(r.grid_index),
-              grid_label: r.grid_label,
-              timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
-              provider: r.provider,
-              position: r.position !== null ? Number(r.position) : null,
-              status: r.status,
-              source_evidence: r.source_evidence,
-              top_competitors_json: r.top_competitors_json,
-            }));
-          }
-        }
-      } else {
-        // Return latest observation per keyword
-        const [rows]: any = await db.query(
-          `SELECT ro.* FROM rank_observations ro
-           INNER JOIN (
-             SELECT keyword, MAX(timestamp) as max_time
-             FROM rank_observations
-             WHERE company_id = ?
-             GROUP BY keyword
-           ) latest ON ro.keyword = latest.keyword AND ro.timestamp = latest.max_time
-           WHERE ro.company_id = ?
-           ORDER BY ro.keyword ASC, ro.grid_index ASC`,
-          [companyId, companyId]
-        );
-        if (rows && rows.length > 0) {
-          return rows.map((r: any) => ({
-            id: r.id,
-            company_id: r.company_id,
-            keyword: r.keyword,
-            target_place_id: r.target_place_id ?? null,
-            latitude: Number(r.latitude),
-            longitude: Number(r.longitude),
-            grid_index: Number(r.grid_index),
-            grid_label: r.grid_label,
-            timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
-            provider: r.provider,
-            position: r.position !== null ? Number(r.position) : null,
-            status: r.status,
-            source_evidence: r.source_evidence,
-            top_competitors_json: r.top_competitors_json,
-          }));
-        }
-      }
+  const db = await getDbPool();
+  if (db) {
+    try {
+      // Return only the latest scan timestamp for each keyword; never backfill
+      // missing grid nodes from an older scan. A single query avoids read races.
+      const keywordClause = keyword !== undefined ? ' AND keyword = ?' : '';
+      const params = keyword !== undefined ? [companyId, keyword, companyId] : [companyId, companyId];
+      const [rows]: any = await db.query(
+        `SELECT ro.* FROM rank_observations ro
+         INNER JOIN (
+           SELECT keyword, MAX(timestamp) AS max_time FROM rank_observations
+           WHERE company_id = ?${keywordClause} GROUP BY keyword
+         ) latest ON ro.keyword = latest.keyword AND ro.timestamp = latest.max_time
+         WHERE ro.company_id = ?
+         ORDER BY ro.keyword ASC, ro.grid_index ASC, ro.id ASC`,
+        params
+      );
+      return rows.map(decodeRankObservation);
+    } catch (err: any) {
+      handleDbError('getLatestKeywordObservations', err);
+      throw err;
     }
-  } catch (err: any) {
-    handleDbError('getLatestKeywordObservations', err);
   }
-
   assertNotProductionFallback('getLatestKeywordObservations');
-  // In-memory fallback
-  if (keyword) {
-    const matching = inMemoryRankObservations.filter(
-      (o) => o.company_id === companyId && o.keyword.toLowerCase() === keyword.toLowerCase()
-    );
-    if (matching.length === 0) return [];
-
-    const gridMap = new Map<number, DbRankObservation>();
-    for (const obs of matching) {
-      if (!gridMap.has(obs.grid_index)) {
-        gridMap.set(obs.grid_index, obs);
-      }
-    }
-    return Array.from(gridMap.values()).sort((a, b) => a.grid_index - b.grid_index);
+  const matching = inMemoryRankObservations.filter(row => row.company_id === companyId &&
+    (keyword === undefined || row.keyword.toLowerCase() === keyword.toLowerCase()));
+  const latest = new Map<string, number>();
+  for (const row of matching) {
+    const time = Date.parse(row.timestamp);
+    if (!Number.isFinite(time)) continue;
+    const key = row.keyword.toLowerCase();
+    if (!latest.has(key) || time > latest.get(key)!) latest.set(key, time);
   }
-
-  const map = new Map<string, DbRankObservation>();
-  const allCompanyObs = inMemoryRankObservations
-    .filter((o) => o.company_id === companyId)
-    .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-
-  for (const obs of allCompanyObs) {
-    map.set(`${obs.keyword}_${obs.grid_index}`, obs);
-  }
-  return Array.from(map.values());
+  return matching.filter(row => Date.parse(row.timestamp) === latest.get(row.keyword.toLowerCase()))
+    .sort((a, b) => a.keyword.localeCompare(b.keyword) || a.grid_index - b.grid_index || a.id.localeCompare(b.id))
+    .map(decodeRankObservation);
 }
 
 export async function getKeywordObservationHistory(
@@ -4613,43 +4559,26 @@ export async function getKeywordObservationHistory(
   keyword: string,
   limit = 50
 ): Promise<DbRankObservation[]> {
-  try {
-    const db = await getDbPool();
-    if (db) {
+  const boundedLimit = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : 50;
+  const db = await getDbPool();
+  if (db) {
+    try {
       const [rows]: any = await db.query(
-        `SELECT * FROM rank_observations
-         WHERE company_id = ? AND keyword = ?
-         ORDER BY timestamp DESC, grid_index ASC
-         LIMIT ?`,
-        [companyId, keyword, limit]
+        `SELECT * FROM rank_observations WHERE company_id = ? AND keyword = ?
+         ORDER BY timestamp DESC, grid_index ASC, id ASC LIMIT ?`,
+        [companyId, keyword, boundedLimit]
       );
-      if (rows && rows.length > 0) {
-        return rows.map((r: any) => ({
-          id: r.id,
-          company_id: r.company_id,
-          keyword: r.keyword,
-          target_place_id: r.target_place_id ?? null,
-          latitude: Number(r.latitude),
-          longitude: Number(r.longitude),
-          grid_index: Number(r.grid_index),
-          grid_label: r.grid_label,
-          timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
-          provider: r.provider,
-          position: r.position !== null ? Number(r.position) : null,
-          status: r.status,
-          source_evidence: r.source_evidence,
-          top_competitors_json: r.top_competitors_json,
-        }));
-      }
+      return rows.map(decodeRankObservation);
+    } catch (err: any) {
+      handleDbError('getKeywordObservationHistory', err);
+      throw err;
     }
-  } catch (err: any) {
-    handleDbError('getKeywordObservationHistory', err);
   }
-
   assertNotProductionFallback('getKeywordObservationHistory');
   return inMemoryRankObservations
-    .filter((o) => o.company_id === companyId && o.keyword.toLowerCase() === keyword.toLowerCase())
-    .slice(0, limit);
+    .filter(row => row.company_id === companyId && row.keyword.toLowerCase() === keyword.toLowerCase())
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp) || a.grid_index - b.grid_index || a.id.localeCompare(b.id))
+    .slice(0, boundedLimit).map(decodeRankObservation);
 }
 
 export async function calculateHistoricalTrend(
