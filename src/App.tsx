@@ -48,6 +48,7 @@ import {
   publishContentPostApi,
   deleteContentPostApi,
   scanKeywordRankApi,
+  apiRequest,
   refreshAllKeywordRanksApi,
   updateLeadStageApi,
 } from './services/authService';
@@ -696,80 +697,47 @@ export default function App() {
     }
   };
 
-  const handleAddKeyword = async (newKwText: string) => {
-    if (!newKwText.trim()) return;
+  const handleAddKeyword = async (newKwText: string): Promise<string> => {
     const targetKw = newKwText.trim();
-    if (activeCompanyId) {
-      try {
-        const res = await scanKeywordRankApi(activeCompanyId, targetKw, business.city);
-        if (res.success && res.keyword) {
-          setKeywords((prev) => {
-            const exists = prev.findIndex(
-              (k) => k.id === res.keyword.id || k.keyword.toLowerCase() === targetKw.toLowerCase()
-            );
-            if (exists >= 0) {
-              const updated = [...prev];
-              updated[exists] = res.keyword;
-              return updated;
-            }
-            return [res.keyword, ...prev];
-          });
-          if (res.competitors && res.competitors.length > 0) {
-            setCompetitors(res.competitors);
-          }
-          return;
-        }
-      } catch (err) {
-        console.warn('Live rank scan error, using calculated fallback:', err);
-      }
+    const companyId = activeCompanyId;
+    if (!companyId || !targetKw) throw new Error('Select a company and enter a keyword.');
+    const res = await scanKeywordRankApi(companyId, targetKw, business.city);
+    if (!res.success || !res.keyword) throw new Error(res.error || 'Rank scan was not saved.');
+    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during scan.');
+    if (Array.isArray(res.keywords)) setKeywords(res.keywords);
+    else setKeywords((prev) => {
+      const index = prev.findIndex((k) => k.keyword.trim().toLowerCase() === targetKw.toLowerCase());
+      return index < 0 ? [res.keyword, ...prev] : prev.map((k, i) => i === index ? res.keyword : k);
+    });
+    return res.recommendation || `Scan recorded for "${targetKw}" (${res.keyword.dataClassification || 'UNAVAILABLE'}).`;
+  };
+
+  const handleRefreshAllKeywords = async (): Promise<string> => {
+    const companyId = activeCompanyId;
+    if (!companyId) throw new Error('Select a company first.');
+    const res = await refreshAllKeywordRanksApi(companyId);
+    if (!res.success || !Array.isArray(res.keywords)) throw new Error(res.error || 'Rank refresh was not saved.');
+    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during refresh.');
+    setKeywords(res.keywords);
+    return res.message || 'Refresh response received; inspect individual scan statuses.';
+  };
+
+  const handleScanSingleKeyword = (kwText: string) => handleAddKeyword(kwText);
+
+  const handleAddCompetitorFromSerp = async (comp: { name: string }) => {
+    const companyId = activeCompanyId;
+    if (!companyId) throw new Error('Select a company first.');
+    if (competitors.some((c) => c.name.trim().toLowerCase() === comp.name.trim().toLowerCase())) {
+      throw new Error('This competitor name is already tracked.');
     }
-    // Fallback if offline/unconfigured - return UNAVAILABLE without fabricating data
-    const kwItem: KeywordRank = {
-      id: `kw_${Date.now()}`,
-      keyword: targetKw,
-      rank: null,
-      previousRank: null,
-      diff: null,
-      searchVolume: null,
-      dataClassification: 'UNAVAILABLE',
-      provider: 'unconfigured',
-      lastScannedAt: new Date().toISOString(),
-      gridRankings: {},
-      evidenceNotes: 'No verified SERP rank provider configured.',
-    };
-    setKeywords((prev) => [kwItem, ...prev]);
-  };
-
-  const handleRefreshAllKeywords = async () => {
-    if (!activeCompanyId) return;
-    try {
-      const res = await refreshAllKeywordRanksApi(activeCompanyId);
-      if (res.success && res.keywords) {
-        setKeywords(res.keywords);
-      }
-    } catch (err) {
-      console.warn('Failed to refresh all keyword ranks:', err);
-    }
-  };
-
-  const handleScanSingleKeyword = async (kwText: string) => {
-    await handleAddKeyword(kwText);
-  };
-
-  const handleAddCompetitorFromSerp = (comp: { name: string; rating: number; reviewsCount: number }) => {
-    const exists = competitors.some((c) => c.name.toLowerCase().trim() === comp.name.toLowerCase().trim());
-    if (exists) return;
-    const newComp: CompetitorData = {
-      id: `comp_${Date.now()}`,
-      name: comp.name,
-      rating: comp.rating,
-      reviewsCount: comp.reviewsCount,
-      reviewGrowthThisMonth: 4,
-      photosCount: 20,
-      postsPerWeek: 2,
-      localVisibilityRank: competitors.length + 1,
-    };
-    setCompetitors((prev) => [...prev, newComp]);
+    // Search listings are evidence, not verified tracked identities.
+    const res = await apiRequest<{ success: boolean; competitors: CompetitorData[]; error?: string }>(
+      `/api/companies/${encodeURIComponent(companyId)}/competitors`,
+      { method: 'POST', body: JSON.stringify({ name: comp.name, refreshNow: false }) }
+    );
+    if (!res.success || !Array.isArray(res.competitors)) throw new Error(res.error || 'Competitor was not saved.');
+    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during request.');
+    setCompetitors(res.competitors);
   };
 
   const handleDeleteKeyword = async (kwId: string) => {
