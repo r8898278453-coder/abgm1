@@ -8,7 +8,7 @@ import {
   getCompanyReviews,
   getAllLeads,
   getCompanyIntegrations,
-  saveRankObservations,
+  persistRankScanSnapshot,
   DbCompetitorObservation,
   getCompetitorObservationHistory,
   updateTrackedCompetitorSnapshot,
@@ -92,8 +92,10 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         const company = await getCompanyById(companyId);
         const integrations = await getCompanyIntegrations(companyId);
         const rankIntegration = ['dataforseo', 'serpapi']
-          .map((name) => integrations.find((i) => i.provider === name && i.status !== 'disconnected'))
-          .find((i) => i && resolveRankProvider(i.credentials).providerId === i.provider);
+          .map((name) => integrations.find((i) =>
+            (i.provider === name || i.provider === 'local_seo_serp') &&
+            i.status !== 'disconnected' && resolveRankProvider(i.credentials).providerId === name))
+          .find(Boolean);
         const creds = rankIntegration?.credentials || {};
         const provider = resolveRankProvider(creds);
         if (!provider.isConfigured(creds)) {
@@ -107,6 +109,16 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           return { jobId, jobType, status: 'FAILED', error };
         }
 
+        const placeId = company.google_place_id?.trim() || null;
+        if (!placeId) {
+          const error = 'SEO_TARGET_PLACE_ID_REQUIRED';
+          await failJob(jobId, error, false);
+          return { jobId, jobType, status: 'FAILED', error };
+        }
+        const before = await getCompanyDataPayload(companyId);
+        const existing = Array.isArray(before?.keywords) ? before.keywords.find((k) =>
+          typeof k?.keyword === 'string' && k.keyword.trim().toLowerCase() === keyword.toLowerCase()) : null;
+        const expectedSnapshot = existing ? JSON.stringify(existing) : null;
         const city = (typeof payload?.city === 'string' ? payload.city.trim() : '') || company.city || '';
         const parseCoordinate = (value: unknown): number | undefined =>
           value == null ? undefined :
@@ -131,7 +143,7 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
           {
             companyId,
             businessName: company.name,
-            placeId: company.google_place_id,
+            placeId,
             keyword,
             city,
             centerLat,
@@ -142,7 +154,30 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         );
 
         if (scanResult.observations?.length) {
-          await saveRankObservations(companyId, keyword, scanResult.observations);
+          const rows = scanResult.observations.map((obs) => ({
+            id: obs.id, company_id: obs.companyId, keyword: obs.keyword,
+            target_place_id: obs.targetPlaceId ?? null, latitude: obs.latitude, longitude: obs.longitude,
+            grid_index: obs.gridIndex, grid_label: obs.gridLabel, timestamp: obs.timestamp,
+            provider: obs.provider, position: obs.position, status: obs.status,
+            source_evidence: obs.sourceEvidence,
+            top_competitors_json: JSON.stringify(scanResult.topCompetitors || []),
+          }));
+          const gridRankings = Object.fromEntries(scanResult.observations.map((obs) =>
+            [`node_${obs.gridIndex}`, obs.position ?? 0]));
+          const stored = await persistRankScanSnapshot(companyId, keyword, placeId, expectedSnapshot, rows, {
+            searchVolume: scanResult.searchVolume,
+            dataClassification: scanResult.status,
+            observations: scanResult.observations,
+            topCompetitors: scanResult.topCompetitors,
+            gridRankings,
+            evidenceNotes: scanResult.evidenceNotes,
+            city,
+          });
+          if (!stored) {
+            const error = 'SEO_SCAN_SNAPSHOT_CHANGED';
+            await failJob(jobId, error, false);
+            return { jobId, jobType, status: 'FAILED', error };
+          }
         }
 
         if (scanResult.status === 'FAILED' || scanResult.status === 'UNAVAILABLE' ||
