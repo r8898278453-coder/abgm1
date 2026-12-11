@@ -155,6 +155,7 @@ export interface ReviewItem {
 export interface RankObservation {
   id: string;
   companyId: string;
+  targetPlaceId?: string | null;
   keyword: string;
   latitude: number;
   longitude: number;
@@ -163,7 +164,7 @@ export interface RankObservation {
   timestamp: string;
   provider: string;
   position: number | null;
-  status: 'LIVE' | 'VERIFIED' | 'UNAVAILABLE';
+  status: 'LIVE' | 'VERIFIED' | 'UNAVAILABLE' | 'FAILED';
   sourceEvidence?: string;
 }
 
@@ -174,9 +175,11 @@ export interface KeywordRank {
   previousRank?: number | null;
   diff?: number | null;
   searchVolume: string | null;
-  dataClassification?: 'LIVE' | 'VERIFIED' | 'ESTIMATED' | 'CALCULATED' | 'DEMO' | 'SEEDED' | 'UNAVAILABLE';
+  dataClassification?: 'LIVE' | 'VERIFIED' | 'ESTIMATED' | 'CALCULATED' | 'DEMO' | 'SEEDED' | 'UNAVAILABLE' | 'FAILED' | 'PARTIAL';
   provider?: string;
   lastScannedAt?: string;
+  targetPlaceId?: string | null;
+  city?: string;
   observations?: RankObservation[];
   evidenceNotes?: string;
   topCompetitors?: {
@@ -526,6 +529,8 @@ export type DataTruthStatus =
   | 'SEEDED'
   | 'DEMO'
   | 'UNAVAILABLE'
+  | 'FAILED'
+  | 'PARTIAL'
   | 'ERROR';
 
 
