@@ -178,11 +178,11 @@ export async function fetchCompanyData(companyId: string): Promise<any | null> {
 
 export async function saveCompanyData(companyId: string, payload: any): Promise<boolean> {
   try {
-    await apiRequest<{ success: boolean }>(`/api/companies/${companyId}/data`, {
+    const res = await apiRequest<{ success: boolean }>(`/api/companies/${encodeURIComponent(companyId)}/data`, {
       method: 'PUT',
       body: JSON.stringify({ data: payload }),
     });
-    return true;
+    return res.success === true;
   } catch (err) {
     console.warn('Failed to save company data:', err);
     return false;
