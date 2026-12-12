@@ -137,7 +137,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
     setActionError(null);
     try {
       const added = await addCompanyDomainApi(companyId, newDomainInput.trim());
-      setDomains([added, ...domains]);
+      setDomains(prev => [added, ...prev.filter(d => d.id !== added.id)]);
       setNewDomainInput('');
       setActionSuccess('Custom domain added successfully.');
       setTimeout(() => setActionSuccess(null), 3000);
@@ -177,7 +177,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
     }
     try {
       await deleteCompanyDomainApi(companyId, domainId);
-      setDomains(domains.filter((d) => d.id !== domainId));
+      setDomains(prev => prev.filter(d => d.id !== domainId));
       setActionSuccess('Domain binding removed successfully.');
       setTimeout(() => setActionSuccess(null), 3000);
     } catch (err: any) {
@@ -218,7 +218,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
     setExportSuccess(false);
     setActionError(null);
     try {
-      const primaryDomain = domains.find((d) => d.status === 'active')?.domain || 'bga.aaditechs.in';
+      const primaryDomain = domains.find(d => d.status === 'active' && d.ssl_status === 'active')?.domain || 'bga.aaditechs.in';
       await downloadStaticWebsiteZip(companyId, primaryDomain);
       setExportSuccess(true);
       setTimeout(() => setExportSuccess(false), 4000);
@@ -272,7 +272,8 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
   ];
 
   const currentPage = pages.find((p) => p.id === activePageId) || pages[0];
-  const activeDomain = domains.find((d) => d.status === 'active')?.domain || 'bga.aaditechs.in';
+  const verifiedDomain = domains.find(d => d.status === 'active' && d.ssl_status === 'active');
+  const activeDomain = verifiedDomain?.domain || 'bga.aaditechs.in';
   const liveStorefrontUrl = `/storefront/${companyId}?page=${activePageId}`;
   const displayUrl = `https://${activeDomain}${currentPage.path === '/' ? '' : currentPage.path}`;
 
@@ -292,7 +293,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
             Mini Website Builder & Static Hosting Export
           </h1>
           <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
-            Auto-generate SEO-optimized static storefronts, bind custom domains with SSL, and export production-ready bundles.
+            Auto-generate SEO-optimized static storefronts, configure custom domain DNS, and export production-ready bundles.
           </p>
         </div>
 
@@ -446,7 +447,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
                   {activeDomain}{currentPage.path}
                 </div>
                 <div className="text-[10px] text-emerald-600 font-bold flex items-center gap-1">
-                  <ShieldCheck className="w-3 h-3" /> SSL Active
+                  <ShieldCheck className="w-3 h-3" /> {verifiedDomain ? 'SSL recorded active' : 'Preview — TLS not checked'}
                 </div>
               </div>
 
@@ -575,7 +576,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
               <h2 className="text-base font-black text-slate-900">Connect Custom Domain</h2>
             </div>
             <p className="text-xs text-slate-500">
-              Point your domain name (e.g., <code className="bg-slate-100 px-1 py-0.5 rounded text-indigo-600">bga.aaditechs.in</code> or <code className="bg-slate-100 px-1 py-0.5 rounded text-indigo-600">app.yourcompany.com</code>) to our Edge CDN. Free SSL certificates are automatically provisioned.
+              Point your domain name (e.g., <code className="bg-slate-100 px-1 py-0.5 rounded text-indigo-600">bga.aaditechs.in</code> or <code className="bg-slate-100 px-1 py-0.5 rounded text-indigo-600">app.yourcompany.com</code>) to our Edge CDN. DNS routing and ownership must be verified. TLS certificate activation is a separate step.
             </p>
 
             <form onSubmit={handleAddDomain} className="flex flex-col sm:flex-row gap-3">
