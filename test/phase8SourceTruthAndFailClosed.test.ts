@@ -592,6 +592,86 @@ async function main() {
     assert.ok(source.includes('onPublishPost={handlePublishPost}'));
   });
 
+  await runTest('Review approval and creation callbacks require server-confirmed results and current workspace', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const reviewCallbackGeneration =');
+    const end = source.indexOf('  // Child views already execute', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replaceAll(': string', '')
+      .replaceAll(': Partial<ReviewItem>', '')
+      .replaceAll(': ContentPost', '')
+      .replaceAll(' as ReviewItem', '');
+    const makeHandlers = new Function('env',
+      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,quickReviewInFlight,setPostActionError,reviews,business,setReviews,setContentPosts,replyToReviewApi}=env;\\n' +
+      code + '\\nreturn {handleQuickApproveReviews,handleAddReviewReply,handleAddNewReview,handleDeleteReview,handleAddNewPost};');
+    const setup = () => {
+      const initial = [{ id: 'rev_1', replied: false }, { id: 'rev_2', replied: false }];
+      let reviews: any[] = initial;
+      let posts: any[] = [];
+      let calls = 0;
+      let error: string | null = null;
+      const generation = { current: 1 };
+      const handlers = makeHandlers({
+        activeCompanyId: 'c1',
+        activeCompanyIdRef: { current: 'c1' },
+        workspaceLoadGeneration: generation,
+        quickReviewInFlight: { current: new Set<string>() },
+        setPostActionError: (value: string | null) => { error = value; },
+        reviews: initial,
+        business: { name: 'Test' },
+        setReviews: (update: (previous: any[]) => any[]) => { reviews = update(reviews); },
+        setContentPosts: (update: (previous: any[]) => any[]) => { posts = update(posts); },
+        replyToReviewApi: async (id: string) => { calls++; return id === 'rev_1'; },
+      });
+      return { handlers, generation, reviews: () => reviews, posts: () => posts, calls: () => calls, error: () => error };
+    };
+    let t = setup();
+    await t.handlers.handleQuickApproveReviews();
+    assert.equal(t.reviews()[0].replied, true);
+    assert.equal(t.reviews()[1].replied, false);
+    assert.equal(t.calls(), 2);
+    assert.match(t.error() || '', /1 review reply/);
+
+    t = setup();
+    await Promise.all([t.handlers.handleQuickApproveReviews(), t.handlers.handleQuickApproveReviews()]);
+    assert.equal(t.calls(), 2);
+
+    t = setup();
+    const pending = t.handlers.handleQuickApproveReviews();
+    t.generation.current++;
+    await pending;
+    assert.equal(t.calls(), 1);
+    assert.ok(t.reviews().every(r => !r.replied));
+
+    t = setup();
+    t.handlers.handleAddReviewReply('rev_1', 'confirmed');
+    t.handlers.handleAddNewReview({ id: 'rev_3' });
+    t.handlers.handleAddNewReview({ id: 'rev_3', author: 'updated' });
+    t.handlers.handleDeleteReview('rev_2');
+    assert.equal(t.calls(), 0);
+    assert.equal(t.reviews().length, 2);
+    assert.equal(t.reviews()[0].author, 'updated');
+    assert.equal(t.reviews()[1].replied, true);
+    t.handlers.handleAddNewPost({ id: 'post_1', title: 'one' });
+    t.handlers.handleAddNewPost({ id: 'post_1', title: 'two' });
+    assert.deepEqual(t.posts(), [{ id: 'post_1', title: 'two' }]);
+
+    t = setup();
+    t.generation.current++;
+    t.handlers.handleAddReviewReply('rev_1', 'stale');
+    t.handlers.handleAddNewReview({ id: 'rev_3' });
+    t.handlers.handleDeleteReview('rev_2');
+    t.handlers.handleAddNewPost({ id: 'post_1' });
+    assert.equal(t.reviews().length, 2);
+    assert.equal(t.reviews()[0].replied, false);
+    assert.equal(t.posts().length, 0);
+    assert.ok(!source.includes('await createReviewApi('));
+    assert.ok(!source.includes('await deleteReviewApi('));
+    assert.ok(!source.includes('await createContentPostApi('));
+    assert.equal(source.split('key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}').length, 4);
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
