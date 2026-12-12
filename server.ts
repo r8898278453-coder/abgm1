@@ -4874,9 +4874,7 @@ app.get('/api/leads', async (req, res) => {
       return;
     }
 
-    const companyIds = new Set(userCompanies.map((c) => c.id));
-    const allLeads = await getAllLeads();
-    const filtered = allLeads.filter((l) => l.company_id && companyIds.has(l.company_id));
+    const filtered = (await Promise.all(userCompanies.map(c => getAllLeads(c.id)))).flat();
     res.json({ success: true, leads: filtered });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error?.message });
@@ -4996,7 +4994,11 @@ app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (
     }
 
     const targetComp = await getCompanyById(targetCompanyId);
-    const compName = targetComp?.name || company || 'Our Team';
+    if (!targetComp || (!authUser.is_platform_admin && targetComp.user_id !== authUser.id)) {
+      res.status(403).json({ success: false, error: 'Business workspace unavailable or unauthorized' });
+      return;
+    }
+    const compName = targetComp.name || company || 'Our Team';
 
     const intentAnalysis = calculateMessageIntent(notes || service || '', {
       service,
@@ -5051,7 +5053,7 @@ app.patch('/api/leads/:id/stage', validateBody(updateLeadStageSchema), async (re
     // Verify IDOR authorization
     if (lead.company_id) {
       const company = await getCompanyById(lead.company_id);
-      if (company && company.user_id !== user.id && !user.is_platform_admin) {
+      if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
         res.status(403).json({ success: false, error: 'Access denied to update this lead' });
         return;
       }
@@ -5060,8 +5062,12 @@ app.patch('/api/leads/:id/stage', validateBody(updateLeadStageSchema), async (re
       return;
     }
 
-    const success = await updateLeadStatus(id, stage);
-    res.json({ success });
+    const success = await updateLeadStatus(id, stage, lead.company_id ?? null);
+    if (!success) {
+      res.status(404).json({ success: false, error: 'Lead not found or workspace changed' });
+      return;
+    }
+    res.json({ success: true, lead: { id, stage, company_id: lead.company_id ?? null } });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error?.message });
   }
