@@ -37,6 +37,9 @@ class MockMySqlConnection {
   public queueIdempotencyIndex = false;
   public duplicateQueueKeys = false;
   public rankIdentityColumn = false;
+  public globalDomainIndex: Array<{ COLUMN_NAME: string; NON_UNIQUE: number; SUB_PART: number | null }> = [];
+  public duplicateDomainHosts = false;
+  public legacyDomainHost = false;
   public reviewSourceIndex: Array<{ INDEX_NAME: string; COLUMN_NAME: string; SEQ_IN_INDEX: number; SUB_PART: number | null }> = [];
   public queueIndexPrefix: number | null = null;
 
@@ -146,6 +149,20 @@ class MockMySqlConnection {
     }
     if (cleanSql.startsWith('ALTER TABLE reviews ADD INDEX idx_review_source')) {
       this.reviewSourceIndex = [{ INDEX_NAME: 'idx_review_source', COLUMN_NAME: 'source', SEQ_IN_INDEX: 1, SUB_PART: null }];
+      return [[], []];
+    }
+
+    if (cleanSql.includes("INDEX_NAME = 'uq_custom_domain_host'")) {
+      return [this.globalDomainIndex, []];
+    }
+    if (cleanSql.includes("FROM custom_domains WHERE RIGHT(domain, 1)")) {
+      return [this.legacyDomainHost ? [{ id: 'legacy-domain' }] : [], []];
+    }
+    if (cleanSql.includes('GROUP BY domain HAVING COUNT(*) > 1')) {
+      return [this.duplicateDomainHosts ? [{ duplicate: 1 }] : [], []];
+    }
+    if (cleanSql.startsWith('ALTER TABLE custom_domains ADD UNIQUE KEY uq_custom_domain_host')) {
+      this.globalDomainIndex = [{ COLUMN_NAME: 'domain', NON_UNIQUE: 0, SUB_PART: null }];
       return [[], []];
     }
 
@@ -390,6 +407,35 @@ async function runAllTests() {
       assert.equal((await verifySchema(pool as any)).status, 'MIGRATION_REQUIRED');
     } finally {
       pool.conn.reviewSourceIndex = original;
+    }
+    assert.equal((await verifySchema(pool as any)).status, 'READY');
+  });
+
+  await runTest('Global domain identity migration rejects duplicates and invalid unique indexes', async () => {
+    const migration = MIGRATIONS.find(m => m.name === '010_custom_domain_global_identity');
+    assert.ok(migration);
+    const conn = new MockMySqlConnection();
+    conn.duplicateDomainHosts = true;
+    await assert.rejects(() => migration.up(conn as any), /CUSTOM_DOMAIN_DUPLICATES_REQUIRE_RECONCILIATION/);
+    assert.equal(conn.globalDomainIndex.length, 0);
+    conn.duplicateDomainHosts = false;
+    conn.legacyDomainHost = true;
+    await assert.rejects(() => migration.up(conn as any), /CUSTOM_DOMAIN_LEGACY_HOST_REQUIRES_RECONCILIATION/);
+    conn.legacyDomainHost = false;
+    await migration.up(conn as any);
+    const index = conn.globalDomainIndex;
+    await migration.up(conn as any);
+    assert.strictEqual(conn.globalDomainIndex, index);
+    conn.globalDomainIndex = [{ COLUMN_NAME: 'domain', NON_UNIQUE: 0, SUB_PART: 16 }];
+    await assert.rejects(() => migration.up(conn as any), /CUSTOM_DOMAIN_UNIQUE_INDEX_INVALID/);
+    const saved = pool.conn.globalDomainIndex;
+    try {
+      pool.conn.globalDomainIndex = [];
+      const report = await verifySchema(pool as any);
+      assert.equal(report.status, 'MIGRATION_REQUIRED');
+      assert.ok(report.missingIndexes?.includes('custom_domains.uq_custom_domain_host'));
+    } finally {
+      pool.conn.globalDomainIndex = saved;
     }
     assert.equal((await verifySchema(pool as any)).status, 'READY');
   });
