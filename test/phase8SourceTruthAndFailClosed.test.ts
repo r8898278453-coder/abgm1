@@ -520,6 +520,78 @@ async function main() {
     assert.ok(logout.includes('workspaceLoadGeneration.current++'));
   });
 
+  await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const postCallbackGeneration =');
+    const end = source.indexOf('  const handleUpdateLeadStage', start);
+    assert.ok(start >= 0 && end > start);
+    const handlers = source.slice(start, end)
+      .replaceAll(': string', '')
+      .replaceAll(' as const', '');
+    const makeHandlers = new Function('env',
+      'const {activeCompanyId, activeCompanyIdRef, workspaceLoadGeneration, dashboardPublishInFlight, setPostActionError, setContentPosts, publishContentPostApi} = env;\\n' +
+      handlers + '\\nreturn {handlePublishPost, handleConfirmedPostPublished, handleConfirmedPostDeleted};');
+    const setup = () => {
+      let posts = [{ id: 'p1', status: 'scheduled' }, { id: 'p2', status: 'draft' }];
+      let error: string | null = null;
+      let calls = 0;
+      let response: any = { success: true, result: { overallStatus: 'PUBLISHED' } };
+      const generation = { current: 1 };
+      const env = {
+        activeCompanyId: 'c1',
+        activeCompanyIdRef: { current: 'c1' },
+        workspaceLoadGeneration: generation,
+        dashboardPublishInFlight: { current: new Set<string>() },
+        setPostActionError: (value: string | null) => { error = value; },
+        setContentPosts: (update: (previous: typeof posts) => typeof posts) => { posts = update(posts); },
+        publishContentPostApi: async () => { calls++; return response; },
+      };
+      return {
+        handlers: makeHandlers(env), generation,
+        posts: () => posts, error: () => error, calls: () => calls,
+        setResponse: (value: any) => { response = value; },
+      };
+    };
+
+    let t = setup();
+    await t.handlers.handlePublishPost('p1');
+    assert.equal(t.posts()[0].status, 'published');
+    assert.equal(t.calls(), 1);
+
+    t = setup();
+    t.setResponse({ success: false, error: 'provider rejected' });
+    await t.handlers.handlePublishPost('p1');
+    assert.equal(t.posts()[0].status, 'scheduled');
+    assert.equal(t.error(), 'provider rejected');
+
+    t = setup();
+    t.setResponse({ success: true, result: { overallStatus: 'UNKNOWN' } });
+    await t.handlers.handlePublishPost('p1');
+    assert.equal(t.posts()[0].status, 'unknown');
+    assert.ok(t.error());
+
+    t = setup();
+    t.handlers.handleConfirmedPostPublished('p1');
+    t.handlers.handleConfirmedPostDeleted('p2');
+    assert.equal(t.calls(), 0);
+    assert.deepEqual(t.posts(), [{ id: 'p1', status: 'published' }]);
+
+    t = setup();
+    await Promise.all([t.handlers.handlePublishPost('p1'), t.handlers.handlePublishPost('p1')]);
+    assert.equal(t.calls(), 1);
+
+    t = setup();
+    const pending = t.handlers.handlePublishPost('p1');
+    t.generation.current++;
+    await pending;
+    t.handlers.handleConfirmedPostDeleted('p2');
+    assert.equal(t.posts()[0].status, 'scheduled');
+    assert.equal(t.posts().length, 2);
+    assert.ok(source.includes('onUpdatePostStatus={handleConfirmedPostPublished}'));
+    assert.ok(source.includes('onDeletePost={handleConfirmedPostDeleted}'));
+    assert.ok(source.includes('onPublishPost={handlePublishPost}'));
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
