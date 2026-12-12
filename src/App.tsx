@@ -140,11 +140,13 @@ export default function App() {
   });
   const [isHolidayPaused, setIsHolidayPaused] = useState<boolean>(false);
   const [isLoadingCompanyData, setIsLoadingCompanyData] = useState<boolean>(true);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
 
   // References for debounced auto-save & concurrency management
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isInitialLoadRef = useRef<boolean>(true);
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
+  const workspaceLoadGeneration = useRef(0);
 
   useEffect(() => {
     activeCompanyIdRef.current = activeCompanyId;
@@ -171,9 +173,11 @@ export default function App() {
       setIsLoadingCompanyData(false);
       return;
     }
+    let cancelled = false;
     setLoadingCompanies(true);
     fetchUserCompanies()
       .then((userCompanies) => {
+        if (cancelled) return;
         setCompanies(userCompanies);
         if (userCompanies.length > 0) {
           const storedId = getStoredActiveCompanyId();
@@ -183,7 +187,10 @@ export default function App() {
           setIsLiveMode(true);
           loadCompanyData(targetCompany);
         } else {
+          workspaceLoadGeneration.current++;
+          activeCompanyIdRef.current = null;
           setActiveCompanyId(null);
+          setWorkspaceLoadError(null);
           setIsLoadingCompanyData(false);
           // When no companies exist yet, initialize with a clean slate in live mode and prompt company creation
           setBusiness(freshBlankBusiness);
@@ -200,16 +207,40 @@ export default function App() {
         }
       })
       .catch((err) => {
+        if (cancelled) return;
         console.error('Failed to fetch user companies:', err);
+        setWorkspaceLoadError('Company list could not be loaded. Sign in again to retry.');
         setIsLoadingCompanyData(false);
       })
-      .finally(() => setLoadingCompanies(false));
+      .finally(() => { if (!cancelled) setLoadingCompanies(false); });
+    return () => { cancelled = true; };
   }, [user]);
 
-  // Load isolated company data: Network-first with company-scoped localStorage fallback
+  // A workspace is writable only after its current server load is confirmed.
   const loadCompanyData = async (comp: CompanyRecord) => {
+    const generation = ++workspaceLoadGeneration.current;
+    activeCompanyIdRef.current = comp.id;
+    const isCurrent = () => generation === workspaceLoadGeneration.current && activeCompanyIdRef.current === comp.id;
+    setWorkspaceLoadError(null);
     setIsLoadingCompanyData(true);
     isInitialLoadRef.current = true;
+    setGrowthScore(freshBlankGrowthScore);
+    setAuditItems([]);
+    setReviews([]);
+    setKeywords([]);
+    setCompetitors([]);
+    setContentPosts([]);
+    setCampaigns([]);
+    setLeads([]);
+    setActions([]);
+    setKnowledgeDocs([]);
+    setKnowledgeFaqs([]);
+    setApprovalSettings({
+      googlePosts: 'approval', reviewReplies: 'approval', socialPosts: 'auto',
+      promotionalOffers: 'approval', profileEdits: 'approval', analyticsReports: 'auto',
+    });
+    setIsHolidayPaused(false);
+    setIsAutopilotOn(false);
 
     // Clear any pending debounced auto-save from previous company
     if (autoSaveTimerRef.current) {
@@ -218,15 +249,15 @@ export default function App() {
     }
     setSaveStatus('idle');
 
-    setBusiness((prev) => ({
-      ...prev,
+    setBusiness({
+      ...freshBlankBusiness,
       id: comp.id,
       name: comp.name,
       category: comp.category,
       city: comp.city,
-      phone: comp.phone || prev.phone,
-      website: comp.website || prev.website,
-    }));
+      phone: comp.phone || '',
+      website: comp.website || '',
+    });
 
     const scopedStorageKey = getCompanyStorageKey(comp.id);
 
@@ -242,12 +273,10 @@ export default function App() {
           console.warn('Failed to load company posts from MySQL:', err);
           return null;
         }),
-        fetchCompanyLeads(comp.id).catch((err) => {
-          console.warn('Failed to load company leads from MySQL:', err);
-          return null;
-        }),
+        fetchCompanyLeads(comp.id),
       ]);
 
+      if (!isCurrent()) return;
       const loadedGrowthScore = payload?.growth_score || freshBlankGrowthScore;
       const loadedAuditItems = Array.isArray(payload?.audit_items) ? payload.audit_items : [];
       const loadedKeywords = Array.isArray(payload?.keywords) ? payload.keywords : [];
@@ -269,25 +298,20 @@ export default function App() {
         finalPosts = payload.posts;
       }
 
-      let finalLeads: LeadItem[] = [];
-      if (companyLeads && Array.isArray(companyLeads) && companyLeads.length > 0) {
-        finalLeads = companyLeads;
-      } else if (payload && Array.isArray(payload.leads)) {
-        finalLeads = payload.leads;
-      }
+      const finalLeads = companyLeads; // A confirmed empty list is authoritative.
 
       if (payload?.business) {
         setBusiness((prev) => ({
-          ...prev,
+          ...freshBlankBusiness,
           ...payload.business,
           id: comp.id,
           name: comp.name,
           category: comp.category,
           city: comp.city,
-          phone: comp.phone || payload.business.phone || prev.phone,
-          website: comp.website || payload.business.website || prev.website,
+          phone: comp.phone || payload.business.phone || '',
+          website: comp.website || payload.business.website || '',
           brandKit: {
-            ...prev.brandKit,
+            ...freshBlankBusiness.brandKit,
             ...(payload.business.brandKit || {}),
           },
         }));
@@ -311,6 +335,9 @@ export default function App() {
       }
       if (payload?.engine_settings?.approvalSettings) {
         setApprovalSettings(payload.engine_settings.approvalSettings);
+      }
+      if (typeof payload?.engine_settings?.isAutopilotOn === 'boolean') {
+        setIsAutopilotOn(payload.engine_settings.isAutopilotOn);
       }
       if (typeof payload?.engine_settings?.isHolidayPaused === 'boolean') {
         setIsHolidayPaused(payload.engine_settings.isHolidayPaused);
@@ -340,32 +367,16 @@ export default function App() {
         console.warn('Failed to cache server data to company-scoped localStorage:', storageErr);
       }
     } catch (networkErr) {
-      console.warn(`Network load failed for company ${comp.id}, falling back to company-scoped offline cache:`, networkErr);
-      // Offline fallback: ONLY use company-scoped localStorage if the network call fails
-      try {
-        const cachedRaw = localStorage.getItem(scopedStorageKey);
-        if (cachedRaw) {
-          const cached = JSON.parse(cachedRaw);
-          if (cached.business) setBusiness(cached.business);
-          if (cached.growthScore) setGrowthScore(cached.growthScore);
-          if (cached.auditItems) setAuditItems(cached.auditItems);
-          if (cached.keywords) setKeywords(cached.keywords);
-          if (cached.competitors) setCompetitors(cached.competitors);
-          if (cached.campaigns) setCampaigns(cached.campaigns);
-          if (cached.actions) setActions(cached.actions);
-          if (cached.reviews) setReviews(cached.reviews);
-          if (cached.contentPosts) setContentPosts(cached.contentPosts);
-          if (cached.leads) setLeads(cached.leads);
-        }
-      } catch (cacheErr) {
-        console.error('Failed to parse offline cache for company:', cacheErr);
-      }
+      if (!isCurrent()) return;
+      console.warn('Workspace load failed:', networkErr);
+      setWorkspaceLoadError('Workspace data could not be verified. Retry before making changes.');
     } finally {
-      setIsLoadingCompanyData(false);
-      // Settle initial load before allowing auto-save to fire
-      setTimeout(() => {
-        isInitialLoadRef.current = false;
-      }, 600);
+      if (isCurrent()) {
+        setIsLoadingCompanyData(false);
+        setTimeout(() => {
+          if (isCurrent()) isInitialLoadRef.current = false;
+        }, 600);
+      }
     }
   };
 
@@ -403,6 +414,9 @@ export default function App() {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
+    workspaceLoadGeneration.current++;
+    activeCompanyIdRef.current = null;
+    setWorkspaceLoadError(null);
     clearStoredSession();
     setUser(null);
     setCompanies([]);
@@ -423,7 +437,7 @@ export default function App() {
 
   // Debounced auto-save (1.5s delay) for changes to growth score, audit items, keywords, competitors, campaigns, and autonomous actions
   useEffect(() => {
-    if (!activeCompanyId || isLoadingCompanyData || isInitialLoadRef.current || !isLiveMode) {
+    if (!activeCompanyId || isLoadingCompanyData || workspaceLoadError || isInitialLoadRef.current || !isLiveMode) {
       return;
     }
 
@@ -507,6 +521,7 @@ export default function App() {
     actions,
     activeCompanyId,
     isLoadingCompanyData,
+    workspaceLoadError,
     isLiveMode,
     business,
     reviews,
@@ -902,6 +917,15 @@ export default function App() {
                   Fetching live metrics, audit checklists, keywords, and CRM leads securely from server...
                 </p>
               </div>
+            </div>
+          ) : workspaceLoadError ? (
+            <div role="alert" className="bg-white border border-rose-200 rounded-2xl p-6 space-y-3">
+              <p className="text-sm font-semibold text-rose-700">{workspaceLoadError}</p>
+              <button className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm" onClick={() => {
+                const comp = companies.find(c => c.id === activeCompanyId);
+                if (comp) void loadCompanyData(comp);
+                else handleLogout();
+              }}>{activeCompanyId && companies.some(c => c.id === activeCompanyId) ? 'Retry workspace load' : 'Sign in again'}</button>
             </div>
           ) : (
             <>
