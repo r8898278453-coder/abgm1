@@ -36,6 +36,8 @@ class MockMySqlConnection {
   public failQueries = false;
   public queueIdempotencyIndex = false;
   public duplicateQueueKeys = false;
+  public rankIdentityColumn = false;
+  public queueIndexPrefix: number | null = null;
 
   async query(sql: string, params: any[] = []): Promise<[any[], any[]]> {
     if (this.failQueries) {
@@ -115,10 +117,19 @@ class MockMySqlConnection {
       return [tableRows, []];
     }
 
+    if (cleanSql.includes("COLUMN_NAME = 'target_place_id'") && cleanSql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+      return [this.rankIdentityColumn ? [{
+        COLUMN_NAME: 'target_place_id', DATA_TYPE: 'varchar', CHARACTER_MAXIMUM_LENGTH: 128, IS_NULLABLE: 'YES',
+      }] : [], []];
+    }
+    if (cleanSql.startsWith('ALTER TABLE rank_observations ADD COLUMN target_place_id')) {
+      this.rankIdentityColumn = true;
+      return [[], []];
+    }
     if (cleanSql.includes("INDEX_NAME = 'uq_jq_company_idempotency'")) {
       return [this.queueIdempotencyIndex ? [
         { COLUMN_NAME: 'company_id', NON_UNIQUE: 0 },
-        { COLUMN_NAME: 'idempotency_key', NON_UNIQUE: 0 },
+        { COLUMN_NAME: 'idempotency_key', NON_UNIQUE: 0, SUB_PART: this.queueIndexPrefix },
       ] : [], []];
     }
     if (cleanSql.includes('GROUP BY company_id, idempotency_key HAVING COUNT(*) > 1')) {
@@ -326,6 +337,21 @@ async function runAllTests() {
     assert.equal(report.pendingMigrations, 0, 'Zero pending migrations');
     assert.equal(report.status, 'READY', 'Status must be READY');
     assert.equal(report.appliedMigrations, MIGRATIONS.length);
+  });
+
+  await runTest('Schema verification rejects drift despite valid migration records', async () => {
+    pool.conn.rankIdentityColumn = false;
+    const missing = await verifySchema(pool as any);
+    assert.equal(missing.status, 'MIGRATION_REQUIRED');
+    assert.ok(missing.missingColumns?.includes('rank_observations.target_place_id'));
+    pool.conn.rankIdentityColumn = true;
+
+    pool.conn.queueIndexPrefix = 16;
+    const truncated = await verifySchema(pool as any);
+    assert.equal(truncated.status, 'MIGRATION_REQUIRED');
+    assert.ok(truncated.missingIndexes?.includes('job_queue.uq_jq_company_idempotency'));
+    pool.conn.queueIndexPrefix = null;
+    assert.equal((await verifySchema(pool as any)).status, 'READY');
   });
 
   // Test 5: Safe Production System Settings Seed
