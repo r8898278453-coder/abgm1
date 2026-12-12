@@ -4886,6 +4886,10 @@ app.get('/api/leads', async (req, res) => {
 // Public Lead Ingestion Endpoint (Strict Token Validation, Honeypot Anti-Spam & Rate Limiting)
 app.post(['/api/public/leads', '/api/public/lead'], leadsRateLimiter, async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ success: false, error: 'Invalid inquiry payload' });
+      return;
+    }
     // 1. Honeypot check
     if (req.body._hp || req.body.website_url_hp || req.body._gotcha) {
       // Silently drop bot submission
@@ -4896,13 +4900,23 @@ app.post(['/api/public/leads', '/api/public/lead'], leadsRateLimiter, async (req
     const { name, company, phone, email, service, budget, source, notes, form_token, formToken, publicFormToken, token } = req.body;
     const providedToken = form_token || formToken || publicFormToken || token;
 
-    if (!name || !phone) {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 128 ||
+        typeof phone !== 'string' || !phone.trim() || phone.trim().length > 64) {
       res.status(400).json({ success: false, error: 'Name and phone number are required' });
       return;
     }
 
     if (!providedToken || typeof providedToken !== 'string' || !providedToken.trim()) {
       res.status(400).json({ success: false, error: 'A valid publicFormToken is strictly required to submit inquiries through the public lead endpoint.' });
+      return;
+    }
+
+    const optionalFields: [unknown, number][] = [
+      [company, 128], [email, 191], [service, 191], [budget, 64], [source, 64], [notes, 10000],
+    ];
+    if (providedToken.trim().length > 64 || optionalFields.some(([value, limit]) =>
+      value != null && (typeof value !== 'string' || value.trim().length > limit))) {
+      res.status(400).json({ success: false, error: 'Invalid inquiry fields' });
       return;
     }
 
@@ -4936,13 +4950,17 @@ app.post(['/api/public/leads', '/api/public/lead'], leadsRateLimiter, async (req
       ai_suggested_reply: `Namaste ${name}! Thank you for contacting ${compName}. We have received your inquiry for ${service || 'our services'}. Our team will connect with you shortly.`,
     });
 
+    if (!newLead?.id || newLead.company_id !== targetCompany.id) {
+      throw new Error('LEAD_WRITE_NOT_CONFIRMED');
+    }
+
     // Auto-dispatch Telegram alert
     const alertMsg = `🔥 *NEW HOT LEAD RECEIVED!*\n\n🏢 *Target Business:* ${compName}\n👤 *Client:* ${newLead.name}\n🏢 *Client Org:* ${newLead.company}\n📞 *Phone:* \`${newLead.phone}\`\n💼 *Service:* ${newLead.service}\n💰 *Budget:* ${newLead.budget}\n🎯 *Intent Score:* ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\n\n📱 *Source:* ${newLead.source}`;
     sendTelegramPushAlert(alertMsg).catch(() => {});
 
-    res.status(201).json({ success: true, lead: newLead });
+    res.status(201).json({ success: true, lead: { id: newLead.id } });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to submit lead' });
+    res.status(500).json({ success: false, error: 'Failed to submit lead' });
   }
 });
 
