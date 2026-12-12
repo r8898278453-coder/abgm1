@@ -84,7 +84,7 @@ export const CANONICAL_EXPECTED_INDEXES: Record<string, string[]> = {
   content_theme_history: ['PRIMARY', 'idx_cth_company_used'],
   invoices: ['PRIMARY', 'idx_invoices_company', 'idx_invoices_payment'],
   subscriptions: ['PRIMARY', 'idx_company_sub'],
-  custom_domains: ['PRIMARY', 'idx_custom_domains_domain', 'idx_custom_domains_company'],
+  custom_domains: ['PRIMARY', 'idx_custom_domains_domain', 'idx_custom_domains_company', 'uq_custom_domain_host'],
   rank_observations: ['PRIMARY', 'idx_ro_comp_kw', 'idx_ro_timestamp'],
   competitor_observations: ['PRIMARY', 'idx_co_comp_competitor', 'idx_co_timestamp'],
   publishing_records: ['PRIMARY', 'idx_pub_post_plat', 'idx_pub_company', 'idx_pub_idempotency', 'idx_pub_status'],
@@ -104,7 +104,7 @@ export const CANONICAL_EXPECTED_CONSTRAINTS: Record<string, string[]> = {
   companies: ['PRIMARY', 'public_form_token'],
   company_integrations: ['PRIMARY', 'idx_company_provider'],
   external_ad_campaigns: ['PRIMARY', 'idx_ext_camp_prov_id'],
-  custom_domains: ['PRIMARY', 'domain'],
+  custom_domains: ['PRIMARY', 'domain', 'uq_custom_domain_host'],
   subscriptions: ['PRIMARY', 'idx_company_sub'],
   schema_migrations: ['PRIMARY', 'migration_name'],
   schema_migrations_lock: ['PRIMARY'],
@@ -123,6 +123,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '007_rank_observation_identity': 'acfb51b541f38b2863753c35d1d03d285b59792bb9cffb56e3393628f4123f0d',
   '008_job_queue_tenant_idempotency': '8fe066ba6456242c12df2bda98e730a0ee41866342d7adc6cf6a98c804fce4ca',
   '009_review_source_index': '0a137f9551fba961eedaae7b360b1f9c3f563f36b84dd176d1967a0b14f5ea61',
+  '010_custom_domain_global_identity': '3867301d4b0f54834401faac5e8f2672aaae319123595443a5ef3d089f7bc3d55',
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -766,6 +767,26 @@ export const MIGRATIONS: MigrationDefinition[] = [
       await db.query('ALTER TABLE reviews ADD INDEX idx_review_source (source)');
     },
   },
+  {
+    name: '010_custom_domain_global_identity',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['010_custom_domain_global_identity'],
+    up: async (db) => {
+      const [rows]: any = await db.query(
+        "SELECT COLUMN_NAME, NON_UNIQUE, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'custom_domains' AND INDEX_NAME = 'uq_custom_domain_host' ORDER BY SEQ_IN_INDEX"
+      );
+      if (rows.length && !isGlobalDomainIndex(rows)) throw new Error('CUSTOM_DOMAIN_UNIQUE_INDEX_INVALID');
+      const [legacy]: any = await db.query(
+        "SELECT id FROM custom_domains WHERE RIGHT(domain, 1) = '.' OR LENGTH(domain) <> LENGTH(TRIM(domain)) LIMIT 1"
+      );
+      if (legacy.length) throw new Error('CUSTOM_DOMAIN_LEGACY_HOST_REQUIRES_RECONCILIATION');
+      if (rows.length) return;
+      const [duplicates]: any = await db.query(
+        'SELECT 1 FROM custom_domains GROUP BY domain HAVING COUNT(*) > 1 LIMIT 1'
+      );
+      if (duplicates.length) throw new Error('CUSTOM_DOMAIN_DUPLICATES_REQUIRE_RECONCILIATION');
+      await db.query('ALTER TABLE custom_domains ADD UNIQUE KEY uq_custom_domain_host (domain)');
+    },
+  },
 ];
 
 /**
@@ -956,6 +977,11 @@ export async function runMigrations(dbPool: mysql.Pool): Promise<{
 /**
  * Verifies complete schema integrity against production requirements
  */
+function isGlobalDomainIndex(rows: any[]): boolean {
+  return rows.length === 1 && rows[0].COLUMN_NAME === 'domain' &&
+    Number(rows[0].NON_UNIQUE) === 0 && rows[0].SUB_PART == null;
+}
+
 function hasFullReviewSourceIndex(rows: any[]): boolean {
   return rows.some(row => ['idx_review_source', 'idx_rev_source'].includes(row.INDEX_NAME) &&
     row.COLUMN_NAME === 'source' && Number(row.SEQ_IN_INDEX) === 1 && row.SUB_PART == null);
@@ -1140,6 +1166,13 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
         );
         const name = 'reviews.idx_rev_source';
         if (!hasFullReviewSourceIndex(sourceIndexes) && !missingIndexes.includes(name)) missingIndexes.push(name);
+      }
+      if (existingTableSet.has('custom_domains')) {
+        const [domainIndex]: any = await conn.query(
+          "SELECT COLUMN_NAME, NON_UNIQUE, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'custom_domains' AND INDEX_NAME = 'uq_custom_domain_host' ORDER BY SEQ_IN_INDEX"
+        );
+        const name = 'custom_domains.uq_custom_domain_host';
+        if (!isGlobalDomainIndex(domainIndex) && !missingIndexes.includes(name)) missingIndexes.push(name);
       }
       const isTablesPass = missingTables.length === 0;
       const isIndexesPass = missingIndexes.length === 0;
