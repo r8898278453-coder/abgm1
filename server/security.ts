@@ -43,7 +43,7 @@ export function isOriginAllowed(origin?: string | null): boolean {
   });
 }
 
-export const corsMiddleware = cors({
+const authenticatedCors = cors({
   origin: (origin, callback) => {
     // Allow server-to-server, same-origin, or non-browser requests (e.g. mobile apps, curl, cron)
     if (!origin) {
@@ -73,6 +73,25 @@ export const corsMiddleware = cors({
   exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
   maxAge: 86400, // 24 hours preflight cache
 });
+
+// Only the public, token-authorized lead ingestion endpoint accepts external
+// storefront origins. It never accepts browser credentials via CORS.
+const publicLeadCors = cors({
+  origin: '*',
+  credentials: false,
+  methods: ['POST', 'OPTIONS'],
+  allowedHeaders: ['Content-Type'],
+  maxAge: 600,
+});
+
+export function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const publicLeadPath = /^\/api\/public\/leads?\/?$/i.test(req.path);
+  if (publicLeadPath && (req.method === 'POST' || req.method === 'OPTIONS')) {
+    publicLeadCors(req, res, next);
+    return;
+  }
+  authenticatedCors(req, res, next);
+}
 
 // ====================================================================
 // 2. Enterprise Security Headers Middleware
