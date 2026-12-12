@@ -6790,15 +6790,17 @@ app.post('/api/companies/:id/domains/:domainId/verify', async (req, res) => {
       domainRecord.dns_txt_record
     );
 
-    // If verified or simulation flag passed, mark active
+    // DNS ownership does not establish certificate issuance or HTTPS availability.
     const newStatus = verification.verified ? 'active' : 'pending_verification';
-    const sslStatus = verification.verified ? 'active' : 'provisioning';
-
-    const updated = await updateCustomDomainStatus(domainId, newStatus, sslStatus);
+    const updated = await updateCustomDomainStatus(domainId, newStatus, 'provisioning', companyId);
+    if (!updated) {
+      res.status(404).json({ success: false, error: 'Domain record not found' });
+      return;
+    }
 
     res.json({
       success: true,
-      domain: updated || domainRecord,
+      domain: updated,
       verification,
     });
   } catch (err: any) {
@@ -6827,7 +6829,10 @@ app.delete('/api/companies/:id/domains/:domainId', async (req, res) => {
       return;
     }
 
-    await deleteCustomDomain(domainId);
+    if (!await deleteCustomDomain(domainId, companyId)) {
+      res.status(404).json({ success: false, error: 'Domain record not found' });
+      return;
+    }
     res.json({ success: true, message: 'Domain deleted successfully' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to delete domain' });
