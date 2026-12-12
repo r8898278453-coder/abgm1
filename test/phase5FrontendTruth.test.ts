@@ -244,3 +244,34 @@ console.log('Test 6: Truthful Status Semantics...');
 }
 
 console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS PASSED PERFECTLY!');
+
+
+// Regression: public and exported HTML respect stored CTA preferences and never fabricate lead success.
+{
+  const company: any = {
+    id: 'comp_storefront_preferences', name: 'Test Business', category: 'Services',
+    city: 'Pune', phone: '+91 9876543210', public_form_token: 'test-token',
+  };
+  const enabled = generateStorefrontHtml(company);
+  assert.ok(enabled.includes('id="leadForm"'));
+  assert.ok(enabled.includes('https://wa.me/'));
+  assert.ok(enabled.includes('href="tel:'));
+  assert.ok(enabled.includes('res.ok && data.success === true && data.lead && data.lead.id'));
+  assert.ok(enabled.includes('Your inquiry could not be confirmed'));
+  assert.ok(!enabled.includes('Your inquiry has been recorded'));
+  const disabled = generateStorefrontHtml(company, {
+    enable_whatsapp_cta: false, enable_direct_call_cta: false, enable_inquiry_form: false,
+  } as any);
+  assert.ok(!disabled.includes('https://wa.me/'));
+  assert.ok(!disabled.includes('href="tel:'));
+  assert.ok(!disabled.includes('id="leadForm"'));
+  assert.ok(!disabled.includes('href="#inquiry-section"'));
+  assert.ok(!generateStorefrontHtml({ ...company, public_form_token: '' }).includes('id="leadForm"'));
+  const malicious = generateStorefrontHtml({
+    ...company, public_form_token: '</script><script>alert(1)</script>',
+  }, { primary_color: "#fff';alert(2);//" } as any);
+  assert.ok(!malicious.includes('</script><script>alert(1)'));
+  assert.ok(!malicious.includes('alert(2)'));
+  assert.ok(malicious.includes("brandPrimary: '#4f46e5'"));
+  console.log('  ✅ Storefront CTA and inquiry truth regressions passed.');
+}
