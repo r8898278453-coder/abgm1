@@ -129,7 +129,8 @@ export function escapeAttribute(str: any): string {
 export function generateStorefrontHtml(
   company: DbCompany,
   config?: DbWebsiteConfig | null,
-  pageId = 'main'
+  pageId = 'main',
+  staticExport = false
 ): string {
   const rawCompanyName = company.name || 'Business Excellence';
   const rawCategory = company.category || 'Professional Services';
@@ -146,6 +147,7 @@ export function generateStorefrontHtml(
   const safePageId = ['main', 'local-seo', 'instant-inquiry'].includes(pageId) ? pageId : 'main';
   const formTokenJson = JSON.stringify(company.public_form_token || '').replace(/</g, '\\u003c');
   const formSourceJson = JSON.stringify('Website Storefront (' + safePageId + ')');
+  const leadEndpoint = staticExport ? 'https://bga.aaditechs.in/api/public/leads' : '/api/public/leads';
   
   const companyName = escapeHtml(rawCompanyName);
   const category = escapeHtml(rawCategory);
@@ -403,8 +405,9 @@ export function generateStorefrontHtml(
           };
 
           try {
-            const res = await fetch('/api/public/leads', {
+            const res = await fetch(${JSON.stringify(leadEndpoint)}, {
               method: 'POST',
+              credentials: 'omit',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
             });
@@ -466,15 +469,15 @@ export async function generateStaticExportZip(
   const zip = new JSZip();
 
   // 1. Main index.html
-  const mainHtml = generateStorefrontHtml(company, config, 'main');
+  const mainHtml = generateStorefrontHtml(company, config, 'main', true);
   zip.file('index.html', mainHtml);
 
   // 2. Local SEO Hub landing page
-  const localSeoHtml = generateStorefrontHtml(company, config, 'local-seo');
+  const localSeoHtml = generateStorefrontHtml(company, config, 'local-seo', true);
   zip.file('local-seo.html', localSeoHtml);
 
   // 3. Instant consultation page
-  const instantInquiryHtml = generateStorefrontHtml(company, config, 'instant-inquiry');
+  const instantInquiryHtml = generateStorefrontHtml(company, config, 'instant-inquiry', true);
   zip.file('instant-inquiry.html', instantInquiryHtml);
 
   // 4. XML Sitemap
@@ -566,7 +569,7 @@ Sitemap: https://${targetDomain}/sitemap.xml
 This zip package contains the production static build for **${company.name}**, pre-configured with:
 - Semantic JSON-LD Schema.org markup (LocalBusiness)
 - Geo-targeted Local SEO landing pages
-- Real Lead Capture Form connecting to Aaditech CRM API
+- Lead capture (when enabled and a public form token is available) submits to https://bga.aaditechs.in/api/public/leads; success requires a confirmed CRM receipt.
 - Floating WhatsApp click-to-chat button
 - Fast responsive Tailwind styling
 - Google Search Console XML Sitemap & Robots.txt
