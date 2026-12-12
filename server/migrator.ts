@@ -122,6 +122,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '006_durable_job_queue_and_campaign_binding': 'dd6a1f67d4eabf850c26127dbb75fc4a55116f278ed5f52dfeeae0e6c587097d',
   '007_rank_observation_identity': 'acfb51b541f38b2863753c35d1d03d285b59792bb9cffb56e3393628f4123f0d',
   '008_job_queue_tenant_idempotency': '8fe066ba6456242c12df2bda98e730a0ee41866342d7adc6cf6a98c804fce4ca',
+  '009_review_source_index': '0a137f9551fba961eedaae7b360b1f9c3f563f36b84dd176d1967a0b14f5ea61',
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -751,6 +752,20 @@ export const MIGRATIONS: MigrationDefinition[] = [
       await db.query('ALTER TABLE job_queue ADD UNIQUE KEY uq_jq_company_idempotency (company_id, idempotency_key)');
     },
   },
+  {
+    name: '009_review_source_index',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['009_review_source_index'],
+    up: async (db) => {
+      const [rows]: any = await db.query(
+        "SELECT INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND INDEX_NAME IN ('idx_review_source', 'idx_rev_source')"
+      );
+      if (hasFullReviewSourceIndex(rows)) return;
+      if (rows.some((row: any) => row.INDEX_NAME === 'idx_review_source')) {
+        throw new Error('REVIEW_SOURCE_INDEX_INVALID');
+      }
+      await db.query('ALTER TABLE reviews ADD INDEX idx_review_source (source)');
+    },
+  },
 ];
 
 /**
@@ -941,6 +956,11 @@ export async function runMigrations(dbPool: mysql.Pool): Promise<{
 /**
  * Verifies complete schema integrity against production requirements
  */
+function hasFullReviewSourceIndex(rows: any[]): boolean {
+  return rows.some(row => ['idx_review_source', 'idx_rev_source'].includes(row.INDEX_NAME) &&
+    row.COLUMN_NAME === 'source' && Number(row.SEQ_IN_INDEX) === 1 && row.SUB_PART == null);
+}
+
 export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResult> {
   try {
     const conn = await dbPool.getConnection();
@@ -1036,7 +1056,7 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
         'leads.idx_leads_stage': ['idx_lead_stage', 'idx_leads_stage'],
         'reviews.idx_rev_company': ['idx_company_review', 'idx_rev_company'],
         'reviews.idx_rev_rating': ['idx_review_rating', 'idx_rev_rating'],
-        'reviews.idx_rev_source': ['idx_review_source', 'idx_rev_source', 'idx_review_replied'],
+        'reviews.idx_rev_source': ['idx_review_source', 'idx_rev_source'],
         'content_posts.idx_cp_company': ['idx_company_post', 'idx_cp_company'],
         'content_posts.idx_cp_status': ['idx_post_status', 'idx_cp_status'],
         'custom_domains.idx_custom_domains_domain': ['idx_company_domain', 'idx_custom_domains_domain', 'domain'],
@@ -1113,6 +1133,13 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
           const name = 'job_queue.uq_jq_company_idempotency';
           if (!missingIndexes.includes(name)) missingIndexes.push(name);
         }
+      }
+      if (existingTableSet.has('reviews')) {
+        const [sourceIndexes]: any = await conn.query(
+          "SELECT INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND INDEX_NAME IN ('idx_review_source', 'idx_rev_source')"
+        );
+        const name = 'reviews.idx_rev_source';
+        if (!hasFullReviewSourceIndex(sourceIndexes) && !missingIndexes.includes(name)) missingIndexes.push(name);
       }
       const isTablesPass = missingTables.length === 0;
       const isIndexesPass = missingIndexes.length === 0;
