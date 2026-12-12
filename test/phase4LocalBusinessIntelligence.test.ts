@@ -152,6 +152,7 @@ async function runPhase4AcceptanceTests() {
   // TEST 5: Full 3x3 Grid Scan (9/9 Success -> LIVE)
   // =========================================================================
   console.log('Test 5: Full 3x3 Grid Scan (9/9 Success -> LIVE)');
+  const fullScanTimestamp = new Date().toISOString();
   const fullObservations: RankObservation[] = grid9.map((coord, idx) => ({
     id: `obs_full_${coord.gridIndex}_${Date.now()}`,
     companyId: testCompanyId,
@@ -160,7 +161,7 @@ async function runPhase4AcceptanceTests() {
     longitude: coord.lng,
     gridIndex: coord.gridIndex,
     gridLabel: coord.label,
-    timestamp: new Date().toISOString(),
+    timestamp: fullScanTimestamp,
     provider: 'dataforseo',
     position: (idx % 3) + 1,
     status: 'LIVE',
@@ -231,6 +232,10 @@ async function runPhase4AcceptanceTests() {
   assert.strictEqual((await calculateHistoricalTrend(testCompanyId, trendKeyword, 1, nextVerified)).previousRank, null);
 
 
+
+  await assert.rejects(() => saveRankObservations(testCompanyId, trendKeyword, [
+    { ...first, id: first.id + '_invalid_timestamp', timestamp: 'invalid' },
+  ]), /SEO_INVALID_OBSERVATION_TIMESTAMP/);
 
   // The latest grid is a single scan, not a blend of old and new observations.
   const partialKeyword = `partial_grid_${testCompanyId}`;
