@@ -4030,9 +4030,11 @@ export async function getCustomDomainById(domainId: string): Promise<DbCustomDom
           updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
         };
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getCustomDomainById', err);
+    throw err;
   }
 
   assertNotProductionFallback('getCustomDomainById');
@@ -4043,9 +4045,9 @@ export async function createCustomDomain(
   data: Partial<DbCustomDomain> & { company_id: string; domain: string }
 ): Promise<DbCustomDomain> {
   const cleanDomain = data.domain.toLowerCase().trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-  const id = data.id || `dom_${cleanDomain.replace(/[^a-z0-9]/g, '_')}_${Math.floor(1000 + Math.random() * 9000)}`;
+  const id = data.id || `dom_${crypto.randomUUID().replace(/-/g, '')}`;
   const now = new Date().toISOString();
-  const txtRecord = `bga-site-verification=${cleanDomain.replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36)}`;
+  const txtRecord = `bga-site-verification=${crypto.randomUUID().replace(/-/g, '')}`;
 
   const newDomain: DbCustomDomain = {
     id,
@@ -4069,13 +4071,7 @@ export async function createCustomDomain(
           id, company_id, domain, status, ssl_status, cname_target,
           a_record_target, dns_txt_record, verified_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE
-          status = VALUES(status),
-          ssl_status = VALUES(ssl_status),
-          cname_target = VALUES(cname_target),
-          a_record_target = VALUES(a_record_target),
-          dns_txt_record = VALUES(dns_txt_record),
-          verified_at = VALUES(verified_at)`,
+`,
         [
           newDomain.id,
           newDomain.company_id,
@@ -4085,22 +4081,32 @@ export async function createCustomDomain(
           newDomain.cname_target,
           newDomain.a_record_target,
           newDomain.dns_txt_record,
-          newDomain.verified_at,
+          newDomain.verified_at ? new Date(newDomain.verified_at) : null,
         ]
       );
       return newDomain;
     }
   } catch (err: any) {
+    if (err?.code === 'ER_DUP_ENTRY') {
+      const db = await getDbPool();
+      if (!db) throw err;
+      const [rows]: any = await db.query(
+        'SELECT id FROM custom_domains WHERE company_id = ? AND domain = ? LIMIT 1',
+        [newDomain.company_id, newDomain.domain]);
+      if (rows.length === 1) {
+        const existing = await getCustomDomainById(rows[0].id);
+        if (existing?.company_id === newDomain.company_id && existing.domain === newDomain.domain) return existing;
+      }
+    }
     handleDbError('createCustomDomain', err);
+    throw err;
   }
 
   assertNotProductionFallback('createCustomDomain');
-  const existingIdx = inMemoryCustomDomains.findIndex((d) => d.id === newDomain.id || (d.company_id === newDomain.company_id && d.domain === newDomain.domain));
-  if (existingIdx >= 0) {
-    inMemoryCustomDomains[existingIdx] = newDomain;
-  } else {
-    inMemoryCustomDomains.push(newDomain);
-  }
+  const existing = inMemoryCustomDomains.find(d => d.company_id === newDomain.company_id && d.domain === newDomain.domain);
+  if (existing) return { ...existing };
+  if (inMemoryCustomDomains.some(d => d.id === newDomain.id)) throw new Error('CUSTOM_DOMAIN_ID_CONFLICT');
+  inMemoryCustomDomains.push(newDomain);
 
   return newDomain;
 }
@@ -4114,50 +4120,61 @@ export const getCustomDomains = getCustomDomainsByCompany;
 export async function updateCustomDomainStatus(
   domainId: string,
   status: 'active' | 'pending_verification' | 'failed',
-  sslStatus: 'active' | 'provisioning' | 'expired' = 'active'
+  sslStatus: 'active' | 'provisioning' | 'expired' = 'provisioning',
+  companyId?: string
 ): Promise<DbCustomDomain | null> {
   const verifiedAt = status === 'active' ? new Date().toISOString() : null;
   try {
     const db = await getDbPool();
     if (db) {
-      await db.query(
-        'UPDATE custom_domains SET status = ?, ssl_status = ?, verified_at = ? WHERE id = ?',
-        [status, sslStatus, verifiedAt ? new Date(verifiedAt) : null, domainId]
+      const scope = companyId === undefined ? '' : ' AND company_id = ?';
+      const [write] = await db.query<mysql.ResultSetHeader>(
+        `UPDATE custom_domains SET status = ?, ssl_status = ?, verified_at = ? WHERE id = ?${scope}`,
+        [status, sslStatus, verifiedAt ? new Date(verifiedAt) : null, domainId, ...(companyId === undefined ? [] : [companyId])]
       );
+      if (write.affectedRows !== 1) return null;
+      const saved = await getCustomDomainById(domainId);
+      return saved && (companyId === undefined || saved.company_id === companyId) ? saved : null;
     }
   } catch (err: any) {
     handleDbError('updateCustomDomainStatus', err);
+    throw err;
   }
 
   assertNotProductionFallback('updateCustomDomainStatus');
-  const found = inMemoryCustomDomains.find((d) => d.id === domainId);
+  const found = inMemoryCustomDomains.find((d) => d.id === domainId && (companyId === undefined || d.company_id === companyId));
   if (found) {
     found.status = status;
     found.ssl_status = sslStatus;
     found.verified_at = verifiedAt;
     found.updated_at = new Date().toISOString();
-    return found;
+    return { ...found };
   }
   return null;
 }
 
-export async function deleteCustomDomain(domainId: string): Promise<boolean> {
+export async function deleteCustomDomain(domainId: string, companyId?: string): Promise<boolean> {
   try {
     const db = await getDbPool();
     if (db) {
-      await db.query('DELETE FROM custom_domains WHERE id = ?', [domainId]);
+      const scope = companyId === undefined ? '' : ' AND company_id = ?';
+      const [write] = await db.query<mysql.ResultSetHeader>(
+        `DELETE FROM custom_domains WHERE id = ?${scope}`,
+        [domainId, ...(companyId === undefined ? [] : [companyId])]);
+      return write.affectedRows === 1;
     }
   } catch (err: any) {
     handleDbError('deleteCustomDomain', err);
+    throw err;
   }
 
   assertNotProductionFallback('deleteCustomDomain');
-  const idx = inMemoryCustomDomains.findIndex((d) => d.id === domainId);
+  const idx = inMemoryCustomDomains.findIndex((d) => d.id === domainId && (companyId === undefined || d.company_id === companyId));
   if (idx >= 0) {
     inMemoryCustomDomains.splice(idx, 1);
     return true;
   }
-  return true;
+  return false;
 }
 
 export async function getWebsiteConfigByCompany(companyId: string): Promise<DbWebsiteConfig | null> {
