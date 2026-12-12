@@ -46,7 +46,6 @@ import {
   createContentPostApi,
   updatePostStatusApi,
   publishContentPostApi,
-  deleteContentPostApi,
   scanKeywordRankApi,
   apiRequest,
   refreshAllKeywordRanksApi,
@@ -147,6 +146,8 @@ export default function App() {
   const isInitialLoadRef = useRef<boolean>(true);
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGeneration = useRef(0);
+  const dashboardPublishInFlight = useRef(new Set<string>());
+  const [postActionError, setPostActionError] = useState<string | null>(null);
 
   useEffect(() => {
     activeCompanyIdRef.current = activeCompanyId;
@@ -222,6 +223,7 @@ export default function App() {
     activeCompanyIdRef.current = comp.id;
     const isCurrent = () => generation === workspaceLoadGeneration.current && activeCompanyIdRef.current === comp.id;
     setWorkspaceLoadError(null);
+    setPostActionError(null);
     setIsLoadingCompanyData(true);
     isInitialLoadRef.current = true;
     setGrowthScore(freshBlankGrowthScore);
@@ -399,6 +401,7 @@ export default function App() {
     workspaceLoadGeneration.current++;
     activeCompanyIdRef.current = null;
     setWorkspaceLoadError(null);
+    setPostActionError(null);
     clearStoredSession();
     setUser(null);
     setCompanies([]);
@@ -672,23 +675,48 @@ export default function App() {
     }
   };
 
-  const handlePublishPost = async (postId: string) => {
-    setContentPosts((prev) =>
-      prev.map((p) => (p.id === postId ? { ...p, status: 'published' as const } : p))
-    );
-    try {
-      await publishContentPostApi(postId, activeCompanyId || undefined);
-    } catch (err) {
-      console.error('Failed to publish post on server:', err);
-    }
+  // Child views already execute provider operations. Their callbacks only synchronize
+  // confirmed results into the parent; issuing another request here would duplicate them.
+  const postCallbackGeneration = workspaceLoadGeneration.current;
+  const isCurrentPostWorkspace = () =>
+    !!activeCompanyId && activeCompanyIdRef.current === activeCompanyId &&
+    workspaceLoadGeneration.current === postCallbackGeneration;
+
+  const handleConfirmedPostPublished = (postId: string) => {
+    if (!isCurrentPostWorkspace()) return;
+    setContentPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'published' as const } : p));
   };
 
-  const handleDeletePost = async (postId: string) => {
-    setContentPosts((prev) => prev.filter((p) => p.id !== postId));
+  const handleConfirmedPostDeleted = (postId: string) => {
+    if (!isCurrentPostWorkspace()) return;
+    setContentPosts(prev => prev.filter(p => p.id !== postId));
+  };
+
+  // Dashboard is the only caller that has not already sent the publish request.
+  const handlePublishPost = async (postId: string) => {
+    const companyId = activeCompanyId;
+    if (!companyId || !isCurrentPostWorkspace()) return;
+    const key = JSON.stringify([companyId, postId]);
+    if (dashboardPublishInFlight.current.has(key)) return;
+    dashboardPublishInFlight.current.add(key);
+    setPostActionError(null);
     try {
-      await deleteContentPostApi(postId, activeCompanyId || undefined);
+      const response = await publishContentPostApi(postId, companyId);
+      if (!isCurrentPostWorkspace()) return;
+      if (response.success && response.result?.overallStatus === 'PUBLISHED') {
+        handleConfirmedPostPublished(postId);
+      } else {
+        if (response.result?.overallStatus === 'UNKNOWN') {
+          setContentPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'unknown' as const } : p));
+        }
+        setPostActionError(response.result?.message || response.error || 'Publishing was not confirmed by the provider.');
+      }
     } catch (err) {
-      console.error('Failed to delete post on server:', err);
+      if (isCurrentPostWorkspace()) {
+        setPostActionError(err instanceof Error ? err.message : 'Publishing request failed.');
+      }
+    } finally {
+      dashboardPublishInFlight.current.delete(key);
     }
   };
 
@@ -911,6 +939,12 @@ export default function App() {
             </div>
           ) : (
             <>
+              {postActionError && (
+                <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-white p-3 text-sm text-rose-700">
+                  <span>{postActionError}</span>
+                  <button type="button" className="font-semibold" onClick={() => setPostActionError(null)}>Dismiss</button>
+                </div>
+              )}
               {/* Active View Router */}
               {viewMode === 'mobile' ? (
                 <MobileAppView
@@ -1008,8 +1042,8 @@ export default function App() {
                       posts={contentPosts}
                       companyId={activeCompanyId || undefined}
                       onAddNewPost={handleAddNewPost}
-                      onPublishPost={handlePublishPost}
-                      onDeletePost={handleDeletePost}
+                      onPublishPost={handleConfirmedPostPublished}
+                      onDeletePost={handleConfirmedPostDeleted}
                       onNavigate={setActiveTab}
                       onUpdateBusiness={setBusiness}
                     />
@@ -1020,8 +1054,8 @@ export default function App() {
                       posts={contentPosts}
                       companyId={activeCompanyId || undefined}
                       onNavigate={setActiveTab}
-                      onUpdatePostStatus={handlePublishPost}
-                      onDeletePost={handleDeletePost}
+                      onUpdatePostStatus={handleConfirmedPostPublished}
+                      onDeletePost={handleConfirmedPostDeleted}
                       onAddNewPost={handleAddNewPost}
                     />
                   )}
@@ -1033,8 +1067,8 @@ export default function App() {
                       companyId={activeCompanyId || undefined}
                       onUpdateCampaigns={setCampaigns}
                       onAddNewPost={handleAddNewPost}
-                      onPublishPost={handlePublishPost}
-                      onDeletePost={handleDeletePost}
+                      onPublishPost={handleConfirmedPostPublished}
+                      onDeletePost={handleConfirmedPostDeleted}
                     />
                   )}
 
