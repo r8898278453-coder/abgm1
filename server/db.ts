@@ -4297,6 +4297,12 @@ export async function saveRankObservations(
   if (!rawList || rawList.length === 0) return;
 
   const batchTimestamp = rawList[0]?.timestamp || new Date().toISOString();
+  const normalizeTimestamp = (value: unknown): string => {
+    if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
+      throw new Error('SEO_INVALID_OBSERVATION_TIMESTAMP');
+    }
+    return new Date(value).toISOString();
+  };
   const observations: DbRankObservation[] = rawList.map((obs: any) => ({
     id: obs.id || `obs_${crypto.randomUUID().slice(0, 10)}`,
     company_id: obs.company_id || obs.companyId || companyIdFallback,
@@ -4307,7 +4313,7 @@ export async function saveRankObservations(
     longitude: Number(obs.longitude ?? obs.lng ?? 0),
     grid_index: Number(obs.grid_index ?? obs.gridIndex ?? 0),
     grid_label: obs.grid_label || obs.gridLabel || null,
-    timestamp: obs.timestamp || batchTimestamp,
+    timestamp: normalizeTimestamp(obs.timestamp ?? batchTimestamp),
     provider: obs.provider || 'dataforseo',
     position: typeof obs.position === 'number' ? obs.position : null,
     status: obs.status || 'LIVE',
@@ -4327,7 +4333,7 @@ export async function saveRankObservations(
         obs.longitude,
         obs.grid_index,
         obs.grid_label || null,
-        obs.timestamp,
+        new Date(obs.timestamp),
         obs.provider,
         obs.position,
         obs.status,
