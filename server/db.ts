@@ -2046,40 +2046,8 @@ export async function createLead(lead: Omit<DbLead, 'id'> & { id?: string }): Pr
       return newLead;
     }
   } catch (err: any) {
-    // Self-healing schema repair: if imported from a legacy schema without company_id column
-    if (err?.code === 'ER_BAD_FIELD_ERROR' || String(err?.message || '').includes('company_id')) {
-      try {
-        const db = await getDbPool();
-        if (db) {
-          console.log('[createLead] Attempting automatic schema repair for missing company_id column...');
-          await db.query('ALTER TABLE leads ADD COLUMN company_id VARCHAR(64) DEFAULT NULL AFTER id, ADD INDEX idx_company_lead (company_id)');
-          await db.query(
-            `INSERT INTO leads (id, company_id, name, company, phone, email, service, budget, stage, intent_score, source, notes, ai_suggested_reply)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              newLead.id,
-              newLead.company_id || null,
-              newLead.name,
-              newLead.company,
-              newLead.phone,
-              newLead.email,
-              newLead.service,
-              newLead.budget,
-              newLead.stage,
-              newLead.intent_score,
-              newLead.source,
-              newLead.notes,
-              newLead.ai_suggested_reply,
-            ]
-          );
-          console.log('[createLead] Successfully self-repaired schema and persisted lead to MySQL!');
-          return newLead;
-        }
-      } catch (repairErr: any) {
-        handleDbError('createLead:repair', repairErr);
-      }
-    }
     handleDbError('createLead', err);
+    throw err;
   }
 
   assertNotProductionFallback('createLead');
