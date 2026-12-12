@@ -1092,10 +1092,32 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
         }
       }
 
+      // A migration record alone cannot prove the live schema has not drifted.
+      const missingColumns: string[] = [];
+      if (existingTableSet.has('rank_observations')) {
+        const [identityColumns]: any = await conn.query(
+          "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rank_observations' AND COLUMN_NAME = 'target_place_id'"
+        );
+        if (identityColumns.length !== 1 || identityColumns[0].DATA_TYPE !== 'varchar' ||
+            Number(identityColumns[0].CHARACTER_MAXIMUM_LENGTH) < 128 || identityColumns[0].IS_NULLABLE !== 'YES') {
+          missingColumns.push('rank_observations.target_place_id');
+        }
+      }
+      if (existingTableSet.has('job_queue')) {
+        const [keyColumns]: any = await conn.query(
+          "SELECT COLUMN_NAME, NON_UNIQUE, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'job_queue' AND INDEX_NAME = 'uq_jq_company_idempotency' ORDER BY SEQ_IN_INDEX"
+        );
+        if (keyColumns.length !== 2 || keyColumns[0].COLUMN_NAME !== 'company_id' ||
+            keyColumns[1].COLUMN_NAME !== 'idempotency_key' ||
+            keyColumns.some((row: any) => Number(row.NON_UNIQUE) !== 0 || row.SUB_PART != null)) {
+          const name = 'job_queue.uq_jq_company_idempotency';
+          if (!missingIndexes.includes(name)) missingIndexes.push(name);
+        }
+      }
       const isTablesPass = missingTables.length === 0;
       const isIndexesPass = missingIndexes.length === 0;
       const isConstraintsPass = missingConstraints.length === 0;
-      const isSchemaPass = isTablesPass && isIndexesPass && isConstraintsPass;
+      const isSchemaPass = isTablesPass && isIndexesPass && isConstraintsPass && missingColumns.length === 0;
       const status = pendingCount > 0 ? 'DATABASE_SCHEMA_OUTDATED' : (isSchemaPass ? 'READY' : 'MIGRATION_REQUIRED');
 
       return {
@@ -1109,6 +1131,7 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
         schemaVersion: appliedMap.size,
         status,
         missingTables: missingTables.length > 0 ? missingTables : undefined,
+        missingColumns: missingColumns.length > 0 ? missingColumns : undefined,
         missingIndexes: missingIndexes.length > 0 ? missingIndexes : undefined,
         missingConstraints: missingConstraints.length > 0 ? missingConstraints : undefined,
       };
