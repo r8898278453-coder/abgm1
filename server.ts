@@ -6876,10 +6876,40 @@ app.put('/api/companies/:id/website/config', async (req, res) => {
       return;
     }
 
-    const updated = await upsertWebsiteConfig({
-      company_id: companyId,
-      ...req.body,
-    });
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ success: false, error: 'Invalid website configuration' });
+      return;
+    }
+    const patch: Record<string, any> = {};
+    const textLimits: Record<string, number> = {
+      tagline: 255, hero_title: 255, hero_subtitle: 10000, meta_description: 10000,
+      keywords: 10000, google_analytics_id: 64,
+    };
+    for (const key of Object.keys(body)) {
+      const value = body[key];
+      if (key === 'primary_color' || key === 'secondary_color') {
+        if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) {
+          res.status(400).json({ success: false, error: 'Invalid website color' });
+          return;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(textLimits, key)) {
+        if (typeof value !== 'string' || value.length > textLimits[key]) {
+          res.status(400).json({ success: false, error: 'Invalid website text field' });
+          return;
+        }
+      } else if (['enable_whatsapp_cta', 'enable_direct_call_cta', 'enable_inquiry_form'].includes(key)) {
+        if (typeof value !== 'boolean') {
+          res.status(400).json({ success: false, error: 'Invalid website CTA setting' });
+          return;
+        }
+      } else {
+        res.status(400).json({ success: false, error: 'Unsupported website configuration field' });
+        return;
+      }
+      patch[key] = value;
+    }
+    const updated = await upsertWebsiteConfig({ ...patch, company_id: companyId });
     res.json({ success: true, config: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to update website config' });
@@ -6903,7 +6933,7 @@ app.get('/api/companies/:id/website/export', async (req, res) => {
     const company = authCheck.company;
     const config = await getWebsiteConfigByCompany(companyId);
     const domains = await getCustomDomainsByCompany(companyId);
-    const primaryDomain = domains.find((d) => d.status === 'active')?.domain || domains[0]?.domain || 'bga.aaditechs.in';
+    const primaryDomain = domains.find(d => d.status === 'active' && d.ssl_status === 'active')?.domain || 'bga.aaditechs.in';
 
     const zipBuffer = await generateStaticExportZip(company as any, config, primaryDomain);
 
