@@ -201,7 +201,7 @@ export async function fetchCompanyLeads(companyId?: string): Promise<LeadItem[]>
         serviceRequested: l.service || 'Service Inquiry',
         date: l.created_at ? new Date(l.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }) : 'Recently',
         source: (l.source?.includes('Google') ? 'Google Maps' : l.source?.includes('WhatsApp') ? 'WhatsApp Direct' : 'Website') as any,
-        intentScore: l.intent_score || 85,
+        intentScore: typeof l.intent_score === 'number' && Number.isFinite(l.intent_score) ? l.intent_score : null,
         stage: l.stage || 'new',
         notes: [l.company, l.budget, l.notes].filter(Boolean).join(' • '),
         aiSuggestedReply: l.ai_suggested_reply || '',
@@ -218,10 +218,12 @@ export async function updateLeadStageApi(
   leadId: string,
   stage: LeadItem['stage']
 ): Promise<{ success: boolean; lead: any }> {
-  return apiRequest<{ success: boolean; lead: any }>(`/api/leads/${encodeURIComponent(leadId)}/stage`, {
+  const res = await apiRequest<{ success: boolean; lead: any }>(`/api/leads/${encodeURIComponent(leadId)}/stage`, {
     method: 'PATCH',
     body: JSON.stringify({ stage }),
   });
+  if (res.success !== true || res.lead?.id !== leadId || res.lead?.stage !== stage) throw new Error('Lead stage update was not confirmed');
+  return res;
 }
 
 // ---------------- REVIEWS API CLIENT (MYSQL-BACKED) ---------------- //
