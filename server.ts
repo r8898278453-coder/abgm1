@@ -30,6 +30,7 @@ import {
   saveCompanyDataPayload,
   mutateCompanyDataPayload,
   getDbStatus,
+  isProductionDatabaseMode,
   getCompanyIntegrations,
   getCompanyIntegration,
   saveCompanyIntegration,
@@ -409,10 +410,39 @@ async function safeGenerateContent(options: {
 }
 
 // Health check
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  const isProd = isProductionDatabaseMode();
+  let schemaReport: any = null;
+
+  try {
+    const pool = await getDbPool();
+    if (pool) {
+      schemaReport = await verifySchema(pool);
+    }
+  } catch (err: any) {
+    schemaReport = { error: err?.message, status: 'UNAVAILABLE' };
+  }
+
+  const dbStatus = getDbStatus();
+  if ((isProd || dbStatus.configured) && (!dbStatus.connected || schemaReport?.status !== 'READY')) {
+    res.status(503).json({
+      status: 'error',
+      database: dbStatus.connected ? 'connected' : 'unavailable',
+      migrations: schemaReport?.status || 'unknown',
+      version: '1.29.0',
+      timestamp: new Date().toISOString(),
+      error: 'Database unavailable or schema verification failed',
+    });
+    return;
+  }
+
   res.json({
     status: 'ok',
     geminiConfigured: !!process.env.GEMINI_API_KEY,
+    database: dbStatus.connected ? 'connected' : 'in-memory-development',
+    migrations: schemaReport ? (schemaReport.status === 'READY' ? 'current' : schemaReport.status) : 'development-mode',
+    schemaVersion: schemaReport?.schemaVersion ?? 0,
+    version: '1.29.0',
     timestamp: new Date().toISOString(),
   });
 });
@@ -6919,42 +6949,7 @@ app.get('/storefront/:companyId', async (req, res) => {
   }
 });
 
-// Production Health Endpoint (/api/health)
-app.get('/api/health', async (req, res) => {
-  const isProd = process.env.NODE_ENV === 'production' || process.env.IS_PRODUCTION === 'true';
-  const dbStatus = getDbStatus();
-  let schemaReport: any = null;
 
-  try {
-    const pool = await getDbPool();
-    if (pool) {
-      schemaReport = await verifySchema(pool);
-    }
-  } catch (err: any) {
-    schemaReport = { error: err?.message, status: 'UNAVAILABLE' };
-  }
-
-  if (isProd && (!dbStatus.connected || schemaReport?.status === 'UNAVAILABLE' || schemaReport?.status === 'DATABASE_SCHEMA_OUTDATED')) {
-    res.status(503).json({
-      status: 'error',
-      database: dbStatus.connected ? 'connected' : 'unavailable',
-      migrations: schemaReport?.status || 'unknown',
-      version: '1.29.0',
-      timestamp: new Date().toISOString(),
-      error: schemaReport?.error || 'Database unavailable or schema outdated in production',
-    });
-    return;
-  }
-
-  res.json({
-    status: 'ok',
-    database: dbStatus.connected ? 'connected' : 'in-memory-development',
-    migrations: schemaReport ? (schemaReport.status === 'READY' ? 'current' : schemaReport.status) : 'development-mode',
-    schemaVersion: schemaReport?.schemaVersion ?? 0,
-    version: '1.29.0',
-    timestamp: new Date().toISOString(),
-  });
-});
 
 // System Deployment & Environment Health Check
 app.get('/api/system/status', (req, res) => {
@@ -7090,7 +7085,7 @@ process.on('uncaughtException', (err) => {
 
 async function startServer() {
   try {
-    const isProductionDeployment = process.env.NODE_ENV === 'production';
+    const isProductionDeployment = isProductionDatabaseMode();
 
     // Auto-initialize / migrate database if MySQL connection parameters are configured
     try {
@@ -7101,10 +7096,10 @@ async function startServer() {
         if (migResult.appliedCount > 0) {
           console.log(`[Hostinger MySQL] Applied ${migResult.appliedCount} new migrations.`);
         }
-        await seedSystemSettings(pool);
-        await initializeAdminUser(pool);
         const report = await verifySchema(pool);
         if (report.status === 'READY') {
+          await seedSystemSettings(pool);
+          await initializeAdminUser(pool);
           console.log(`[Hostinger MySQL] Schema verified & ready (Version: ${report.schemaVersion}, Tables: PASS).`);
         } else {
           console.warn(`[Hostinger MySQL] Schema verification status: ${report.status}`);
@@ -7117,9 +7112,11 @@ async function startServer() {
           if (report.missingConstraints && report.missingConstraints.length > 0) {
             console.warn(`[Hostinger MySQL] Missing constraints: ${report.missingConstraints.join(', ')}`);
           }
-          if (isProductionDeployment && report.status === 'DATABASE_SCHEMA_OUTDATED') {
-            console.error('FATAL: Database schema outdated in production. Please run "npm run db:migrate".');
-            process.exit(1);
+          if (report.missingColumns?.length) {
+            console.warn(`[Hostinger MySQL] Missing or invalid columns: ${report.missingColumns.join(', ')}`);
+          }
+          if (isProductionDeployment) {
+            throw new Error(`DATABASE_SCHEMA_NOT_READY: ${report.status}`);
           }
         }
       } else if (isProductionDeployment) {
