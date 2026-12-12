@@ -265,14 +265,8 @@ export default function App() {
       // Prioritize live network request
       const [payload, companyReviews, companyPosts, companyLeads] = await Promise.all([
         fetchCompanyData(comp.id),
-        fetchCompanyReviews(comp.id).catch((err) => {
-          console.warn('Failed to load company reviews from MySQL:', err);
-          return null;
-        }),
-        fetchCompanyPosts(comp.id).catch((err) => {
-          console.warn('Failed to load company posts from MySQL:', err);
-          return null;
-        }),
+        fetchCompanyReviews(comp.id),
+        fetchCompanyPosts(comp.id),
         fetchCompanyLeads(comp.id),
       ]);
 
@@ -284,20 +278,8 @@ export default function App() {
       const loadedCampaigns = Array.isArray(payload?.campaigns) ? payload.campaigns : [];
       const loadedActions = Array.isArray(payload?.autonomous_actions) ? payload.autonomous_actions : [];
 
-      let finalReviews: ReviewItem[] = [];
-      if (companyReviews && Array.isArray(companyReviews) && companyReviews.length > 0) {
-        finalReviews = companyReviews;
-      } else if (payload && Array.isArray(payload.reviews)) {
-        finalReviews = payload.reviews;
-      }
-
-      let finalPosts: ContentPost[] = [];
-      if (companyPosts && Array.isArray(companyPosts) && companyPosts.length > 0) {
-        finalPosts = companyPosts;
-      } else if (payload && Array.isArray(payload.posts)) {
-        finalPosts = payload.posts;
-      }
-
+      const finalReviews = companyReviews;
+      const finalPosts = companyPosts;
       const finalLeads = companyLeads; // A confirmed empty list is authoritative.
 
       if (payload?.business) {
