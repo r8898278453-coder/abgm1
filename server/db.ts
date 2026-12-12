@@ -4209,9 +4209,11 @@ export async function getWebsiteConfigByCompany(companyId: string): Promise<DbWe
           updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
         };
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getWebsiteConfigByCompany', err);
+    throw err;
   }
 
   assertNotProductionFallback('getWebsiteConfigByCompany');
@@ -4221,20 +4223,20 @@ export async function getWebsiteConfigByCompany(companyId: string): Promise<DbWe
 export async function upsertWebsiteConfig(
   data: Partial<DbWebsiteConfig> & { company_id: string }
 ): Promise<DbWebsiteConfig> {
-  const id = data.id || `web_${data.company_id}`;
+  const id = `web_${crypto.randomUUID().replace(/-/g, '')}`;
   const now = new Date().toISOString();
 
   const updatedConfig: DbWebsiteConfig = {
     id,
     company_id: data.company_id,
-    subdomain: data.subdomain || data.company_id.replace(/^comp_/, ''),
-    primary_color: data.primary_color || '#4f46e5',
-    secondary_color: data.secondary_color || '#06b6d4',
-    tagline: data.tagline || 'Autonomous AI Growth Engine & Local SEO Authority',
-    hero_title: data.hero_title || 'Official Services Hub',
-    hero_subtitle: data.hero_subtitle || 'Trusted professional solutions serving clients with guaranteed satisfaction.',
-    meta_description: data.meta_description || 'Official storefront and local SEO hub.',
-    keywords: data.keywords || 'local seo, marketing, services',
+    subdomain: data.subdomain ?? data.company_id.replace(/^comp_/, ''),
+    primary_color: data.primary_color ?? '#4f46e5',
+    secondary_color: data.secondary_color ?? '#06b6d4',
+    tagline: data.tagline ?? '',
+    hero_title: data.hero_title ?? 'Official Services Hub',
+    hero_subtitle: data.hero_subtitle ?? '',
+    meta_description: data.meta_description ?? 'Official storefront and local SEO hub.',
+    keywords: data.keywords ?? '',
     google_analytics_id: data.google_analytics_id,
     custom_header_html: data.custom_header_html,
     enable_whatsapp_cta: data.enable_whatsapp_cta !== undefined ? data.enable_whatsapp_cta : true,
@@ -4248,6 +4250,12 @@ export async function upsertWebsiteConfig(
   try {
     const db = await getDbPool();
     if (db) {
+      // Only supplied editable fields are replaced; row identity and unrelated settings survive.
+      const editable = ['subdomain', 'primary_color', 'secondary_color', 'tagline', 'hero_title',
+        'hero_subtitle', 'meta_description', 'keywords', 'google_analytics_id', 'custom_header_html',
+        'enable_whatsapp_cta', 'enable_direct_call_cta', 'enable_inquiry_form', 'pages_json'] as const;
+      const updates = editable.filter(key => data[key] !== undefined)
+        .map(key => `${key} = VALUES(${key})`);
       await db.query(
         `INSERT INTO website_configs (
           id, company_id, subdomain, primary_color, secondary_color,
@@ -4255,54 +4263,49 @@ export async function upsertWebsiteConfig(
           google_analytics_id, custom_header_html, enable_whatsapp_cta,
           enable_direct_call_cta, enable_inquiry_form, pages_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE
-          subdomain = VALUES(subdomain),
-          primary_color = VALUES(primary_color),
-          secondary_color = VALUES(secondary_color),
-          tagline = VALUES(tagline),
-          hero_title = VALUES(hero_title),
-          hero_subtitle = VALUES(hero_subtitle),
-          meta_description = VALUES(meta_description),
-          keywords = VALUES(keywords),
-          google_analytics_id = VALUES(google_analytics_id),
-          custom_header_html = VALUES(custom_header_html),
-          enable_whatsapp_cta = VALUES(enable_whatsapp_cta),
-          enable_direct_call_cta = VALUES(enable_direct_call_cta),
-          enable_inquiry_form = VALUES(enable_inquiry_form),
-          pages_json = VALUES(pages_json)`,
+        ON DUPLICATE KEY UPDATE ${updates.length ? updates.join(', ') : 'company_id = company_id'}`,
         [
           updatedConfig.id,
           updatedConfig.company_id,
           updatedConfig.subdomain,
           updatedConfig.primary_color,
           updatedConfig.secondary_color,
-          updatedConfig.tagline || null,
-          updatedConfig.hero_title || null,
-          updatedConfig.hero_subtitle || null,
-          updatedConfig.meta_description || null,
-          updatedConfig.keywords || null,
-          updatedConfig.google_analytics_id || null,
-          updatedConfig.custom_header_html || null,
+          updatedConfig.tagline ?? null,
+          updatedConfig.hero_title ?? null,
+          updatedConfig.hero_subtitle ?? null,
+          updatedConfig.meta_description ?? null,
+          updatedConfig.keywords ?? null,
+          updatedConfig.google_analytics_id ?? null,
+          updatedConfig.custom_header_html ?? null,
           updatedConfig.enable_whatsapp_cta ? 1 : 0,
           updatedConfig.enable_direct_call_cta ? 1 : 0,
           updatedConfig.enable_inquiry_form ? 1 : 0,
-          updatedConfig.pages_json || null,
+          updatedConfig.pages_json ?? null,
         ]
       );
+      const persisted = await getWebsiteConfigByCompany(data.company_id);
+      if (!persisted) throw new Error('WEBSITE_CONFIG_WRITE_NOT_CONFIRMED');
+      return persisted;
     }
   } catch (err: any) {
     handleDbError('upsertWebsiteConfig', err);
+    throw err;
   }
 
   assertNotProductionFallback('upsertWebsiteConfig');
   const existingIdx = inMemoryWebsiteConfigs.findIndex((c) => c.company_id === updatedConfig.company_id);
   if (existingIdx >= 0) {
-    inMemoryWebsiteConfigs[existingIdx] = updatedConfig;
+    const existing = inMemoryWebsiteConfigs[existingIdx];
+    const patch = Object.fromEntries(Object.entries(data).filter(([key, value]) =>
+      value !== undefined && !['id', 'company_id', 'created_at', 'updated_at'].includes(key)));
+    const merged = { ...existing, ...patch, updated_at: now };
+    inMemoryWebsiteConfigs[existingIdx] = merged;
+    return { ...merged };
   } else {
     inMemoryWebsiteConfigs.push(updatedConfig);
   }
 
-  return updatedConfig;
+  return { ...updatedConfig };
 }
 
 // ---------------- LOCAL SEO RANK OBSERVATIONS & HISTORICAL PERSISTENCE ---------------- //
