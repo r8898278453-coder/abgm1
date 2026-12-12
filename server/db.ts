@@ -1196,6 +1196,7 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY idx_company_domain (company_id, domain),
+          UNIQUE KEY uq_custom_domain_host (domain),
           INDEX idx_domains_company (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
@@ -4044,7 +4045,16 @@ export async function getCustomDomainById(domainId: string): Promise<DbCustomDom
 export async function createCustomDomain(
   data: Partial<DbCustomDomain> & { company_id: string; domain: string }
 ): Promise<DbCustomDomain> {
-  const cleanDomain = data.domain.toLowerCase().trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const cleanDomain = typeof data.domain === 'string'
+    ? data.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '').replace(/\.$/, '')
+    : '';
+  const labels = cleanDomain.split('.');
+  if (cleanDomain.length > 253 || labels.length < 2 ||
+      !labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+      !/[a-z]/.test(labels[labels.length - 1])) {
+    throw Object.assign(new Error('INVALID_CUSTOM_DOMAIN'), { statusCode: 400 });
+  }
+  const domainConflict = () => Object.assign(new Error('CUSTOM_DOMAIN_ALREADY_REGISTERED'), { statusCode: 409 });
   const id = data.id || `dom_${crypto.randomUUID().replace(/-/g, '')}`;
   const now = new Date().toISOString();
   const txtRecord = `bga-site-verification=${crypto.randomUUID().replace(/-/g, '')}`;
@@ -4091,8 +4101,10 @@ export async function createCustomDomain(
       const db = await getDbPool();
       if (!db) throw err;
       const [rows]: any = await db.query(
-        'SELECT id FROM custom_domains WHERE company_id = ? AND domain = ? LIMIT 1',
-        [newDomain.company_id, newDomain.domain]);
+        'SELECT id, company_id FROM custom_domains WHERE domain = ? LIMIT 2', [newDomain.domain]);
+      if (rows.length > 1 || (rows.length === 1 && rows[0].company_id !== newDomain.company_id)) {
+        throw domainConflict();
+      }
       if (rows.length === 1) {
         const existing = await getCustomDomainById(rows[0].id);
         if (existing?.company_id === newDomain.company_id && existing.domain === newDomain.domain) return existing;
@@ -4103,7 +4115,8 @@ export async function createCustomDomain(
   }
 
   assertNotProductionFallback('createCustomDomain');
-  const existing = inMemoryCustomDomains.find(d => d.company_id === newDomain.company_id && d.domain === newDomain.domain);
+  const existing = inMemoryCustomDomains.find(d => d.domain.toLowerCase().replace(/\.$/, '') === newDomain.domain);
+  if (existing && existing.company_id !== newDomain.company_id) throw domainConflict();
   if (existing) return { ...existing };
   if (inMemoryCustomDomains.some(d => d.id === newDomain.id)) throw new Error('CUSTOM_DOMAIN_ID_CONFLICT');
   inMemoryCustomDomains.push(newDomain);
