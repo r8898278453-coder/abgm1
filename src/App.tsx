@@ -1045,6 +1045,7 @@ export default function App() {
 
               {renderedTab === 'website' && (
                 <WebsiteBuilderView
+                  key={activeCompanyId || business.id}
                   business={business}
                 />
               )}
