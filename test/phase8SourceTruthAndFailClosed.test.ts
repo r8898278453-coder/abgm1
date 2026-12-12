@@ -19,6 +19,7 @@ import {
   getAllLeads,
   createLead,
   getLeadById,
+  updateLeadStatus,
   getContentPosts,
   createContentPost,
   getAllScheduledPosts,
@@ -475,6 +476,26 @@ async function main() {
     assert.strictEqual(changed.pages_json, '{"pages":[]}');
     assert.strictEqual((await getWebsiteConfigByCompany(foreign.id))?.tagline, 'Other tenant');
     assert.strictEqual((await getWebsiteConfigByCompany(company.id))?.tagline, '');
+  });
+
+  await runTest('Lead stage updates preserve tenant scope and support opportunity stage', async () => {
+    const suffix = Date.now().toString(36);
+    const owner = await createUser({ email: `crm_stage_${suffix}@example.test`,
+      password: 'CrmStageRegression123!', full_name: 'CRM Stage Regression', role: 'owner' });
+    const company = await createCompany({ user_id: owner.id, name: 'CRM Stage Regression',
+      category: 'Testing', city: 'Pune' });
+    const foreign = await createCompany({ user_id: owner.id, name: 'Other CRM Tenant',
+      category: 'Testing', city: 'Pune' });
+    const lead = await createLead({ company_id: company.id, name: 'Stage Regression',
+      phone: '9999999999', service: 'Test', stage: 'new', source: 'Regression', intent_score: 0 });
+    assert.strictEqual(await updateLeadStatus(lead.id, 'won', foreign.id), false);
+    assert.strictEqual(await updateLeadStatus(lead.id, 'won', null), false);
+    assert.strictEqual((await getLeadById(lead.id))?.stage, 'new');
+    assert.strictEqual(await updateLeadStatus(lead.id, 'opportunity', company.id), true);
+    assert.strictEqual(await updateLeadStatus(lead.id, 'opportunity', company.id), true);
+    assert.strictEqual((await getLeadById(lead.id))?.stage, 'opportunity');
+    assert.strictEqual(await updateLeadStatus(lead.id + '_missing', 'won', company.id), false);
+    assert.strictEqual((await getAllLeads(foreign.id)).some(row => row.id === lead.id), false);
   });
 
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
