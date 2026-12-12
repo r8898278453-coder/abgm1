@@ -155,7 +155,7 @@ export const createLeadSchema = z.object({
     .optional()
     .default('Custom Proposal'),
   stage: z
-    .enum(['new', 'contacted', 'qualified', 'quotation', 'won', 'lost'])
+    .enum(['new', 'contacted', 'qualified', 'opportunity', 'quotation', 'won', 'lost'])
     .optional()
     .default('new'),
   source: z
@@ -179,7 +179,7 @@ export const createLeadSchema = z.object({
 
 // 4. Update Lead Stage Schema
 export const updateLeadStageSchema = z.object({
-  stage: z.enum(['new', 'contacted', 'qualified', 'quotation', 'won', 'lost']),
+  stage: z.enum(['new', 'contacted', 'qualified', 'opportunity', 'quotation', 'won', 'lost']),
 });
 
 // 5. Review Reply Schema
