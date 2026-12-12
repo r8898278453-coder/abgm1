@@ -1984,6 +1984,7 @@ export async function getAllLeads(companyId?: string): Promise<DbLead[]> {
     }
   } catch (err: any) {
     handleDbError('getAllLeads', err);
+    throw err;
   }
 
   assertNotProductionFallback('getAllLeads');
@@ -2065,30 +2066,41 @@ export async function getLeadById(id: string): Promise<DbLead | null> {
     }
   } catch (err: any) {
     handleDbError('getLeadById', err);
+    throw err;
   }
 
   assertNotProductionFallback('getLeadById');
   return inMemoryLeads.find((l) => l.id === id) || null;
 }
 
-export async function updateLeadStatus(id: string, stage: DbLead['stage']): Promise<boolean> {
+export async function updateLeadStatus(id: string, stage: DbLead['stage'], companyId?: string | null): Promise<boolean> {
+  if (!['new', 'contacted', 'qualified', 'opportunity', 'quotation', 'won', 'lost'].includes(stage)) {
+    throw new Error('INVALID_LEAD_STAGE');
+  }
   try {
     const db = await getDbPool();
     if (db) {
-      await db.query('UPDATE leads SET stage = ? WHERE id = ?', [stage, id]);
-      return true;
+      const scope = companyId === undefined ? '' : companyId === null ? ' AND company_id IS NULL' : ' AND company_id = ?';
+      const scopeParams = typeof companyId === 'string' ? [companyId] : [];
+      const [write] = await db.query<mysql.ResultSetHeader>(
+        `UPDATE leads SET stage = ? WHERE id = ?${scope}`, [stage, id, ...scopeParams]);
+      if (write.affectedRows === 1) return true;
+      // MySQL can report zero changed rows for an idempotent update.
+      const [rows]: any = await db.query(
+        `SELECT id FROM leads WHERE id = ?${scope} AND stage = ? LIMIT 1`, [id, ...scopeParams, stage]);
+      return rows.length === 1;
     }
   } catch (err: any) {
     handleDbError('updateLeadStatus', err);
+    throw err;
   }
 
   assertNotProductionFallback('updateLeadStatus');
-  const existing = inMemoryLeads.find((l) => l.id === id);
-  if (existing) {
-    existing.stage = stage;
-    return true;
-  }
-  return false;
+  const existing = inMemoryLeads.find(l => l.id === id &&
+    (companyId === undefined || (l.company_id ?? null) === companyId));
+  if (!existing) return false;
+  existing.stage = stage;
+  return true;
 }
 
 // ---------------- TELEGRAM DISPATCH ---------------- //
