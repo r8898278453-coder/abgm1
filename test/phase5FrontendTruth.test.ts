@@ -275,3 +275,19 @@ console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS
   assert.ok(malicious.includes("brandPrimary: '#4f46e5'"));
   console.log('  ✅ Storefront CTA and inquiry truth regressions passed.');
 }
+
+
+// Regression: static exports use the external CRM endpoint, while live pages
+// use the same-origin route. Neither sends browser credentials.
+{
+  const company: any = { id: 'comp_static_leads', name: 'Export Test',
+    category: 'Services', public_form_token: 'export-test-token' };
+  for (const page of ['main', 'local-seo', 'instant-inquiry']) {
+    const html = generateStorefrontHtml(company, null, page, true);
+    assert.ok(html.includes('fetch("https://bga.aaditechs.in/api/public/leads"'));
+    assert.ok(html.includes("credentials: 'omit'"));
+  }
+  const live = generateStorefrontHtml(company);
+  assert.ok(live.includes('fetch("/api/public/leads"'));
+  assert.ok(!generateStorefrontHtml(company, { enable_inquiry_form: false } as any, 'main', true).includes('id="leadForm"'));
+}
