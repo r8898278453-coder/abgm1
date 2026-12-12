@@ -498,6 +498,28 @@ async function main() {
     assert.strictEqual((await getAllLeads(foreign.id)).some(row => row.id === lead.id), false);
   });
 
+  await runTest('Workspace load cannot restore legacy collections or apply superseded responses', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('const loadCompanyData =');
+    const end = source.indexOf('// Switch company handler', start);
+    assert.ok(start >= 0 && end > start);
+    const loader = source.slice(start, end);
+    assert.ok(loader.includes('++workspaceLoadGeneration.current'));
+    assert.ok(loader.includes('generation === workspaceLoadGeneration.current'));
+    assert.ok(loader.includes('if (!isCurrent()) return;'));
+    assert.ok(loader.includes('const finalLeads = companyLeads;'));
+    assert.ok(loader.includes('const finalReviews = companyReviews;'));
+    assert.ok(loader.includes('const finalPosts = companyPosts;'));
+    assert.ok(!loader.includes('payload.leads'));
+    assert.ok(!loader.includes('payload.reviews'));
+    assert.ok(!loader.includes('payload.posts'));
+    assert.ok(!loader.includes('localStorage.getItem'));
+    assert.ok(loader.includes('if (isCurrent()) isInitialLoadRef.current = false'));
+    assert.ok(source.includes('isLoadingCompanyData || workspaceLoadError || isInitialLoadRef.current'));
+    const logout = source.slice(source.indexOf('const handleLogout ='), source.indexOf('// Debounced auto-save'));
+    assert.ok(logout.includes('workspaceLoadGeneration.current++'));
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
