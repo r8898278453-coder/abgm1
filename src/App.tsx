@@ -39,12 +39,8 @@ import {
   setStoredActiveCompanyId,
   checkAuthSession,
   fetchCompanyReviews,
-  createReviewApi,
   replyToReviewApi,
-  deleteReviewApi,
   fetchCompanyPosts,
-  createContentPostApi,
-  updatePostStatusApi,
   publishContentPostApi,
   scanKeywordRankApi,
   apiRequest,
@@ -147,6 +143,7 @@ export default function App() {
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGeneration = useRef(0);
   const dashboardPublishInFlight = useRef(new Set<string>());
+  const quickReviewInFlight = useRef(new Set<string>());
   const [postActionError, setPostActionError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -563,116 +560,62 @@ export default function App() {
     );
   };
 
-  const handleQuickApproveReviews = () => {
+  // Review and post creation callbacks receive records already confirmed by the server.
+  const reviewCallbackGeneration = workspaceLoadGeneration.current;
+  const isCurrentReviewWorkspace = () =>
+    !!activeCompanyId && activeCompanyIdRef.current === activeCompanyId &&
+    workspaceLoadGeneration.current === reviewCallbackGeneration;
+
+  const handleAddReviewReply = (reviewId: string, replyText: string) => {
+    if (!isCurrentReviewWorkspace()) return;
+    setReviews(prev => prev.map(r => r.id === reviewId
+      ? { ...r, replied: true, replyText, replyDate: 'Just now' }
+      : r));
+  };
+
+  const handleQuickApproveReviews = async () => {
+    const companyId = activeCompanyId;
+    if (!companyId || !isCurrentReviewWorkspace()) return;
+    const key = JSON.stringify([companyId, reviewCallbackGeneration]);
+    if (quickReviewInFlight.current.has(key)) return;
+    quickReviewInFlight.current.add(key);
+    setPostActionError(null);
     const defaultReply = `Thank you for choosing ${business.name || 'our business'}! We appreciate your support and feedback.`;
-    const unreplied = reviews.filter((r) => !r.replied);
-    setReviews((prev) =>
-      prev.map((r) =>
-        !r.replied
-          ? {
-              ...r,
-              replied: true,
-              replyText: defaultReply,
-              replyDate: 'Just now',
-            }
-          : r
-      )
-    );
-    unreplied.forEach(async (r) => {
-      try {
-        await replyToReviewApi(r.id, defaultReply, activeCompanyId || undefined);
-      } catch (err) {
-        console.error('Failed to quick-approve review in MySQL:', err);
-      }
-    });
-  };
-
-  const handleAddReviewReply = async (reviewId: string, replyText: string) => {
-    setReviews((prev) =>
-      prev.map((r) =>
-        r.id === reviewId
-          ? {
-              ...r,
-              replied: true,
-              replyText,
-              replyDate: 'Just now',
-            }
-          : r
-      )
-    );
+    let failed = 0;
     try {
-      await replyToReviewApi(reviewId, replyText, activeCompanyId || undefined);
-    } catch (err) {
-      console.error('Failed to save review reply to MySQL:', err);
+      for (const review of reviews.filter(r => !r.replied)) {
+        if (!isCurrentReviewWorkspace()) return;
+        try {
+          const confirmed = await replyToReviewApi(review.id, defaultReply, companyId);
+          if (!isCurrentReviewWorkspace()) return;
+          if (confirmed) handleAddReviewReply(review.id, defaultReply);
+          else failed++;
+        } catch {
+          if (!isCurrentReviewWorkspace()) return;
+          failed++;
+        }
+      }
+      if (failed && isCurrentReviewWorkspace()) {
+        setPostActionError(`${failed} review repl${failed === 1 ? 'y was' : 'ies were'} not confirmed. Unconfirmed reviews remain unanswered.`);
+      }
+    } finally {
+      quickReviewInFlight.current.delete(key);
     }
   };
 
-  const handleAddNewReview = async (review: Partial<ReviewItem>) => {
-    if (review.id && !review.id.startsWith('temp_') && !review.id.startsWith('rev_')) {
-      setReviews((prev) => [review as ReviewItem, ...prev.filter((r) => r.id !== review.id)]);
-      return;
-    }
-
-    const tempId = `rev_${Date.now()}`;
-    const rating = typeof review.rating === 'number' ? review.rating : (review.rating !== undefined && review.rating !== null ? Number(review.rating) : (null as any));
-    const sentiment: 'positive' | 'neutral' | 'negative' =
-      review.sentiment || (typeof rating === 'number' ? (rating >= 4 ? 'positive' : rating === 3 ? 'neutral' : 'negative') : 'neutral');
-    const fullReview: ReviewItem = {
-      id: tempId,
-      author: review.author || 'Anonymous Customer',
-      rating,
-      sentiment,
-      content: review.content || '',
-      relativeTime: review.relativeTime || 'Just now',
-      date: review.date || (null as any),
-      replied: false,
-      isOperationalIssue: !!review.isOperationalIssue,
-      topic: review.topic || 'Customer Feedback',
-      source: review.source || 'manual',
-    };
-    setReviews((prev) => [fullReview, ...prev]);
-    try {
-      const created = await createReviewApi({
-        ...fullReview,
-        companyId: activeCompanyId || undefined,
-      });
-      if (created && created.id) {
-        setReviews((prev) => prev.map((r) => (r.id === tempId ? created : r)));
-      }
-    } catch (err) {
-      console.error('Failed to create review in MySQL:', err);
-    }
+  const handleAddNewReview = (review: Partial<ReviewItem>) => {
+    if (!isCurrentReviewWorkspace() || !review.id) return;
+    setReviews(prev => [review as ReviewItem, ...prev.filter(r => r.id !== review.id)]);
   };
 
-  const handleDeleteReview = async (reviewId: string) => {
-    setReviews((prev) => prev.filter((r) => r.id !== reviewId));
-    if (activeCompanyId) {
-      try {
-        await deleteReviewApi(reviewId, activeCompanyId);
-      } catch (err) {
-        console.error('Failed to delete review in MySQL:', err);
-      }
-    }
+  const handleDeleteReview = (reviewId: string) => {
+    if (!isCurrentReviewWorkspace()) return;
+    setReviews(prev => prev.filter(r => r.id !== reviewId));
   };
 
-  const handleAddNewPost = async (post: ContentPost) => {
-    if (post.id && !post.id.startsWith('temp_') && !post.id.startsWith('post_')) {
-      setContentPosts((prev) => [post, ...prev.filter((p) => p.id !== post.id)]);
-      return;
-    }
-
-    setContentPosts((prev) => [post, ...prev]);
-    try {
-      const created = await createContentPostApi({
-        ...post,
-        companyId: activeCompanyId || undefined,
-      });
-      if (created && created.id) {
-        setContentPosts((prev) => prev.map((p) => (p.id === post.id ? created : p)));
-      }
-    } catch (err) {
-      console.error('Failed to save post to MySQL:', err);
-    }
+  const handleAddNewPost = (post: ContentPost) => {
+    if (!isCurrentReviewWorkspace() || !post.id) return;
+    setContentPosts(prev => [post, ...prev.filter(p => p.id !== post.id)]);
   };
 
   // Child views already execute provider operations. Their callbacks only synchronize
@@ -1023,6 +966,7 @@ export default function App() {
 
                   {renderedTab === 'reviews' && (
                     <ReviewsView
+                      key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
                       reviews={reviews}
                       business={business}
                       companyId={activeCompanyId || undefined}
@@ -1038,6 +982,7 @@ export default function App() {
 
                   {renderedTab === 'content' && (
                     <ContentStudioView
+                      key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
                       business={business}
                       posts={contentPosts}
                       companyId={activeCompanyId || undefined}
@@ -1051,6 +996,7 @@ export default function App() {
 
                   {renderedTab === 'calendar' && (
                     <CalendarView
+                      key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
                       posts={contentPosts}
                       companyId={activeCompanyId || undefined}
                       onNavigate={setActiveTab}
