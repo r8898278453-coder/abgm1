@@ -141,13 +141,12 @@ export async function resetPasswordApi(token: string, newPassword: string): Prom
 // ---------------- COMPANY MANAGEMENT APIS ---------------- //
 
 export async function fetchUserCompanies(): Promise<CompanyRecord[]> {
-  try {
-    const res = await apiRequest<{ success: boolean; companies: CompanyRecord[] }>('/api/companies');
-    return res.companies || [];
-  } catch (err) {
-    console.warn('Failed to fetch user companies:', err);
-    return [];
+  const res = await apiRequest<{ success: boolean; companies: CompanyRecord[] }>('/api/companies');
+  if (res.success !== true || !Array.isArray(res.companies) ||
+      res.companies.some(c => !c || typeof c.id !== 'string' || !c.id)) {
+    throw new Error('Company list was not confirmed');
   }
+  return res.companies;
 }
 
 export async function createCompanyApi(data: {
@@ -229,10 +228,12 @@ export async function updateLeadStageApi(
 // ---------------- REVIEWS API CLIENT (MYSQL-BACKED) ---------------- //
 
 export async function fetchCompanyReviews(companyId?: string): Promise<ReviewItem[]> {
-  try {
     const url = companyId ? `/api/reviews?companyId=${encodeURIComponent(companyId)}` : '/api/reviews';
-    const res = await apiRequest<{ success: boolean; reviews: any[] }>(url);
-    if (res.success && Array.isArray(res.reviews)) {
+    const res = await apiRequest<{ success: boolean; companyId: string; reviews: any[] }>(url);
+    if (res.success !== true || !Array.isArray(res.reviews) || (companyId !== undefined && res.companyId !== companyId) ||
+        res.reviews.some(row => !row || typeof row.id !== 'string' || (companyId !== undefined && row.company_id !== companyId))) {
+      throw new Error('Company reviews response was not confirmed');
+    }
       return res.reviews.map((r) => ({
         id: r.id,
         author: r.author || 'Anonymous Customer',
@@ -248,14 +249,7 @@ export async function fetchCompanyReviews(companyId?: string): Promise<ReviewIte
         replyDate: r.reply_date || undefined,
         source: r.source || 'manual',
       }));
-    }
-    return [];
-  } catch (err) {
-    console.warn('Failed to fetch company reviews from MySQL:', err);
-    return [];
-  }
 }
-
 export async function createReviewApi(review: Partial<ReviewItem> & { companyId?: string }): Promise<ReviewItem | null> {
   try {
     const res = await apiRequest<{ success: boolean; review: any }>('/api/reviews', {
@@ -327,10 +321,12 @@ export async function deleteReviewApi(reviewId: string, companyId?: string): Pro
 // ---------------- CONTENT POSTS API CLIENT (MYSQL-BACKED) ---------------- //
 
 export async function fetchCompanyPosts(companyId?: string): Promise<ContentPost[]> {
-  try {
     const url = companyId ? `/api/content-posts?companyId=${encodeURIComponent(companyId)}` : '/api/content-posts';
-    const res = await apiRequest<{ success: boolean; posts: any[] }>(url);
-    if (res.success && Array.isArray(res.posts)) {
+    const res = await apiRequest<{ success: boolean; companyId: string; posts: any[] }>(url);
+    if (res.success !== true || !Array.isArray(res.posts) || (companyId !== undefined && res.companyId !== companyId) ||
+        res.posts.some(row => !row || typeof row.id !== 'string' || (companyId !== undefined && row.company_id !== companyId))) {
+      throw new Error('Company posts response was not confirmed');
+    }
       return res.posts.map((p) => ({
         id: p.id,
         title: p.title || 'Campaign Post',
@@ -347,14 +343,7 @@ export async function fetchCompanyPosts(companyId?: string): Promise<ContentPost
         timeSlot: p.time_slot || '10:00 AM',
         reelScript: p.reel_script || undefined,
       }));
-    }
-    return [];
-  } catch (err) {
-    console.warn('Failed to fetch company content posts from MySQL:', err);
-    return [];
-  }
 }
-
 export async function createContentPostApi(post: Partial<ContentPost> & { companyId?: string }): Promise<ContentPost | null> {
   try {
     const res = await apiRequest<{ success: boolean; post: any }>('/api/content-posts', {
