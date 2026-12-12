@@ -167,13 +167,14 @@ export async function createCompanyApi(data: {
 }
 
 export async function fetchCompanyData(companyId: string): Promise<any | null> {
-  try {
-    const res = await apiRequest<{ success: boolean; company: CompanyRecord; data: any }>(`/api/companies/${companyId}/data`);
-    return res.data || null;
-  } catch (err) {
-    console.warn('Failed to fetch company data:', err);
-    return null;
+  const res = await apiRequest<{ success: boolean; company: CompanyRecord; data: any }>(
+    `/api/companies/${encodeURIComponent(companyId)}/data`);
+  if (res.success !== true || res.company?.id !== companyId ||
+      (res.data !== null && (!res.data || typeof res.data !== 'object' || Array.isArray(res.data) ||
+        (res.data.company_id !== undefined && res.data.company_id !== companyId)))) {
+    throw new Error('Company workspace response was not confirmed');
   }
+  return res.data;
 }
 
 export async function saveCompanyData(companyId: string, payload: any): Promise<boolean> {
@@ -190,28 +191,27 @@ export async function saveCompanyData(companyId: string, payload: any): Promise<
 }
 
 export async function fetchCompanyLeads(companyId?: string): Promise<LeadItem[]> {
-  try {
-    const url = companyId ? `/api/leads?companyId=${encodeURIComponent(companyId)}` : '/api/leads';
-    const res = await apiRequest<{ success: boolean; leads: any[] }>(url);
-    if (res.success && Array.isArray(res.leads)) {
-      return res.leads.map((l) => ({
-        id: l.id,
-        name: l.name,
-        phone: l.phone,
-        serviceRequested: l.service || 'Service Inquiry',
-        date: l.created_at ? new Date(l.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }) : 'Recently',
-        source: (l.source?.includes('Google') ? 'Google Maps' : l.source?.includes('WhatsApp') ? 'WhatsApp Direct' : 'Website') as any,
-        intentScore: typeof l.intent_score === 'number' && Number.isFinite(l.intent_score) ? l.intent_score : null,
-        stage: l.stage || 'new',
-        notes: [l.company, l.budget, l.notes].filter(Boolean).join(' • '),
-        aiSuggestedReply: l.ai_suggested_reply || '',
-      }));
-    }
-    return [];
-  } catch (err) {
-    console.warn('Failed to fetch company leads:', err);
-    return [];
+  const url = companyId ? `/api/leads?companyId=${encodeURIComponent(companyId)}` : '/api/leads';
+  const res = await apiRequest<{ success: boolean; leads: any[] }>(url);
+  if (res.success !== true || !Array.isArray(res.leads) ||
+      res.leads.some(l => !l || typeof l.id !== 'string' || !l.id ||
+        (companyId !== undefined && l.company_id !== companyId))) {
+    throw new Error('Company lead list was not confirmed');
   }
+  return res.leads.map(l => ({
+    id: l.id,
+    name: l.name,
+    phone: l.phone,
+    email: l.email ?? null,
+    serviceRequested: l.service ?? null,
+    date: l.created_at && Number.isFinite(Date.parse(l.created_at))
+      ? new Date(l.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }) : null,
+    source: typeof l.source === 'string' && l.source.trim() ? l.source : 'Unknown',
+    intentScore: typeof l.intent_score === 'number' && Number.isFinite(l.intent_score) && l.intent_score >= 0 && l.intent_score <= 100 ? l.intent_score : null,
+    stage: l.stage || 'new',
+    notes: [l.company, l.budget, l.notes].filter(Boolean).join(' • '),
+    aiSuggestedReply: l.ai_suggested_reply || '',
+  }));
 }
 
 export async function updateLeadStageApi(
