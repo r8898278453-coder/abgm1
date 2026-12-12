@@ -38,7 +38,7 @@ export async function verifyDomainDns(
     try {
       resolvedCnames = await dnsPromises.resolveCname(cleanDomain);
       cnameMatches = resolvedCnames.some(
-        (c) => c.toLowerCase() === expectedCname.toLowerCase() || c.toLowerCase().includes('aaditechs.in')
+        (c) => c.toLowerCase().replace(/\.$/, '') === expectedCname.toLowerCase().replace(/\.$/, '')
       );
     } catch {
       // CNAME resolution might not be present if A record is used on apex domain
@@ -46,29 +46,29 @@ export async function verifyDomainDns(
 
     try {
       resolvedA = await dnsPromises.resolve4(cleanDomain);
-      aRecordMatches = resolvedA.some((ip) => ip === expectedA || ip === '77.37.54.108');
+      aRecordMatches = resolvedA.some((ip) => ip === expectedA);
     } catch {
       // A record resolution error
     }
 
     try {
       const txtChunks = await dnsPromises.resolveTxt(cleanDomain);
-      resolvedTxt = txtChunks.map((chunk) => chunk.join(' '));
+      resolvedTxt = txtChunks.map((chunk) => chunk.join(''));
       if (expectedTxt) {
-        txtRecordMatches = resolvedTxt.some((t) => t.includes(expectedTxt) || t.includes('bga-site-verification'));
+        txtRecordMatches = resolvedTxt.some((t) => t === expectedTxt);
       }
     } catch {
       // TXT resolution error
     }
 
     // Determine verification state
-    const isVerified = cnameMatches || aRecordMatches || (expectedTxt ? txtRecordMatches : false);
+    const isVerified = (cnameMatches || aRecordMatches) && Boolean(expectedTxt) && txtRecordMatches;
 
     let diagnostics = '';
     if (isVerified) {
-      diagnostics = `DNS verified successfully! Domain resolves to Aaditech Cloud Edge (${cnameMatches ? `CNAME: ${resolvedCnames.join(', ')}` : `A-Record: ${resolvedA.join(', ')}`}). SSL certificate is active.`;
+      diagnostics = 'DNS routing and ownership verified. TLS certificate status has not been checked.';
     } else {
-      diagnostics = `DNS records not yet propagated. Detected A-records: [${resolvedA.join(', ') || 'none'}], CNAMEs: [${resolvedCnames.join(', ') || 'none'}]. Please ensure CNAME points to ${expectedCname} or A-Record points to ${expectedA}.`;
+      diagnostics = `DNS records not yet propagated. Detected A-records: [${resolvedA.join(', ') || 'none'}], CNAMEs: [${resolvedCnames.join(', ') || 'none'}]. Please ensure CNAME points to ${expectedCname} or A-Record points to ${expectedA}, and publish the exact ownership TXT token.`;
     }
 
     return {
