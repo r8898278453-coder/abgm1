@@ -37,6 +37,7 @@ class MockMySqlConnection {
   public queueIdempotencyIndex = false;
   public duplicateQueueKeys = false;
   public rankIdentityColumn = false;
+  public reviewSourceIndex: Array<{ INDEX_NAME: string; COLUMN_NAME: string; SEQ_IN_INDEX: number; SUB_PART: number | null }> = [];
   public queueIndexPrefix: number | null = null;
 
   async query(sql: string, params: any[] = []): Promise<[any[], any[]]> {
@@ -140,12 +141,25 @@ class MockMySqlConnection {
       return [[], []];
     }
 
+    if (cleanSql.includes("TABLE_NAME = 'reviews'") && cleanSql.includes("INDEX_NAME IN ('idx_review_source', 'idx_rev_source')")) {
+      return [this.reviewSourceIndex, []];
+    }
+    if (cleanSql.startsWith('ALTER TABLE reviews ADD INDEX idx_review_source')) {
+      this.reviewSourceIndex = [{ INDEX_NAME: 'idx_review_source', COLUMN_NAME: 'source', SEQ_IN_INDEX: 1, SUB_PART: null }];
+      return [[], []];
+    }
+
     // INFORMATION_SCHEMA.STATISTICS
     if (cleanSql.includes('INFORMATION_SCHEMA.STATISTICS')) {
       const idxRows: any[] = [];
       for (const [tbl, idxs] of Object.entries(CANONICAL_EXPECTED_INDEXES)) {
         for (const idx of idxs) {
-          idxRows.push({ TABLE_NAME: tbl, INDEX_NAME: idx });
+          if (tbl === 'reviews' && idx === 'idx_rev_source') {
+            idxRows.push({ TABLE_NAME: tbl, INDEX_NAME: 'idx_review_replied' });
+            for (const row of this.reviewSourceIndex) idxRows.push({ TABLE_NAME: tbl, INDEX_NAME: row.INDEX_NAME });
+          } else {
+            idxRows.push({ TABLE_NAME: tbl, INDEX_NAME: idx });
+          }
         }
       }
       return [idxRows, []];
@@ -351,6 +365,32 @@ async function runAllTests() {
     assert.equal(truncated.status, 'MIGRATION_REQUIRED');
     assert.ok(truncated.missingIndexes?.includes('job_queue.uq_jq_company_idempotency'));
     pool.conn.queueIndexPrefix = null;
+    assert.equal((await verifySchema(pool as any)).status, 'READY');
+  });
+
+  await runTest('Review source migration creates a real source index and rejects mislabeled indexes', async () => {
+    const migration = MIGRATIONS.find(m => m.name === '009_review_source_index');
+    assert.ok(migration);
+    const conn = new MockMySqlConnection();
+    await migration.up(conn as any);
+    assert.equal(conn.reviewSourceIndex[0].COLUMN_NAME, 'source');
+    const created = conn.reviewSourceIndex;
+    await migration.up(conn as any);
+    assert.strictEqual(conn.reviewSourceIndex, created);
+    conn.reviewSourceIndex = [{ INDEX_NAME: 'idx_review_source', COLUMN_NAME: 'replied', SEQ_IN_INDEX: 1, SUB_PART: null }];
+    await assert.rejects(() => migration.up(conn as any), /REVIEW_SOURCE_INDEX_INVALID/);
+
+    const original = pool.conn.reviewSourceIndex;
+    try {
+      pool.conn.reviewSourceIndex = [];
+      const missing = await verifySchema(pool as any);
+      assert.equal(missing.status, 'MIGRATION_REQUIRED');
+      assert.ok(missing.missingIndexes?.includes('reviews.idx_rev_source'));
+      pool.conn.reviewSourceIndex = [{ INDEX_NAME: 'idx_review_source', COLUMN_NAME: 'source', SEQ_IN_INDEX: 1, SUB_PART: 8 }];
+      assert.equal((await verifySchema(pool as any)).status, 'MIGRATION_REQUIRED');
+    } finally {
+      pool.conn.reviewSourceIndex = original;
+    }
     assert.equal((await verifySchema(pool as any)).status, 'READY');
   });
 
