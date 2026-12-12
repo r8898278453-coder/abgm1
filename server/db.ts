@@ -1667,6 +1667,7 @@ export async function getUserCompanies(userId: string): Promise<DbCompany[]> {
     }
   } catch (err: any) {
     handleDbError('getUserCompanies', err);
+    throw err;
   }
 
   assertNotProductionFallback('getUserCompanies');
@@ -1784,6 +1785,7 @@ export async function getCompanyDataPayload(companyId: string): Promise<DbCompan
     }
   } catch (err: any) {
     handleDbError('getCompanyDataPayload', err);
+    throw err;
   }
 
   assertNotProductionFallback('getCompanyDataPayload');
@@ -2387,6 +2389,7 @@ export async function getCompanyReviews(companyId?: string): Promise<DbReview[]>
     }
   } catch (err: any) {
     handleDbError('getCompanyReviews', err);
+    throw err;
   }
 
   assertNotProductionFallback('getCompanyReviews');
@@ -2677,6 +2680,7 @@ export async function getCompanyPosts(companyId?: string): Promise<DbContentPost
     }
   } catch (err: any) {
     handleDbError('getCompanyPosts', err);
+    throw err;
   }
 
   assertNotProductionFallback('getCompanyPosts');
