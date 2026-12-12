@@ -1,4 +1,5 @@
 import assert from 'assert';
+import { readFileSync } from 'node:fs';
 import {
   isProductionDatabaseMode,
   assertNotProductionFallback,
@@ -413,6 +414,23 @@ async function main() {
   // =========================================================================
   // 6. P1: Real Index & Constraint Verification
   // =========================================================================
+  await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
+    const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
+    assert.strictEqual(routes.length, 1, 'An earlier health handler must not shadow schema verification');
+    const start = routes[0].index!;
+    const handler = source.slice(start, source.indexOf('\n});', start));
+    assert.ok(handler.includes('await verifySchema(pool)'));
+    assert.ok(handler.includes("schemaReport?.status !== 'READY'"));
+    assert.ok(handler.includes('res.status(503)'));
+    const boot = source.slice(source.indexOf('async function startServer()'));
+    assert.ok(boot.includes('const isProductionDeployment = isProductionDatabaseMode();'));
+    const verification = boot.indexOf('const report = await verifySchema(pool);');
+    const seed = boot.indexOf('await seedSystemSettings(pool);');
+    assert.ok(verification >= 0 && seed > verification);
+    assert.ok(boot.includes('DATABASE_SCHEMA_NOT_READY'));
+  });
+
   console.log('\n--- 6. Canonical Table & Index Registry Verification ---');
 
   await runTest('CANONICAL_REQUIRED_TABLES contains exactly 29 tables including schema_migrations_lock and job_queue', async () => {
