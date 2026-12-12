@@ -696,14 +696,12 @@ export default function App() {
   };
 
   const handleUpdateLeadStage = async (leadId: string, stage: LeadItem['stage']) => {
-    setLeads((prev) =>
-      prev.map((l) => (l.id === leadId ? { ...l, stage } : l))
-    );
-    try {
-      await updateLeadStageApi(leadId, stage);
-    } catch (err) {
-      console.error('Failed to update lead stage in database:', err);
-    }
+    const companyId = activeCompanyId;
+    if (!companyId) throw new Error('Select a company first.');
+    const res = await updateLeadStageApi(leadId, stage);
+    if (res.lead?.company_id !== companyId) throw new Error('Lead update belongs to another workspace.');
+    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during lead update.');
+    setLeads(prev => prev.map(l => l.id === leadId ? { ...l, stage } : l));
   };
 
   const handleAddKeyword = async (newKwText: string): Promise<string> => {
@@ -1036,9 +1034,12 @@ export default function App() {
 
               {renderedTab === 'leads' && (
                 <LeadsCrmView
+                  key={activeCompanyId || business.id}
                   leads={leads}
                   companyId={activeCompanyId || undefined}
-                  onLeadAdded={(newLead) => setLeads((prev) => [newLead, ...prev.filter((l) => l.id !== newLead.id)])}
+                  onLeadAdded={(newLead) => {
+                    if (activeCompanyIdRef.current === activeCompanyId) setLeads(prev => [newLead, ...prev.filter(l => l.id !== newLead.id)]);
+                  }}
                   onUpdateLeadStage={handleUpdateLeadStage}
                 />
               )}
