@@ -35,6 +35,10 @@ import {
   getWebsiteConfigByCompany,
   upsertWebsiteConfig,
   getCustomDomain,
+  createCustomDomain,
+  getCustomDomainById,
+  updateCustomDomainStatus,
+  deleteCustomDomain,
   saveRankObservations,
   getLatestKeywordObservations,
   getKeywordObservationHistory,
@@ -414,6 +418,31 @@ async function main() {
   // =========================================================================
   // 6. P1: Real Index & Constraint Verification
   // =========================================================================
+  await runTest('Custom domain replay preserves verification token and mutations stay tenant scoped', async () => {
+    const suffix = Date.now().toString(36);
+    const owner = await createUser({ email: `domain_${suffix}@example.test`,
+      password: 'DomainRegression123!', full_name: 'Domain Regression' });
+    const company = await createCompany({ user_id: owner.id, name: 'Domain Regression',
+      category: 'Testing', city: 'Pune' });
+    const domain = await createCustomDomain({ company_id: company.id, domain: `${suffix}.example.test` });
+    try {
+      const replay = await createCustomDomain({ company_id: company.id, domain: domain.domain });
+      assert.strictEqual(replay.id, domain.id);
+      assert.strictEqual(replay.dns_txt_record, domain.dns_txt_record);
+      assert.strictEqual(await updateCustomDomainStatus(domain.id, 'active', 'provisioning', 'foreign_tenant'), null);
+      const updated = await updateCustomDomainStatus(domain.id, 'active', 'provisioning', company.id);
+      assert.strictEqual(updated?.status, 'active');
+      assert.strictEqual(updated?.ssl_status, 'provisioning');
+      assert.strictEqual(await deleteCustomDomain(domain.id, 'foreign_tenant'), false);
+      assert.ok(await getCustomDomainById(domain.id));
+      assert.strictEqual(await deleteCustomDomain(domain.id, company.id), true);
+      assert.strictEqual(await getCustomDomainById(domain.id), null);
+      assert.strictEqual(await deleteCustomDomain(domain.id, company.id), false);
+    } finally {
+      await deleteCustomDomain(domain.id, company.id);
+    }
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
