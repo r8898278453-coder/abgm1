@@ -1280,15 +1280,13 @@ export async function fetchRevenueAttributionApi(companyId?: string): Promise<Re
 }
 
 export async function fetchCompanyDomainsApi(companyId: string): Promise<CompanyDomainRecord[]> {
-  try {
-    const res = await apiRequest<{ success: boolean; count: number; domains: CompanyDomainRecord[] }>(
-      `/api/companies/${encodeURIComponent(companyId)}/domains`
-    );
-    return res.domains || [];
-  } catch (err) {
-    console.warn('Failed to fetch domains:', err);
-    return [];
+  const res = await apiRequest<{ success: boolean; count: number; domains: CompanyDomainRecord[] }>(
+    `/api/companies/${encodeURIComponent(companyId)}/domains`
+  );
+  if (res.success !== true || !Array.isArray(res.domains) || res.domains.some(d => d.company_id !== companyId)) {
+    throw new Error('Domain list was not confirmed');
   }
+  return res.domains;
 }
 
 export async function addCompanyDomainApi(companyId: string, domain: string): Promise<CompanyDomainRecord> {
@@ -1299,6 +1297,7 @@ export async function addCompanyDomainApi(companyId: string, domain: string): Pr
       body: JSON.stringify({ domain }),
     }
   );
+  if (res.success !== true || !res.domain?.id || res.domain.company_id !== companyId) throw new Error('Domain registration was not confirmed');
   return res.domain;
 }
 
@@ -1306,12 +1305,14 @@ export async function verifyCompanyDomainApi(
   companyId: string,
   domainId: string
 ): Promise<{ success: boolean; domain: CompanyDomainRecord; verification: any }> {
-  return apiRequest<{ success: boolean; domain: CompanyDomainRecord; verification: any }>(
+  const res = await apiRequest<{ success: boolean; domain: CompanyDomainRecord; verification: any }>(
     `/api/companies/${encodeURIComponent(companyId)}/domains/${encodeURIComponent(domainId)}/verify`,
     {
       method: 'POST',
     }
   );
+  if (res.success !== true || res.domain?.id !== domainId || res.domain.company_id !== companyId || typeof res.verification?.verified !== 'boolean') throw new Error('Domain verification was not confirmed');
+  return res;
 }
 
 export async function deleteCompanyDomainApi(companyId: string, domainId: string): Promise<boolean> {
@@ -1321,19 +1322,16 @@ export async function deleteCompanyDomainApi(companyId: string, domainId: string
       method: 'DELETE',
     }
   );
-  return res.success;
+  if (res.success !== true) throw new Error('Domain deletion was not confirmed');
+  return true;
 }
 
 export async function fetchWebsiteConfigApi(companyId: string): Promise<WebsiteConfigRecord | null> {
-  try {
-    const res = await apiRequest<{ success: boolean; config: WebsiteConfigRecord }>(
-      `/api/companies/${encodeURIComponent(companyId)}/website/config`
-    );
-    return res.config || null;
-  } catch (err) {
-    console.warn('Failed to fetch website config:', err);
-    return null;
-  }
+  const res = await apiRequest<{ success: boolean; config: WebsiteConfigRecord | null }>(
+    `/api/companies/${encodeURIComponent(companyId)}/website/config`
+  );
+  if (res.success !== true || (res.config !== null && (!res.config || res.config.company_id !== companyId))) throw new Error('Website configuration was not confirmed');
+  return res.config;
 }
 
 export async function saveWebsiteConfigApi(
@@ -1347,6 +1345,7 @@ export async function saveWebsiteConfigApi(
       body: JSON.stringify(config),
     }
   );
+  if (res.success !== true || !res.config || res.config.company_id !== companyId) throw new Error('Website save was not confirmed');
   return res.config;
 }
 
