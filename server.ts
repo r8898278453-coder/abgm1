@@ -6750,15 +6750,15 @@ app.post('/api/companies/:id/domains', async (req, res) => {
       return;
     }
 
-    const cleanDomain = domain.toLowerCase().trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     const newDomain = await createCustomDomain({
       company_id: companyId,
-      domain: cleanDomain,
+      domain,
     });
 
     res.status(201).json({ success: true, domain: newDomain });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to add custom domain' });
+    const status = err?.statusCode === 400 || err?.statusCode === 409 ? err.statusCode : 500;
+    res.status(status).json({ success: false, error: status === 500 ? 'Failed to add custom domain' : err.message });
   }
 });
 
