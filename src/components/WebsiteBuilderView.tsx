@@ -60,6 +60,8 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
   const [verificationFeedback, setVerificationFeedback] = useState<{ [domainId: string]: string }>({});
 
   // Website Config State
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [domainsLoaded, setDomainsLoaded] = useState(false);
   const [websiteConfig, setWebsiteConfig] = useState<WebsiteConfigRecord | null>(null);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [configSuccessMsg, setConfigSuccessMsg] = useState(false);
@@ -103,8 +105,10 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
     try {
       const data = await fetchCompanyDomainsApi(companyId);
       setDomains(data);
+      setDomainsLoaded(true);
     } catch (err) {
-      console.warn('Failed to load domains:', err);
+      setDomainsLoaded(false);
+      setActionError('Domain list could not be loaded. Reopen the website builder to retry.');
     }
   };
 
@@ -115,24 +119,26 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
         setWebsiteConfig(cfg);
         if (cfg.primary_color) setPrimaryColor(cfg.primary_color);
         if (cfg.secondary_color) setSecondaryColor(cfg.secondary_color);
-        if (cfg.tagline) setTagline(cfg.tagline);
-        if (cfg.hero_title) setHeroTitle(cfg.hero_title);
-        if (cfg.hero_subtitle) setHeroSubtitle(cfg.hero_subtitle);
-        if (cfg.meta_description) setMetaDesc(cfg.meta_description);
-        if (cfg.keywords) setKeywords(cfg.keywords);
-        if (cfg.google_analytics_id) setGoogleAnalyticsId(cfg.google_analytics_id);
+        setTagline(cfg.tagline ?? '');
+        setHeroTitle(cfg.hero_title ?? '');
+        setHeroSubtitle(cfg.hero_subtitle ?? '');
+        setMetaDesc(cfg.meta_description ?? '');
+        setKeywords(cfg.keywords ?? '');
+        setGoogleAnalyticsId(cfg.google_analytics_id ?? '');
         if (cfg.enable_whatsapp_cta !== undefined) setEnableWhatsAppCta(cfg.enable_whatsapp_cta);
         if (cfg.enable_direct_call_cta !== undefined) setEnableDirectCallCta(cfg.enable_direct_call_cta);
         if (cfg.enable_inquiry_form !== undefined) setEnableInquiryForm(cfg.enable_inquiry_form);
       }
+      setConfigLoaded(true);
     } catch (err) {
-      console.warn('Failed to load website config:', err);
+      setConfigLoaded(false);
+      setActionError('Website configuration could not be loaded. Reopen the website builder to retry.');
     }
   };
 
   const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newDomainInput.trim()) return;
+    if (!domainsLoaded || !newDomainInput.trim() || isAddingDomain) return;
     setIsAddingDomain(true);
     setActionError(null);
     try {
@@ -156,7 +162,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
         ...prev,
         [domainId]: result.verification?.diagnostics || 'Verification check completed.',
       }));
-      await loadDomains();
+      setDomains(prev => prev.map(d => d.id === domainId ? result.domain : d));
     } catch (err: any) {
       setVerificationFeedback((prev) => ({
         ...prev,
@@ -186,6 +192,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
   };
 
   const handleSaveConfig = async () => {
+    if (!configLoaded || isSavingConfig) return;
     setIsSavingConfig(true);
     setConfigSuccessMsg(false);
     setActionError(null);
@@ -275,7 +282,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
   const verifiedDomain = domains.find(d => d.status === 'active' && d.ssl_status === 'active');
   const activeDomain = verifiedDomain?.domain || 'bga.aaditechs.in';
   const liveStorefrontUrl = `/storefront/${companyId}?page=${activePageId}`;
-  const displayUrl = `https://${activeDomain}${currentPage.path === '/' ? '' : currentPage.path}`;
+  const displayUrl = verifiedDomain ? `https://${activeDomain}${currentPage.path === '/' ? '' : currentPage.path}` : `${window.location.origin}${liveStorefrontUrl}`;
 
   const handleCopyUrl = () => {
     navigator.clipboard.writeText(displayUrl).catch(() => {});
@@ -589,7 +596,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
               />
               <button
                 type="submit"
-                disabled={isAddingDomain || !newDomainInput.trim()}
+                disabled={!domainsLoaded || isAddingDomain || !newDomainInput.trim()}
                 className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-2xl shadow-xs transition flex items-center justify-center gap-2"
               >
                 <Plus className="w-4 h-4" />
@@ -886,7 +893,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
           <div className="pt-4 border-t border-slate-100 flex justify-end">
             <button
               onClick={handleSaveConfig}
-              disabled={isSavingConfig}
+              disabled={!configLoaded || isSavingConfig}
               className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-2xl shadow-xs transition"
             >
               {isSavingConfig ? 'Saving Settings...' : 'Save Configuration'}
