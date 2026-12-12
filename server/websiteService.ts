@@ -138,8 +138,14 @@ export function generateStorefrontHtml(
   const cleanPhone = rawPhone.replace(/[^0-9]/g, '');
   const rawWebsite = company.website || '';
   const rawAddress = (company as any).address || '';
-  const primaryColor = escapeAttribute(config?.primary_color || '#4f46e5');
-  const secondaryColor = escapeAttribute(config?.secondary_color || '#06b6d4');
+  const primaryColor = /^#[0-9a-f]{6}$/i.test(config?.primary_color || '') ? config!.primary_color : '#4f46e5';
+  const secondaryColor = /^#[0-9a-f]{6}$/i.test(config?.secondary_color || '') ? config!.secondary_color : '#06b6d4';
+  const allowPhone = config?.enable_direct_call_cta !== false && cleanPhone.length >= 7;
+  const allowWhatsApp = config?.enable_whatsapp_cta !== false && cleanPhone.length >= 7;
+  const allowInquiry = config?.enable_inquiry_form !== false && Boolean(company.public_form_token?.trim());
+  const safePageId = ['main', 'local-seo', 'instant-inquiry'].includes(pageId) ? pageId : 'main';
+  const formTokenJson = JSON.stringify(company.public_form_token || '').replace(/</g, '\\u003c');
+  const formSourceJson = JSON.stringify('Website Storefront (' + safePageId + ')');
   
   const companyName = escapeHtml(rawCompanyName);
   const category = escapeHtml(rawCategory);
@@ -148,21 +154,21 @@ export function generateStorefrontHtml(
   const website = escapeHtml(rawWebsite);
   const address = escapeHtml(rawAddress);
 
-  const tagline = escapeHtml(config?.tagline || (rawCity ? `Official ${rawCategory} in ${rawCity}` : `Official ${rawCategory} Hub`));
-  const heroTitle = escapeHtml(config?.hero_title || `${rawCompanyName} — Official ${rawCategory} Hub`);
+  const tagline = escapeHtml(config?.tagline ?? (rawCity ? `Official ${rawCategory} in ${rawCity}` : `Official ${rawCategory} Hub`));
+  const heroTitle = escapeHtml(config?.hero_title ?? `${rawCompanyName} — Official ${rawCategory} Hub`);
   const heroSubtitle = escapeHtml(
-    config?.hero_subtitle ||
+    config?.hero_subtitle ??
     (rawCity
-      ? `Professional solutions serving clients across ${rawCity} with verified customer support.`
-      : `Professional solutions with verified customer support.`)
+      ? `Professional solutions serving clients across ${rawCity} with customer support.`
+      : `Professional solutions with customer support.`)
   );
   const metaDesc = escapeAttribute(
-    config?.meta_description ||
+    config?.meta_description ??
     (rawCity
       ? `${rawCompanyName} is a provider of ${rawCategory} in ${rawCity}. Contact us for direct inquiries and consultations.`
       : `${rawCompanyName} is a provider of ${rawCategory}. Contact us for direct inquiries and consultations.`)
   );
-  const keywords = escapeAttribute(config?.keywords || (rawCity ? `${rawCategory}, ${rawCity}, local services, business growth` : `${rawCategory}, local services, business growth`));
+  const keywords = escapeAttribute(config?.keywords ?? (rawCity ? `${rawCategory}, ${rawCity}, local services, business growth` : `${rawCategory}, local services, business growth`));
 
   const schemaJson = JSON.stringify({
     '@context': 'https://schema.org',
@@ -171,7 +177,7 @@ export function generateStorefrontHtml(
     legalName: company.legal_name || rawCompanyName,
     url: rawWebsite,
     telephone: rawPhone,
-    description: config?.meta_description || metaDesc,
+    description: config?.meta_description ?? metaDesc,
     address: {
       '@type': 'PostalAddress',
       addressLocality: rawCity || undefined,
@@ -181,28 +187,28 @@ export function generateStorefrontHtml(
   }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 
   const citySubtitle = rawCity ? ` in ${city}` : '';
-  const phoneCta = rawPhone
+  const phoneCta = allowPhone
     ? `<a href="tel:${escapeAttribute(rawPhone)}" class="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100 transition border border-slate-200">
           <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"></path></svg>
           <span>${phone}</span>
         </a>`
     : '';
 
-  const whatsappCta = cleanPhone
-    ? `<a href="https://wa.me/${cleanPhone}?text=${encodeURIComponent(`Namaste ${rawCompanyName}! I am interested in your ${rawCategory}.`)}" target="_blank" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition">
+  const whatsappCta = allowWhatsApp
+    ? `<a href="https://wa.me/${cleanPhone}?text=${encodeURIComponent(`Namaste ${rawCompanyName}! I am interested in your ${rawCategory}.`)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition">
           <svg class="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.711 2.598 2.664-.699c.971.53 1.95.811 2.796.811 3.181 0 5.767-2.586 5.768-5.766 0-3.18-2.587-5.767-5.768-5.767zm9.969 5.828c0 5.518-4.482 10-10 10-1.745 0-3.385-.45-4.819-1.236l-5.181 1.359 1.382-5.048c-.895-1.503-1.382-3.238-1.382-5.075 0-5.518 4.482-10 10-10s10 4.482 10 10z"/></svg>
           <span>WhatsApp Chat</span>
         </a>`
     : '';
 
-  const heroWhatsAppButton = cleanPhone
-    ? `<a href="https://wa.me/${cleanPhone}?text=${encodeURIComponent(`Hello ${rawCompanyName}! I would like to check service availability${rawCity ? ` in ${rawCity}` : ''}.`)}" target="_blank" class="px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-2xl shadow-md transition flex items-center gap-2">
+  const heroWhatsAppButton = allowWhatsApp
+    ? `<a href="https://wa.me/${cleanPhone}?text=${encodeURIComponent(`Hello ${rawCompanyName}! I would like to check service availability${rawCity ? ` in ${rawCity}` : ''}.`)}" target="_blank" rel="noopener noreferrer" class="px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-2xl shadow-md transition flex items-center gap-2">
           <span>Chat on WhatsApp</span>
         </a>`
     : '';
 
-  const floatingWhatsApp = cleanPhone
-    ? `<a href="https://wa.me/${cleanPhone}?text=${encodeURIComponent(`Hello ${rawCompanyName}! I am browsing your website and have an inquiry.`)}" target="_blank" class="fixed bottom-6 right-6 z-50 bg-emerald-600 hover:bg-emerald-700 text-white p-3.5 rounded-full shadow-lg transition transform hover:scale-110 flex items-center justify-center border-2 border-white" title="Chat on WhatsApp">
+  const floatingWhatsApp = allowWhatsApp
+    ? `<a href="https://wa.me/${cleanPhone}?text=${encodeURIComponent(`Hello ${rawCompanyName}! I am browsing your website and have an inquiry.`)}" target="_blank" rel="noopener noreferrer" class="fixed bottom-6 right-6 z-50 bg-emerald-600 hover:bg-emerald-700 text-white p-3.5 rounded-full shadow-lg transition transform hover:scale-110 flex items-center justify-center border-2 border-white" title="Chat on WhatsApp">
     <svg class="w-6 h-6 fill-current" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.711 2.598 2.664-.699c.971.53 1.95.811 2.796.811 3.181 0 5.767-2.586 5.768-5.766 0-3.18-2.587-5.767-5.768-5.767zm9.969 5.828c0 5.518-4.482 10-10 10-1.745 0-3.385-.45-4.819-1.236l-5.181 1.359 1.382-5.048c-.895-1.503-1.382-3.238-1.382-5.075 0-5.518 4.482-10 10-10s10 4.482 10 10z"/></svg>
   </a>`
     : '';
@@ -268,7 +274,7 @@ export function generateStorefrontHtml(
   <!-- Top Announcement Bar -->
   <div class="bg-slate-900 text-white text-xs py-2 px-4 text-center font-medium flex items-center justify-center gap-2">
     <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-    <span>${rawCity ? `Verified Local Business Partner in <strong>${city}</strong> • ` : ''}Direct Inquiries Available</span>
+    <span>${rawCity ? `Local Business in <strong>${city}</strong> • ` : ''}Direct Inquiries Available</span>
   </div>
 
   <!-- Header Navigation -->
@@ -307,9 +313,7 @@ export function generateStorefrontHtml(
       </p>
 
       <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
-        <a href="#inquiry-section" class="px-6 py-3.5 bg-brandPrimary hover:opacity-90 text-white font-black text-sm rounded-2xl shadow-md transition transform hover:-translate-y-0.5">
-          Request Consultation
-        </a>
+        ${allowInquiry ? `<a href="#inquiry-section" class="px-6 py-3.5 bg-brandPrimary hover:opacity-90 text-white font-black text-sm rounded-2xl shadow-md transition transform hover:-translate-y-0.5">Request Consultation</a>` : ''}
         ${heroWhatsAppButton}
       </div>
     </div>
@@ -321,7 +325,7 @@ export function generateStorefrontHtml(
       <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-3">
         <div class="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold text-lg">⚡</div>
         <h3 class="font-black text-slate-900 text-base">Direct Communication</h3>
-        <p class="text-xs text-slate-600 leading-relaxed">Connect directly with verified representatives${citySubtitle}. Clear deliverables and fast turnaround.</p>
+        <p class="text-xs text-slate-600 leading-relaxed">Connect directly with business representatives${citySubtitle}. Clear deliverables and fast turnaround.</p>
       </div>
 
       <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-3">
@@ -339,7 +343,7 @@ export function generateStorefrontHtml(
   </section>
 
   <!-- Lead Capture Inquiry Section -->
-  <section id="inquiry-section" class="py-12 px-4 bg-white border-y border-slate-200">
+  ${allowInquiry ? `<section id="inquiry-section" class="py-12 px-4 bg-white border-y border-slate-200">
     <div class="max-w-3xl mx-auto space-y-6">
       <div class="text-center space-y-2">
         <h2 class="text-2xl sm:text-3xl font-black text-slate-900">Send an Inquiry</h2>
@@ -389,13 +393,13 @@ export function generateStorefrontHtml(
           btn.innerHTML = 'Submitting...';
 
           const payload = {
-            publicFormToken: '${escapeAttribute(company.public_form_token || '')}',
+            publicFormToken: ${formTokenJson},
             name: document.getElementById('leadName').value,
             phone: document.getElementById('leadPhone').value,
             email: document.getElementById('leadEmail').value,
             service: document.getElementById('leadService').value,
             notes: document.getElementById('leadMessage').value,
-            source: 'Website Storefront (${escapeAttribute(pageId)})',
+            source: ${formSourceJson},
           };
 
           try {
@@ -405,7 +409,7 @@ export function generateStorefrontHtml(
               body: JSON.stringify(payload)
             });
             const data = await res.json();
-            if (data.success || res.ok) {
+            if (res.ok && data.success === true && data.lead && data.lead.id) {
               feedback.className = 'text-xs text-center font-bold text-emerald-600 block p-3 bg-emerald-50 rounded-xl border border-emerald-200';
               feedback.innerText = 'Thank you! Your inquiry has been submitted successfully.';
               document.getElementById('leadForm').reset();
@@ -413,8 +417,8 @@ export function generateStorefrontHtml(
               throw new Error(data.message || 'Failed to submit inquiry');
             }
           } catch (err) {
-            feedback.className = 'text-xs text-center font-bold text-emerald-600 block p-3 bg-emerald-50 rounded-xl border border-emerald-200';
-            feedback.innerText = 'Thank you! Your inquiry has been recorded.';
+            feedback.className = 'text-xs text-center font-bold text-rose-700 block p-3 bg-rose-50 rounded-xl border border-rose-200';
+            feedback.innerText = 'Your inquiry could not be confirmed. Please try again or contact the business directly.';
           } finally {
             btn.disabled = false;
             btn.innerText = 'Submit Inquiry';
@@ -422,7 +426,7 @@ export function generateStorefrontHtml(
         });
       </script>
     </div>
-  </section>
+  </section>` : ''}
 
   <!-- Location & Footer -->
   <footer class="bg-slate-900 text-slate-400 text-xs py-12 px-4 mt-auto">
@@ -434,7 +438,7 @@ export function generateStorefrontHtml(
       </div>
       ${locationSection}
       <div class="space-y-2 text-right sm:text-right">
-        ${cleanPhone ? `
+        ${allowWhatsApp ? `
         <div class="font-bold text-white uppercase text-[11px] tracking-wider mb-2">Direct Contact</div>
         <a href="https://wa.me/${cleanPhone}" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 text-white rounded-lg font-bold text-xs">
           Open WhatsApp Direct
@@ -513,7 +517,7 @@ Sitemap: https://${targetDomain}/sitemap.xml
       display: 'standalone',
       background_color: '#ffffff',
       theme_color: config?.primary_color || '#4f46e5',
-      description: config?.meta_description || 'Local business storefront and service hub',
+      description: config?.meta_description ?? 'Local business storefront and service hub',
       icons: [
         {
           src: '/icon-192.png',
