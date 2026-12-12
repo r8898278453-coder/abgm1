@@ -429,6 +429,14 @@ async function main() {
       const replay = await createCustomDomain({ company_id: company.id, domain: domain.domain });
       assert.strictEqual(replay.id, domain.id);
       assert.strictEqual(replay.dns_txt_record, domain.dns_txt_record);
+      const foreign = await createCompany({ user_id: owner.id, name: 'Domain Conflict Regression',
+        category: 'Testing', city: 'Pune' });
+      await assert.rejects(() => createCustomDomain({ company_id: foreign.id, domain: domain.domain.toUpperCase() + '.' }),
+        (err: any) => err.statusCode === 409 && err.message === 'CUSTOM_DOMAIN_ALREADY_REGISTERED');
+      await assert.rejects(() => createCustomDomain({ company_id: company.id, domain: 'example.test/path' }),
+        (err: any) => err.statusCode === 400);
+      const normalized = await createCustomDomain({ company_id: company.id, domain: 'https://' + domain.domain.toUpperCase() + './' });
+      assert.strictEqual(normalized.id, domain.id);
       assert.strictEqual(await updateCustomDomainStatus(domain.id, 'active', 'provisioning', 'foreign_tenant'), null);
       const updated = await updateCustomDomainStatus(domain.id, 'active', 'provisioning', company.id);
       assert.strictEqual(updated?.status, 'active');
