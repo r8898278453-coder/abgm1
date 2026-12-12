@@ -451,6 +451,32 @@ async function main() {
     }
   });
 
+  await runTest('Website configuration partial saves preserve identity and tenant-specific settings', async () => {
+    const suffix = Date.now().toString(36);
+    const owner = await createUser({
+      email: `web_config_${suffix}@example.test`, password: 'WebsiteRegression123!',
+      full_name: 'Website Regression', role: 'owner',
+    });
+    const company = await createCompany({ user_id: owner.id, name: 'Website Config Regression',
+      category: 'Testing', city: 'Pune' });
+    const foreign = await createCompany({ user_id: owner.id, name: 'Other Website Config Regression',
+      category: 'Testing', city: 'Pune' });
+    assert.strictEqual(await getWebsiteConfigByCompany(company.id), null);
+    const initial = await upsertWebsiteConfig({ company_id: company.id, tagline: 'Original',
+      hero_title: 'Preserve title', pages_json: '{"pages":[]}', enable_inquiry_form: true });
+    const other = await upsertWebsiteConfig({ company_id: foreign.id, id: initial.id, tagline: 'Other tenant' });
+    assert.notStrictEqual(other.id, initial.id);
+    const changed = await upsertWebsiteConfig({ company_id: company.id, id: other.id,
+      tagline: '', enable_inquiry_form: false });
+    assert.strictEqual(changed.id, initial.id);
+    assert.strictEqual(changed.tagline, '');
+    assert.strictEqual(changed.enable_inquiry_form, false);
+    assert.strictEqual(changed.hero_title, 'Preserve title');
+    assert.strictEqual(changed.pages_json, '{"pages":[]}');
+    assert.strictEqual((await getWebsiteConfigByCompany(foreign.id))?.tagline, 'Other tenant');
+    assert.strictEqual((await getWebsiteConfigByCompany(company.id))?.tagline, '');
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
