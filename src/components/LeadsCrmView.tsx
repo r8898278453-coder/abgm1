@@ -23,13 +23,12 @@ import { LeadItem } from '../types';
 import {
   apiRequest,
   sendWhatsAppMessageApi,
-  getWhatsAppStatusApi,
   createPaymentLinkApi,
 } from '../services/authService';
 
 interface LeadsCrmViewProps {
   leads: LeadItem[];
-  onUpdateLeadStage: (leadId: string, stage: LeadItem['stage']) => void;
+  onUpdateLeadStage: (leadId: string, stage: LeadItem['stage']) => Promise<void>;
   onLeadAdded?: (newLead: LeadItem) => void;
   companyId?: string;
 }
@@ -45,11 +44,14 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
   const [filterStage, setFilterStage] = useState<string>('all');
   const [dispatchNotice, setDispatchNotice] = useState<string | null>(null);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
+  const [isUpdatingStage, setIsUpdatingStage] = useState(false);
 
   React.useEffect(() => {
     if ((!selectedLead || !leads.some((l) => l.id === selectedLead.id)) && leads.length > 0) {
       setSelectedLead(leads[0]);
       setReplyDraft(leads[0]?.aiSuggestedReply || '');
+    } else if (selectedLead && leads.some(l => l.id === selectedLead.id)) {
+      setSelectedLead(leads.find(l => l.id === selectedLead.id));
     } else if (leads.length === 0) {
       setSelectedLead(undefined);
       setReplyDraft('');
@@ -81,49 +83,40 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
     setGeneratedPaymentLink(null);
   };
 
+  const changeStage = async (leadId: string, stage: LeadItem['stage']) => {
+    setIsUpdatingStage(true);
+    setDispatchError(null);
+    try {
+      await onUpdateLeadStage(leadId, stage);
+      setSelectedLead(prev => prev?.id === leadId ? { ...prev, stage } : prev);
+    } catch (err: any) {
+      setDispatchError(err?.message || 'Lead stage update failed.');
+    } finally {
+      setIsUpdatingStage(false);
+    }
+  };
+
   const handleSendWhatsApp = async (lead: LeadItem) => {
     let cleanPhone = (lead.phone || '').replace(/[^0-9]/g, '');
-    if (cleanPhone.length === 10) {
-      cleanPhone = `91${cleanPhone}`;
-    }
-
+    if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
     const messageText = replyDraft || lead.aiSuggestedReply || '';
+    if (!cleanPhone || !messageText.trim() || !companyId) return;
     setIsSendingWhatsApp(true);
-
+    setDispatchNotice(null);
+    setDispatchError(null);
     try {
-      // Call official WhatsApp Cloud API backend dispatcher
-      const res = await sendWhatsAppMessageApi({
-        to: cleanPhone,
-        message: messageText,
-        companyId,
-      });
-
-      if (res.success && res.method === 'meta_cloud_api') {
-        setDispatchNotice(`✓ Dispatched via Meta WhatsApp Cloud API (Message ID: ${res.messageId}) to ${cleanPhone}! Stage set to Contacted.`);
-      } else if (res.waLink) {
-        window.open(res.waLink, '_blank', 'noopener,noreferrer');
-        setDispatchNotice(`✓ WhatsApp opened with personalized quotation for ${lead.name} (${lead.phone}). Stage set to Contacted.`);
+      const res = await sendWhatsAppMessageApi({ to: cleanPhone, message: messageText, companyId });
+      if (res.success && res.method === 'meta_cloud_api' && res.messageId) {
+        setDispatchNotice('WhatsApp provider accepted the message.');
+        if (lead.stage === 'new') await changeStage(lead.id, 'contacted');
       } else {
-        const fallbackUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(messageText)}`;
-        window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
-        setDispatchNotice(`✓ WhatsApp opened for ${lead.name}. Stage set to Contacted.`);
-      }
-
-      // Update state to contacted
-      if (lead.stage === 'new') {
-        onUpdateLeadStage(lead.id, 'contacted');
-        apiRequest(`/api/leads/${lead.id}/stage`, {
-          method: 'PATCH',
-          body: JSON.stringify({ stage: 'contacted' }),
-        }).catch(() => {});
+        window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(messageText)}`, '_blank', 'noopener,noreferrer');
+        setDispatchNotice('WhatsApp draft opened. Send manually; lead stage unchanged.');
       }
     } catch (err: any) {
-      const fallbackUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(messageText)}`;
-      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
-      setDispatchNotice(`✓ WhatsApp direct link opened for ${lead.name}.`);
+      setDispatchError(err?.message || 'WhatsApp dispatch could not be confirmed.');
     } finally {
       setIsSendingWhatsApp(false);
-      setTimeout(() => setDispatchNotice(null), 8000);
     }
   };
 
@@ -161,7 +154,9 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
 
   const handleCreateLeadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLeadName.trim() || !newLeadPhone.trim()) return;
+    if (!companyId || !newLeadName.trim() || !newLeadPhone.trim()) return;
+    setDispatchError(null);
+    setDispatchNotice(null);
 
     setIsSubmittingLead(true);
     try {
@@ -180,7 +175,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
         body: JSON.stringify(payload),
       });
 
-      if (data && data.lead) {
+      if (data?.success === true && data.lead?.id && data.lead.company_id === companyId) {
         const createdLead: LeadItem = {
           id: data.lead.id,
           name: data.lead.name,
@@ -188,13 +183,13 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
           serviceRequested: data.lead.service,
           date: 'Just now',
           source: 'Website',
-          intentScore: data.lead.intent_score,
-          stage: 'new',
+          intentScore: typeof data.lead.intent_score === 'number' ? data.lead.intent_score : null,
+          stage: data.lead.stage,
           notes: data.lead.company,
           aiSuggestedReply: data.lead.ai_suggested_reply,
         };
         setSelectedLead(createdLead);
-        setReplyDraft(createdLead.aiSuggestedReply);
+        setReplyDraft(createdLead.aiSuggestedReply || '');
         if (onLeadAdded) {
           onLeadAdded(createdLead);
         }
@@ -204,40 +199,12 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
         setNewLeadPhone('');
         setNewLeadService('');
         setNewLeadBudget('');
-        setDispatchNotice(`✓ New lead successfully recorded in Database & notified on Telegram!`);
-
-        // Check if WhatsApp integration is active for this company and auto-dispatch suggested reply
-        const leadPhone = data.lead.phone;
-        const suggestedReply = data.lead.ai_suggested_reply || data.lead.aiSuggestedReply;
-        if (leadPhone && suggestedReply) {
-          getWhatsAppStatusApi(companyId)
-            .then(async (status) => {
-              if (status?.configured) {
-                const waRes = await sendWhatsAppMessageApi({
-                  to: leadPhone,
-                  message: suggestedReply,
-                  companyId,
-                });
-                if (waRes?.success) {
-                  onUpdateLeadStage(data.lead.id, 'contacted');
-                  apiRequest(`/api/leads/${data.lead.id}/stage`, {
-                    method: 'PATCH',
-                    body: JSON.stringify({ stage: 'contacted' }),
-                  }).catch(() => {});
-                  setDispatchNotice(
-                    `✓ Lead recorded, notified on Telegram, & automated WhatsApp reply dispatched to ${leadPhone}!`
-                  );
-                }
-              }
-            })
-            .catch(() => {
-              // Skip silently if WhatsApp check or send fails
-            });
-        }
+        setDispatchNotice('Lead saved successfully.');
+      } else {
+        throw new Error('Lead creation was not confirmed.');
       }
-    } catch {
-      setDispatchNotice(`✓ Lead logged into active pipeline.`);
-      setIsAddLeadModalOpen(false);
+    } catch (err: any) {
+      setDispatchError(err?.message || 'Lead could not be saved. Please retry.');
     } finally {
       setIsSubmittingLead(false);
     }
@@ -376,7 +343,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                               : 'bg-slate-200 text-slate-700'
                           }`}
                         >
-                          Intent: {lead.intentScore}%
+                          Intent: {lead.intentScore == null ? 'Unavailable' : lead.intentScore + '%'}
                         </span>
                         <div className="text-[10px] text-slate-400 uppercase font-bold mt-1">
                           Stage: {lead.stage}
@@ -417,7 +384,8 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                   <span className="text-slate-500 font-bold">Stage:</span>
                   <select
                     value={selectedLead.stage}
-                    onChange={(e) => onUpdateLeadStage(selectedLead.id, e.target.value as any)}
+                    disabled={isUpdatingStage}
+                    onChange={(e) => void changeStage(selectedLead.id, e.target.value as LeadItem['stage'])}
                     className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 uppercase focus:outline-none focus:border-indigo-500 shadow-2xs"
                   >
                     {stages.map((s) => (
