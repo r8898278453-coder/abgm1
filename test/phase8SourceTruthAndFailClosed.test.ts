@@ -2085,7 +2085,7 @@ async function main() {
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
-    const end = source.indexOf('  const handleUpdateLeadStage', start);
+    const end = source.indexOf('  // Reload persisted scheduler/provider outcomes', start);
     assert.ok(start >= 0 && end > start);
     const handlers = source.slice(start, end)
       .replaceAll(': string', '')
@@ -2212,6 +2212,40 @@ async function main() {
     }
   });
 
+  await runTest('Post refresh accepts authoritative empty lists and discards stale responses', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const handleRefreshContentPosts');
+    const end = source.indexOf('  const leadCallbackGeneration', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('(): Promise<boolean>', '()');
+    const make = new Function('env',
+      'const {activeCompanyId,isCurrentPostWorkspace,postRefreshGeneration,contentPostsRevision,fetchCompanyPosts,setContentPosts}=env;\n' +
+      code + '\nreturn handleRefreshContentPosts;');
+    for (const mode of ['confirmed', 'empty', 'workspace', 'revision', 'generation', 'failure']) {
+      let writes = 0;
+      let current = true;
+      const generation = { current: 0 };
+      const revision = { current: 0 };
+      const incoming = mode === 'empty' ? [] : [{ id: 'p1', status: 'published' }];
+      const handle = make({
+        activeCompanyId: 'c1', isCurrentPostWorkspace: () => current,
+        postRefreshGeneration: generation, contentPostsRevision: revision,
+        fetchCompanyPosts: async (companyId: string) => {
+          assert.equal(companyId, 'c1');
+          if (mode === 'workspace') current = false;
+          if (mode === 'revision') revision.current++;
+          if (mode === 'generation') generation.current++;
+          if (mode === 'failure') throw new Error('refresh failed');
+          return incoming;
+        },
+        setContentPosts: (posts: unknown[]) => { writes++; assert.deepEqual(posts, incoming); },
+      });
+      const expected = mode === 'confirmed' || mode === 'empty';
+      assert.equal(await handle(), expected);
+      assert.equal(writes, expected ? 1 : 0);
+    }
+  });
+
   await runTest('Review approval and creation callbacks require server-confirmed results and current workspace', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const reviewCallbackGeneration =');
@@ -2273,9 +2307,10 @@ async function main() {
     assert.equal(t.reviews().length, 2);
     assert.equal(t.reviews()[0].author, 'updated');
     assert.equal(t.reviews()[1].replied, true);
-    t.handlers.handleAddNewPost({ id: 'post_1', title: 'one' });
-    t.handlers.handleAddNewPost({ id: 'post_1', title: 'two' });
-    assert.deepEqual(t.posts(), [{ id: 'post_1', title: 'two' }]);
+    t.handlers.handleAddNewPost({ id: 'post_1', title: 'one', companyId: 'c1' });
+    t.handlers.handleAddNewPost({ id: 'post_1', title: 'two', companyId: 'c1' });
+    t.handlers.handleAddNewPost({ id: 'foreign', title: 'wrong', companyId: 'c2' });
+    assert.deepEqual(t.posts(), [{ id: 'post_1', title: 'two', companyId: 'c1' }]);
 
     t = setup();
     t.generation.current++;
