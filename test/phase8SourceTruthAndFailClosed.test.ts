@@ -2593,6 +2593,67 @@ async function main() {
 
   });
 
+  await runTest('Audit remediation navigation opens only known local tools and ignores unmounted responses', async () => {
+    const source = readFileSync(new URL('../src/components/AuditView.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('export function getAuditActionDestination');
+    const end = source.indexOf('interface AuditViewProps', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('export function', 'function')
+      .replaceAll(': string', '').replace(': NavigationTab | null', '')
+      .replace(': [string, NavigationTab][]', '');
+    const destination = new Function(code + '\nreturn getAuditActionDestination;')();
+    for (const [issue, tab] of [
+      ['gmb_unlinked', 'integrations'], ['reviews_unreplied', 'reviews'],
+      ['reviews_low_rating', 'reviews'], ['seo_outside_3pack', 'local_seo'],
+      ['seo_perimeter_drop', 'local_seo'], ['content_no_scheduled', 'calendar'],
+      ['leads_uncontacted', 'leads'], ['website_missing', 'website'],
+    ]) assert.equal(destination('aud_' + issue + '_c1', 'c1'), tab);
+    assert.equal(destination('aud_reviews_unreplied_c2', 'c1'), null);
+    assert.equal(destination('aud_gmb_verified_c1', 'c1'), null);
+    assert.equal(destination('aud_unknown_c1', 'c1'), null);
+    assert.equal(destination('aud_gmb_unlinked_', ''), null);
+
+    const handlerStart = source.indexOf('  const openRemediationWorkspace');
+    const handlerEnd = source.indexOf('  const safeAuditItems', handlerStart);
+    assert.ok(handlerStart >= 0 && handlerEnd > handlerStart);
+    const handlers = source.slice(handlerStart, handlerEnd)
+      .replaceAll(': AuditItem', '').replaceAll('useState<string | null>', 'useState')
+      .replaceAll(/apiRequest<\{[^}]+\}>/g, 'apiRequest');
+    const make = new Function('env',
+      'const {auditMounted,companyId,onNavigate,auditRequestInFlight,getAuditActionDestination,useState,setFixingItemId,setIsScanning,apiRequest,onRescanAudit}=env;\n' +
+      handlers + '\nreturn {openRemediationWorkspace,handleFix,handleRescan};');
+    for (const mode of ['navigate', 'resolved', 'busy', 'unmounted', 'foreign', 'scan unmounted', 'fix unmounted', 'scan confirmed', 'fix confirmed']) {
+      const navigated: string[] = [];
+      let updates = 0;
+      let calls = 0;
+      const auditMounted = { current: mode !== 'unmounted' };
+      const item = { id: 'aud_reviews_unreplied_' + (mode === 'foreign' ? 'c2' : 'c1'), resolved: mode === 'resolved' };
+      const h = make({
+        auditMounted, companyId: 'c1', onNavigate: (tab: string) => navigated.push(tab),
+        auditRequestInFlight: { current: mode === 'busy' },
+        getAuditActionDestination: destination, useState: () => [null, () => {}],
+        setFixingItemId: () => {}, setIsScanning: () => {},
+        apiRequest: async () => {
+          calls++;
+          if (mode.endsWith('unmounted')) auditMounted.current = false;
+          return { success: true, companyId: 'c1', auditId: item.id, status: 'MANUAL_ACTION_REQUIRED',
+            auditItems: [{ ...item, resolved: false }], message: 'Action requested.' };
+        },
+        onRescanAudit: () => { updates++; },
+      });
+      if (mode.startsWith('scan')) await h.handleRescan();
+      else if (mode.startsWith('fix')) await h.handleFix(item);
+      else h.openRemediationWorkspace(item);
+      assert.deepEqual(navigated, mode === 'navigate' ? ['reviews'] : []);
+      assert.equal(calls, mode.startsWith('scan') || mode.startsWith('fix') ? 1 : 0);
+      assert.equal(updates, mode.endsWith('confirmed') ? 1 : 0);
+    }
+    assert.ok(source.includes('onClick={() => openRemediationWorkspace(item)}'));
+    assert.ok(source.includes('Record action request'));
+    assert.ok(source.includes('item.recommendation'));
+    assert.ok(source.includes('No audit results recorded here yet'));
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
