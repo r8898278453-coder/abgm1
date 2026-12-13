@@ -555,35 +555,35 @@ export async function deleteInternalCampaignApi(id: string, companyId?: string):
 }
 
 export async function getExternalAdCampaignsApi(companyId?: string): Promise<ExternalAdCampaign[]> {
-  try {
-    const url = companyId ? `/api/campaigns/external?company_id=${encodeURIComponent(companyId)}` : '/api/campaigns/external';
-    const res = await apiRequest<{ success: boolean; campaigns: any[] }>(url);
-    if (res.success && Array.isArray(res.campaigns)) {
-      return res.campaigns.map((c) => ({
-        id: c.id,
-        companyId: c.company_id,
-        internalCampaignId: c.internal_campaign_id || null,
-        provider: c.provider,
-        externalCampaignId: c.external_campaign_id,
-        name: c.name,
-        status: c.status,
-        fetchedAt: c.fetched_at,
-        spend: c.spend !== null ? Number(c.spend) : 'UNAVAILABLE',
-        impressions: c.impressions !== null ? Number(c.impressions) : 'UNAVAILABLE',
-        clicks: c.clicks !== null ? Number(c.clicks) : 'UNAVAILABLE',
-        conversions: c.conversions !== null ? Number(c.conversions) : 'UNAVAILABLE',
-        conversionTrackingStatus: c.conversion_tracking_status || 'UNAVAILABLE',
-        revenue: c.revenue !== null ? Number(c.revenue) : 'UNAVAILABLE',
-        revenueAttributionStatus: c.revenue_attribution_status || 'UNAVAILABLE',
-        roas: c.roas !== null ? Number(c.roas) : 'UNAVAILABLE',
-        rawMetricsJson: c.raw_metrics_json,
-      }));
-    }
-    return [];
-  } catch (err) {
-    console.warn('Failed to fetch external ad campaigns:', err);
-    return [];
-  }
+  if (!companyId) throw new Error('Select a company first.');
+  const res = await apiRequest<{ success: boolean; companyId: string; campaigns: any[] }>(
+    '/api/campaigns/external?company_id=' + encodeURIComponent(companyId));
+  if (res.success !== true || res.companyId !== companyId || !Array.isArray(res.campaigns) ||
+      res.campaigns.some(c => c.company_id !== companyId)) throw new Error('Ad telemetry scope not confirmed.');
+  const metric = (v: unknown): number | 'UNAVAILABLE' =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 'UNAVAILABLE';
+  return res.campaigns.map(c => {
+    let evidence: any = null;
+    try { evidence = typeof c.raw_metrics_json === 'string' ? JSON.parse(c.raw_metrics_json) : c.raw_metrics_json; } catch {}
+    const row = Array.isArray(evidence?.data) && evidence.data.length === 1 && !evidence.paging?.next ? evidence.data[0] : null;
+    const moneyConfirmed = c.provider === 'meta_ads' && row?.account_currency === 'INR' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(row.date_start || '') && /^\d{4}-\d{2}-\d{2}$/.test(row.date_stop || '') &&
+      row.date_start <= row.date_stop && typeof c.spend === 'number' && Number(row.spend) === c.spend &&
+      row.spend != null && row.spend !== '';
+    const spend = moneyConfirmed ? metric(c.spend) : 'UNAVAILABLE';
+    const revenue = moneyConfirmed && c.revenue_attribution_status === 'VERIFIED' ? metric(c.revenue) : 'UNAVAILABLE';
+    return {
+      id: c.id, companyId: c.company_id, internalCampaignId: c.internal_campaign_id || null,
+      provider: c.provider, externalCampaignId: c.external_campaign_id, name: c.name, status: c.status,
+      fetchedAt: c.fetched_at, spend, impressions: metric(c.impressions), clicks: metric(c.clicks),
+      conversions: c.conversion_tracking_status === 'ACTIVE' ? metric(c.conversions) : 'UNAVAILABLE',
+      conversionTrackingStatus: c.conversion_tracking_status || 'UNAVAILABLE',
+      revenue, revenueAttributionStatus: revenue === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'VERIFIED',
+      roas: typeof spend === 'number' && spend > 0 && typeof revenue === 'number'
+        ? Number((revenue / spend).toFixed(2)) : 'UNAVAILABLE',
+      rawMetricsJson: c.raw_metrics_json,
+    };
+  });
 }
 
 export async function syncExternalAdCampaignsApi(
