@@ -1,5 +1,13 @@
 # Gap Register
 
+## Audit lifecycle evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | 62525eb, 104197f, 5f288f5, 8267bda, 04bc039, 373e8be: retained request history, positive Google setup closure, recurring issue reopening, stale scan protection and history UI | 8/8 isolated lifecycle and 4/4 mocked scan checks passed; full build, database and browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No original task closure claimed. History bounded to 20 events per issue; no separate immutable ledger or automatic closure for other absent issues.
+
 ## Audit and remediation evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
