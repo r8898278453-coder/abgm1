@@ -1,3 +1,4 @@
+import { createPostSchema } from '../server/validation';
 import { resolveAuthSecret, generateAuthToken, verifyAuthToken } from '../server/auth';
 import {
   saveCompanyIntegration,
@@ -171,7 +172,24 @@ async function runPhase1SecurityTests() {
   assert(!isOriginAllowed('https://evil-hacker.com'), 'Malicious external origin must be rejected');
   console.log('  ✅ Test 6 Passed: Hostinger domains and production origins properly validated.');
 
-  console.log('\n🎉 ALL 6 PHASE 1 SECURITY & TENANT ISOLATION TESTS PASSED PERFECTLY!\n');
+  const validated = createPostSchema.parse({
+    companyId: 'workspace_2', campaignId: 'campaign_1',
+    caption: 'Regression post', platforms: ['instagram', 'facebook'],
+    scheduledDate: '2026-12-20', time_slot: '5:30 PM',
+    video_url: 'https://example.invalid/clip.mp4', cta: 'Learn more',
+    reel_script: [{ scene: '1', visual: 'Demo', audio: 'Narration' }],
+    status: 'draft',
+  });
+  assert(validated.companyId === 'workspace_2', 'Explicit workspace survives validation');
+  assert(validated.campaignId === 'campaign_1', 'Campaign survives validation');
+  assert(validated.platforms?.join(',') === 'instagram,facebook', 'Selected platforms survive validation');
+  assert(validated.time_slot === '5:30 PM' && validated.scheduledDate === '2026-12-20', 'Schedule survives validation');
+  assert(validated.video_url?.endsWith('clip.mp4') === true, 'Video survives validation');
+  assert(validated.cta === 'Learn more' && validated.reel_script?.length === 1, 'Creative fields survive validation');
+  assert(!createPostSchema.safeParse({ caption: 'Regression post', platforms: ['unsupported'] }).success, 'Unsupported platform rejected');
+  assert(!createPostSchema.safeParse({ caption: 'Regression post', status: 'published' }).success, 'Direct published creation rejected');
+  console.log('  ✅ Content validation preserves intended fields and rejects invalid states.');
+  console.log('\n🎉 ALL PHASE 1 SECURITY & TENANT ISOLATION TESTS PASSED PERFECTLY!\n');
 }
 
 runPhase1SecurityTests().catch((err) => {
