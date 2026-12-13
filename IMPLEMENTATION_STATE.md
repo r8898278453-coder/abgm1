@@ -1,5 +1,12 @@
 # Implementation State
 
+## 2026-12-14 IST — Calendar source-truth checkpoint (acceptance pending)
+
+- Existing Calendar roster contained hard-coded September/October dates and synthetic published/scheduled states. Replaced it with saved workspace posts and an honest empty state. The template planner creates three future-dated review drafts, not AI-generated or automatically scheduled content; reports confirmed saves and failures separately, skips matching title/date drafts in the loaded workspace, and adds Facebook filtering (9b870c0).
+- Added actual helper-import date rollover and draft-state regression assertions in test/phase5FrontendTruth.test.ts (ddb0d98).
+- Targeted execution against extracted latest committed helper/handler with mocked API dependencies: 8/8 passed (ordinary date, year boundary, leap day, all saves, partial save failure, missing workspace, matching drafts, all saves fail). Full test file, browser rendering, MySQL persistence and TypeScript/build not executed. Deduplication is client-side within loaded posts, not a cross-client database uniqueness guarantee. AI planner integration and scheduler timezone normalization were not implemented here.
+- Original baseline unchanged: 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-002 and GAP-P2-E2E-SYNC evidence updated; no new original task or closure.
+
 ## 2026-12-14 IST — Content publishing and campaign execution checkpoint (acceptance pending)
 
 - Original project tracker baseline reported in the project: **69/93 validated (74.19%), 24 remaining** (10 in progress, 13 planned, 1 blocked). This is a carried-forward baseline, not a new independent audit; no original task is closed by this checkpoint.
