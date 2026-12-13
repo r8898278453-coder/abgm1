@@ -2523,6 +2523,47 @@ async function main() {
     assert.equal(t.notice().type, 'error');
   });
 
+  await runTest('Audit lifecycle is server-owned across settings and score persistence', async () => {
+    const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = server.indexOf("app.put('/api/companies/:id/data',");
+    const end = server.indexOf('\n});', start);
+    const route = server.slice(start, end);
+    assert.ok(start >= 0 && end > start);
+    const mutationStart = route.indexOf('(existingPayload) => {');
+    const mutationEnd = route.indexOf('\n    });', mutationStart);
+    assert.ok(mutationStart >= 0 && mutationEnd > mutationStart);
+    const mutation = route.slice(mutationStart, mutationEnd).replaceAll(': any', '');
+    const make = new Function('clientData', 'company', 'return (' + mutation + '\n});');
+    const auditItems = [
+      { id: 'open', resolved: false, status: 'MANUAL_ACTION_REQUIRED', lifecycleHistory: [{ status: 'OPEN' }] },
+      { id: 'closed', resolved: true, status: 'RESOLVED', resolvedAt: '2026-12-14T00:00:00Z' },
+    ];
+    const existing = { audit_items: auditItems, business: { name: 'Tenant' }, growth_score: { overall: 42 } };
+    const company = { id: 'c1', name: 'Tenant', category: 'Services', city: 'Mumbai' };
+    for (const audit_items of [[], [{ id: 'open', resolved: true }, { id: 'closed', resolved: false }], [{ id: 'injected', resolved: true }], null]) {
+      const saved = make({ audit_items, knowledge_base: { documents: [] } }, company)(existing);
+      assert.deepEqual(saved.audit_items, auditItems);
+      assert.deepEqual(saved.knowledge_base, { documents: [] });
+    }
+    const scoreStart = server.indexOf("app.post('/api/companies/:id/growth-score/recalculate',");
+    const scoreEnd = server.indexOf('\n});', scoreStart);
+    const scoreRoute = server.slice(scoreStart, scoreEnd);
+    assert.ok(scoreStart >= 0 && scoreEnd > scoreStart);
+    const scoreMutation = scoreRoute.match(/mutateCompanyDataPayload\(id, (current => \(\{ \.\.\.current, growth_score: growthPayload \}\))\)/);
+    assert.ok(scoreMutation);
+    const nextScore = { overall: 65 };
+    const scoreSaved = new Function('growthPayload', 'return ' + scoreMutation![1])(nextScore)(existing);
+    assert.deepEqual(scoreSaved.audit_items, auditItems);
+    assert.deepEqual(scoreSaved.growth_score, nextScore);
+    assert.ok(!scoreRoute.includes('saveCompanyDataPayload(id, payload)'));
+    const autoSave = app.slice(app.indexOf('// Debounced auto-save:'), app.indexOf('// Browser exits cannot guarantee'));
+    assert.ok(autoSave.length > 0);
+    assert.ok(!autoSave.includes('audit_items'));
+    assert.ok(!autoSave.includes('auditItems'));
+    assert.ok(app.includes("a.severity === 'critical' && !a.resolved"));
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
