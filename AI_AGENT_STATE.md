@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Audit & Remediation — 2026-12-14 IST
+
+Application commits 4ee4106, 214bae4, ff7f925, 1049aa5, 71e22c1; regression commit 603644e. Next existing phase selected after content/campaign work: audit evidence and confirmed manual remediation requests. 15/15 isolated targeted checks passed. Full build/test, database, browser and live provider acceptance pending. Original baseline remains 69/93; see IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Content save retry — 2026-12-14 IST
 
 Application commits 1528c1f, 295378d, 858dfeb, 640bad5, f8ebcab; regression commit 84b9889. Tenant-scoped keyed save and session-local retry identity implemented. 9/9 isolated mocked checks passed. Full build/test, MySQL concurrency and browser acceptance pending; no persistent client key or deletion tombstone. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
