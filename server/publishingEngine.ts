@@ -251,6 +251,10 @@ async function dispatchPlatformWithRetry(
           lastErrorType = 'TIMEOUT_UNKNOWN';
           lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
           break;
+        } else if (fbRes.status === 'UNKNOWN') {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'Facebook publishing failed: provider outcome unconfirmed; reconciliation required.';
+          break;
         } else {
           const classified = classifyProviderError(fbRes.error || 'Facebook publishing failed');
           lastErrorType = classified.errorType;
@@ -285,6 +289,10 @@ async function dispatchPlatformWithRetry(
         } else if (igRes.success) {
           lastErrorType = 'TIMEOUT_UNKNOWN';
           lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
+          break;
+        } else if (igRes.status === 'UNKNOWN') {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'Instagram publishing failed: provider outcome unconfirmed; reconciliation required.';
           break;
         } else {
           const classified = classifyProviderError(igRes.error || 'Instagram publishing failed');
@@ -328,6 +336,10 @@ async function dispatchPlatformWithRetry(
         } else if (waRes.success) {
           lastErrorType = 'TIMEOUT_UNKNOWN';
           lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
+          break;
+        } else if (waRes.status === 'UNKNOWN') {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'WhatsApp delivery failed: provider outcome unconfirmed; reconciliation required.';
           break;
         } else {
           const classified = classifyProviderError(waRes.error || 'WhatsApp delivery failed');
