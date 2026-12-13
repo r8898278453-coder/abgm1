@@ -3190,7 +3190,7 @@ export async function getInternalCampaigns(companyId?: string): Promise<DbIntern
         'SELECT * FROM internal_campaigns WHERE company_id = ? ORDER BY created_at DESC',
         [companyId]
       );
-      if (Array.isArray(rows) && rows.length > 0) {
+      if (Array.isArray(rows)) {
         return rows.map((r: any) => {
           let channels: string[] = [];
           if (r.channels) {
@@ -3216,18 +3216,32 @@ export async function getInternalCampaigns(companyId?: string): Promise<DbIntern
           };
         });
       }
+      throw new Error('INVALID_INTERNAL_CAMPAIGN_QUERY');
     }
   } catch (err: any) {
     handleDbError('getInternalCampaigns', err);
+    throw err;
   }
 
   assertNotProductionFallback('getInternalCampaigns');
   return inMemoryInternalCampaigns.filter((c) => c.company_id === companyId);
 }
 
+// Internal initiatives currently link only to Meta provider identities.
+async function assertInternalCampaignLink(companyId: string, externalId: string | null | undefined): Promise<void> {
+  if (externalId === undefined || externalId === null) return;
+  if (typeof externalId !== 'string' || !externalId.trim() || externalId.length > 128) throw new Error('INVALID_EXTERNAL_CAMPAIGN_LINK');
+  const records = await getExternalAdCampaigns(companyId);
+  if (!records.some(c => c.company_id === companyId && c.provider === 'meta_ads' && c.external_campaign_id === externalId)) {
+    throw new Error('INVALID_EXTERNAL_CAMPAIGN_LINK');
+  }
+}
+
 export async function createInternalCampaign(
   data: Omit<DbInternalCampaign, 'id' | 'created_at' | 'updated_at'> & { id?: string }
 ): Promise<DbInternalCampaign> {
+  if (!data.company_id) throw new Error('CAMPAIGN_SCOPE_REQUIRED');
+  await assertInternalCampaignLink(data.company_id, data.external_campaign_id);
   const id = data.id || `camp_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const now = new Date().toISOString();
   const campaign: DbInternalCampaign = {
@@ -3266,9 +3280,13 @@ export async function createInternalCampaign(
           campaign.updated_at,
         ]
       );
+      const confirmed = (await getInternalCampaigns(data.company_id)).find(c => c.id === id);
+      if (!confirmed) throw new Error('CAMPAIGN_WRITE_NOT_CONFIRMED');
+      return confirmed;
     }
   } catch (err: any) {
     handleDbError('createInternalCampaign', err);
+    throw err;
   }
 
   assertNotProductionFallback('createInternalCampaign');
@@ -3282,7 +3300,8 @@ export async function updateInternalCampaign(
   companyId?: string
 ): Promise<boolean> {
   const now = new Date().toISOString();
-  let dbSuccess = false;
+  if (!companyId) throw new Error('CAMPAIGN_SCOPE_REQUIRED');
+  await assertInternalCampaignLink(companyId, updates.external_campaign_id);
 
   try {
     const db = await getDbPool();
@@ -3330,36 +3349,39 @@ export async function updateInternalCampaign(
         setValues.push(companyId);
       }
 
-      await db.query(query, setValues);
-      dbSuccess = true;
+      const [result]: any = await db.query(query, setValues);
+      if (result.affectedRows > 0) return true;
+      // MySQL may report zero changed rows for an identical update.
+      const [rows]: any = await db.query('SELECT id FROM internal_campaigns WHERE id = ? AND company_id = ? LIMIT 1', [id, companyId]);
+      return rows.length === 1;
     }
   } catch (err: any) {
     handleDbError('updateInternalCampaign', err);
+    throw err;
   }
 
   assertNotProductionFallback('updateInternalCampaign');
   const existing = inMemoryInternalCampaigns.find((c) => c.id === id && (!companyId || c.company_id === companyId));
   if (existing) {
-    Object.assign(existing, updates, { updated_at: now });
+    const allowed = ['name','objective','status','start_date','end_date','planned_budget','channels','external_campaign_id'] as const;
+    for (const key of allowed) if (updates[key] !== undefined) Object.assign(existing, { [key]: updates[key] });
+    existing.updated_at = now;
     return true;
   }
-  return dbSuccess;
+  return false;
 }
 
 export async function deleteInternalCampaign(id: string, companyId?: string): Promise<boolean> {
-  let dbSuccess = false;
+  if (!companyId) throw new Error('CAMPAIGN_SCOPE_REQUIRED');
   try {
     const db = await getDbPool();
     if (db) {
-      if (companyId) {
-        await db.query('DELETE FROM internal_campaigns WHERE id = ? AND company_id = ?', [id, companyId]);
-      } else {
-        await db.query('DELETE FROM internal_campaigns WHERE id = ?', [id]);
-      }
-      dbSuccess = true;
+      const [result]: any = await db.query('DELETE FROM internal_campaigns WHERE id = ? AND company_id = ?', [id, companyId]);
+      return result.affectedRows > 0;
     }
   } catch (err: any) {
     handleDbError('deleteInternalCampaign', err);
+    throw err;
   }
 
   assertNotProductionFallback('deleteInternalCampaign');
@@ -3368,7 +3390,7 @@ export async function deleteInternalCampaign(id: string, companyId?: string): Pr
     inMemoryInternalCampaigns.splice(idx, 1);
     return true;
   }
-  return dbSuccess;
+  return false;
 }
 
 export async function getExternalAdCampaigns(companyId?: string): Promise<DbExternalAdCampaign[]> {
