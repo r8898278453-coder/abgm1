@@ -1,5 +1,14 @@
 # Gap Register
 
+## Saved draft editing evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-002 | 25b86a3, b9b835c, 46b7126, 0a72693, 9604591: saved draft editing and schedule correction | 19/19 isolated checks passed; permanent test commit blocked; MySQL and browser acceptance pending |
+| GAP-P2-E2E-SYNC | 9604591: confirmed saved edits synchronized with shared workspace state | Full build and browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No original task closure claimed.
+
 ## Content approval evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
