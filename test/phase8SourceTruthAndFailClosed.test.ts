@@ -2089,14 +2089,16 @@ async function main() {
     assert.ok(start >= 0 && end > start);
     const handlers = source.slice(start, end)
       .replaceAll(': string', '')
+      .replaceAll(": ContentPost['status']", '')
       .replaceAll(' as const', '');
     const makeHandlers = new Function('env',
-      'const {activeCompanyId, activeCompanyIdRef, workspaceLoadGeneration, dashboardPublishInFlight, setPostActionError, setContentPosts, publishContentPostApi} = env;\\n' +
+      'const {activeCompanyId, activeCompanyIdRef, workspaceLoadGeneration, dashboardPublishInFlight, setPostActionError, setContentPosts, contentPosts, publishContentPostApi, reconcileContentPostApi} = env;\\n' +
       handlers + '\\nreturn {handlePublishPost, handleConfirmedPostPublished, handleConfirmedPostDeleted};');
-    const setup = () => {
-      let posts = [{ id: 'p1', status: 'scheduled' }, { id: 'p2', status: 'draft' }];
+    const setup = (initialStatus = 'scheduled') => {
+      let posts = [{ id: 'p1', status: initialStatus }, { id: 'p2', status: 'draft' }];
       let error: string | null = null;
       let calls = 0;
+      let verificationCalls = 0;
       let response: any = { success: true, result: { overallStatus: 'PUBLISHED' } };
       const generation = { current: 1 };
       const env = {
@@ -2106,11 +2108,13 @@ async function main() {
         dashboardPublishInFlight: { current: new Set<string>() },
         setPostActionError: (value: string | null) => { error = value; },
         setContentPosts: (update: (previous: typeof posts) => typeof posts) => { posts = update(posts); },
+        contentPosts: posts,
         publishContentPostApi: async () => { calls++; return response; },
+        reconcileContentPostApi: async () => { verificationCalls++; return response; },
       };
       return {
         handlers: makeHandlers(env), generation,
-        posts: () => posts, error: () => error, calls: () => calls,
+        posts: () => posts, error: () => error, calls: () => calls, verificationCalls: () => verificationCalls,
         setResponse: (value: any) => { response = value; },
       };
     };
@@ -2123,7 +2127,7 @@ async function main() {
     t = setup();
     t.setResponse({ success: false, error: 'provider rejected' });
     await t.handlers.handlePublishPost('p1');
-    assert.equal(t.posts()[0].status, 'scheduled');
+    assert.equal(t.posts()[0].status, 'unknown');
     assert.equal(t.error(), 'provider rejected');
 
     t = setup();
@@ -2149,6 +2153,23 @@ async function main() {
     t.handlers.handleConfirmedPostDeleted('p2');
     assert.equal(t.posts()[0].status, 'scheduled');
     assert.equal(t.posts().length, 2);
+    t = setup('unknown');
+    await t.handlers.handlePublishPost('p1');
+    assert.equal(t.verificationCalls(), 1);
+    assert.equal(t.calls(), 0);
+    assert.equal(t.posts()[0].status, 'published');
+
+    t = setup('unknown');
+    t.setResponse({ success: false, result: { overallStatus: 'UNKNOWN' } });
+    await t.handlers.handlePublishPost('p1', true);
+    assert.equal(t.verificationCalls(), 1);
+    assert.equal(t.calls(), 0);
+    assert.equal(t.posts()[0].status, 'unknown');
+
+    t = setup();
+    await t.handlers.handlePublishPost('p1', true);
+    assert.equal(t.calls(), 0);
+    assert.equal(t.verificationCalls(), 0);
     assert.ok(source.includes('onUpdatePostStatus={handleConfirmedPostPublished}'));
     assert.ok(source.includes('onDeletePost={handleConfirmedPostDeleted}'));
     assert.ok(source.includes('onPublishPost={handlePublishPost}'));
