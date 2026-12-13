@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Campaign-linked draft checkpoint
+
+- Create real campaign-linked content drafts from Campaigns View with confirmed workspace and campaign identity, user-entered creative and IST schedule; remove hard-coded campaign defaults (c749c87).
+- Add permanent regression tests (8a91ce8). Twelve isolated mocked handler scenarios passed; full acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Saved post refresh checkpoint
 
 - Authoritative current-workspace post reload with stale-response protection and saved-record identity checks (a8c31e2).
