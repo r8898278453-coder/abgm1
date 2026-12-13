@@ -514,10 +514,55 @@ async function main() {
     assert.ok(!loader.includes('payload.reviews'));
     assert.ok(!loader.includes('payload.posts'));
     assert.ok(!loader.includes('localStorage.getItem'));
-    assert.ok(loader.includes('if (isCurrent()) isInitialLoadRef.current = false'));
-    assert.ok(source.includes('isLoadingCompanyData || workspaceLoadError || isInitialLoadRef.current'));
+    assert.ok(loader.includes('await pendingCompanySaves.current.get(comp.id)?.catch'));
+    const autosave = source.slice(source.indexOf('// Debounced auto-save'), source.indexOf('// Factory reset'));
+    assert.ok(autosave.includes('if (isInitialLoadRef.current)'));
+    assert.ok(autosave.includes('isInitialLoadRef.current = false;'));
+    assert.ok(!loader.includes('}, 600);'));
+    assert.ok(autosave.includes('isLoadingCompanyData || workspaceLoadError || !isLiveMode'));
+    assert.ok(!autosave.includes('localStorage.setItem'));
+    assert.ok(!autosave.includes('growth_score:'));
     const logout = source.slice(source.indexOf('const handleLogout ='), source.indexOf('// Debounced auto-save'));
     assert.ok(logout.includes('workspaceLoadGeneration.current++'));
+  });
+
+  await runTest('Workspace autosaves serialize per company and recover after failed requests', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('export function queueCompanySettingsSave(');
+    const end = source.indexOf('export default function App()', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace(
+      /export function queueCompanySettingsSave\([\s\S]*?\): Promise<void> \{/,
+      'function queueCompanySettingsSave(pending, companyId, work) {'
+    );
+    const enqueue = new Function(code + '\nreturn queueCompanySettingsSave;')() as (
+      pending: Map<string, Promise<void>>, companyId: string, work: () => Promise<void>
+    ) => Promise<void>;
+    const pending = new Map<string, Promise<void>>();
+    const events: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const first = enqueue(pending, 'a', async () => {
+      events.push('first-start');
+      await gate;
+      events.push('first-end');
+    });
+    const second = enqueue(pending, 'a', async () => { events.push('second'); });
+    await enqueue(pending, 'b', async () => { events.push('other'); });
+    assert.ok(events.includes('first-start'));
+    assert.ok(events.includes('other'));
+    assert.ok(!events.includes('second'));
+    release();
+    await Promise.all([first, second]);
+    assert.ok(events.indexOf('first-end') < events.indexOf('second'));
+    assert.equal(pending.size, 0);
+
+    const failure = enqueue(pending, 'a', async () => { throw new Error('save failed'); });
+    const caught = assert.rejects(failure, /save failed/);
+    await enqueue(pending, 'a', async () => { events.push('recovered'); });
+    await caught;
+    assert.ok(events.includes('recovered'));
+    assert.equal(pending.size, 0);
   });
 
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
