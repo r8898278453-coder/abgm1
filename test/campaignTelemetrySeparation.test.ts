@@ -126,6 +126,22 @@ async function runCampaignTelemetryTests() {
   assert.equal(matched.external_campaign_id, externalAdWithRevenue.external_campaign_id);
   console.log('  ✅ Test 4 Passed: Internal strategic initiative successfully linked to external ad.');
 
+  // Foreign, unknown and non-Meta provider references must not be linked.
+  const otherAd = await upsertExternalAdCampaign({
+    ...externalAdWithRevenue, id: undefined, company_id: testCompanyId + '_other', external_campaign_id: 'foreign_campaign',
+  });
+  await assert.rejects(() => updateInternalCampaign(internalCamp.id, { external_campaign_id: otherAd.external_campaign_id }, testCompanyId), /INVALID_EXTERNAL_CAMPAIGN_LINK/);
+  await assert.rejects(() => updateInternalCampaign(internalCamp.id, { external_campaign_id: 'missing_campaign' }, testCompanyId), /INVALID_EXTERNAL_CAMPAIGN_LINK/);
+  await assert.rejects(() => createInternalCampaign({
+    ...internalCamp, id: undefined, external_campaign_id: otherAd.external_campaign_id,
+  }), /INVALID_EXTERNAL_CAMPAIGN_LINK/);
+  assert.equal(await updateInternalCampaign(internalCamp.id, { external_campaign_id: null }, testCompanyId), true);
+  assert.equal((await getInternalCampaigns(testCompanyId))[0].external_campaign_id, null);
+  assert.equal(await updateInternalCampaign(internalCamp.id, { status: 'paused' }, testCompanyId + '_other'), false);
+  assert.equal(await deleteInternalCampaign(internalCamp.id, testCompanyId + '_other'), false);
+  assert.equal(await deleteInternalCampaign('missing_internal', testCompanyId), false);
+  await assert.rejects(() => deleteInternalCampaign(internalCamp.id), /CAMPAIGN_SCOPE_REQUIRED/);
+
   // =========================================================================
   // TEST 5: Single Verified Provider Ingestion & Unconfigured Provider Handling
   // =========================================================================
