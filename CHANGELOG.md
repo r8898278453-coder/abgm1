@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Saved draft editing checkpoint
+
+- Added saved draft title, caption and IST schedule editing via Calendar and tenant-scoped API (25b86a3, b9b835c, 46b7126, 0a72693, 9604591).
+- 19/19 isolated mocked and in-memory checks passed. Permanent regression commit blocked; full acceptance remains pending.
+
 ## [Unreleased] — 2026-12-14 IST — Content approval checkpoint
 
 - Add confirmed draft scheduling and unscheduling actions in Calendar/Content Studio (d3399aa, 68da1d4).
