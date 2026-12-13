@@ -570,6 +570,20 @@ async function main() {
   });
 
   // --------------------------------------------------------------------------
+  await runTest('Content creation rejects nonexistent and cross-workspace campaign bindings', async () => {
+    for (const [companyId, campaignId] of [
+      [testCompanyId, 'missing_' + testRunId],
+      [testCompanyBId, campaignA.id],
+    ]) {
+      await assert.rejects(() => createContentPost({
+        company_id: companyId, campaign_id: campaignId,
+        caption: 'Invalid campaign binding regression', status: 'draft',
+      }), /CAMPAIGN_BINDING_INVALID/);
+    }
+    assert.strictEqual((await getCompanyPostsByCampaignId(testCompanyId, campaignA.id)).length, 1);
+    assert.strictEqual((await getCompanyPostsByCampaignId(testCompanyBId, campaignA.id)).length, 0);
+  });
+
   await runTest('Campaign pause defers linked dispatch and preserves content history', async () => {
     const linked = await getCompanyPostsByCampaignId(testCompanyId, campaignA.id);
     assert.strictEqual(linked.length, 1);
