@@ -355,11 +355,13 @@ export async function fetchCompanyPosts(companyId?: string): Promise<ContentPost
         reelScript: p.reel_script || undefined,
       }));
 }
+// Retain the same key for an unconfirmed save of identical content in this app session.
+const pendingContentSaveKeys = new Map<string, string>();
+
 export async function createContentPostApi(post: Partial<ContentPost> & { companyId?: string }): Promise<ContentPost | null> {
+  if (!(post.companyId || post.company_id)) return null;
   try {
-    const res = await apiRequest<{ success: boolean; post: any }>('/api/content-posts', {
-      method: 'POST',
-      body: JSON.stringify({
+    const payload = {
         companyId: post.companyId || post.company_id,
         campaignId: post.campaignId || post.campaign_id || undefined,
         title: post.title,
@@ -375,12 +377,22 @@ export async function createContentPostApi(post: Partial<ContentPost> & { compan
         time_slot: post.timeSlot,
         hashtags: post.hashtags,
         reel_script: post.reelScript,
-      }),
+    };
+    const fingerprint = JSON.stringify(payload);
+    let requestKey = pendingContentSaveKeys.get(fingerprint);
+    if (!requestKey) {
+      requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+      pendingContentSaveKeys.set(fingerprint, requestKey);
+    }
+    const res = await apiRequest<{ success: boolean; post: any }>('/api/content-posts', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, requestKey }),
     });
     if (res.success && res.post) {
       const p = res.post;
-      if (p.company_id !== (post.companyId || post.company_id) ||
+      if (typeof p.id !== 'string' || !p.id || p.company_id !== (post.companyId || post.company_id) ||
           (p.campaign_id ?? null) !== (post.campaignId || post.campaign_id || null)) return null;
+      if (pendingContentSaveKeys.get(fingerprint) === requestKey) pendingContentSaveKeys.delete(fingerprint);
       return {
         id: p.id,
         company_id: p.company_id,
