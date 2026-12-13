@@ -227,6 +227,40 @@ async function runMetaWhatsAppTests() {
     assert(!instagramMissingReceipt.success && instagramMissingReceipt.status === 'UNKNOWN', 'Instagram container ID is not a publication receipt');
     assert(instagramCalls === 2, 'Instagram test must reach final publication request');
 
+    // A revoked guard after container creation must prevent final publication.
+    let pausedCalls = 0;
+    globalThis.fetch = async () => {
+      pausedCalls++;
+      return new Response(JSON.stringify({ id: 'test-container' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const pausedInstagram = await publishToInstagram({
+      instagramId: 'test-account', accessToken: 'test-token',
+      caption: 'Regression test', imageUrl: 'https://example.com/test.jpg',
+      canPublish: async () => false,
+    });
+    assert(!pausedInstagram.success && pausedInstagram.status === 'SKIPPED_NOT_ELIGIBLE', 'Revoked eligibility must pause Instagram publication');
+    assert(pausedCalls === 1, 'Paused publication must never send final media request');
+
+    const failedGuardInstagram = await publishToInstagram({
+      instagramId: 'test-account', accessToken: 'test-token',
+      caption: 'Regression test', imageUrl: 'https://example.com/test.jpg',
+      canPublish: async () => { throw new Error('Mock eligibility lookup failure'); },
+    });
+    assert(failedGuardInstagram.status === 'SKIPPED_NOT_ELIGIBLE' && pausedCalls === 2, 'Guard exceptions must fail closed');
+
+    let validCalls = 0;
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      id: ++validCalls === 1 ? 'test-container' : 'test-final-media',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    const eligibleInstagram = await publishToInstagram({
+      instagramId: 'test-account', accessToken: 'test-token',
+      caption: 'Regression test', imageUrl: 'https://example.com/test.jpg',
+      canPublish: async () => true,
+    });
+    assert(eligibleInstagram.success && eligibleInstagram.id === 'test-final-media' && validCalls === 2, 'Eligible publication must retain final media receipt');
+
     globalThis.fetch = async () => { throw new Error('Mock connection failure'); };
     const disconnected = await publishToFacebookPage({
       pageId: 'test-page', accessToken: 'test-token', message: 'Regression test',
