@@ -67,74 +67,59 @@ const schedulerStatus: SchedulerStatus = {
 };
 
 /**
- * Evaluates whether a post's scheduled date and time has passed.
- * Supports ISO strings, YYYY-MM-DD dates, and standard 12/24-hour time strings.
+ * Interpret legacy wall-clock schedules in Asia/Kolkata, independently of server TZ.
+ * Explicit offsets are respected. Invalid or ambiguous values never become due.
  */
+export function resolveScheduledTimestamp(
+  scheduledDate?: string | null,
+  scheduledTime?: string | null,
+  timeSlot?: string | null
+): number | null {
+  const date = typeof scheduledDate === 'string' ? scheduledDate.trim() : '';
+  if (!date) return null;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+  const full = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)(Z|[+-]\d{2}:\d{2})?$/i;
+  const clock = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i;
+  const validDate = (value: string): boolean => {
+    if (!dateOnly.test(value)) return false;
+    const epoch = Date.parse(value + 'T00:00:00Z');
+    return Number.isFinite(epoch) && new Date(epoch).toISOString().slice(0, 10) === value;
+  };
+  const parseFull = (value: string): number | null => {
+    const match = value.match(full);
+    if (!match || !validDate(match[1])) return null;
+    const [h, m, sec = '0'] = match[2].split(':');
+    if (+h > 23 || +m > 59 || +sec >= 60) return null;
+    const epoch = Date.parse(match[1] + 'T' + match[2] + (match[3] || '+05:30'));
+    return Number.isFinite(epoch) ? epoch : null;
+  };
+  if (!dateOnly.test(date)) return parseFull(date);
+  if (!validDate(date)) return null;
+
+  // Old rows sometimes stored "Immediate" alongside a real time_slot.
+  const explicit = scheduledTime?.trim() || '';
+  const raw = !explicit || explicit.toLowerCase() === 'immediate' ? timeSlot?.trim() || '' : explicit;
+  const fullTime = raw.match(full);
+  if (fullTime) return fullTime[1] === date ? parseFull(raw) : null;
+  const match = raw.match(clock);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = Number(match[3] || 0);
+  const meridiem = match[4]?.toUpperCase();
+  if (minute > 59 || second > 59 || (meridiem ? hour < 1 || hour > 12 : hour > 23)) return null;
+  if (meridiem) hour = hour % 12 + (meridiem === 'PM' ? 12 : 0);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return parseFull(date + 'T' + pad(hour) + ':' + pad(minute) + ':' + pad(second));
+}
+
 export function isScheduledTimePassed(
   scheduledDate?: string | null,
   scheduledTime?: string | null,
   timeSlot?: string | null
 ): boolean {
-  if (!scheduledDate || typeof scheduledDate !== 'string') return false;
-
-  const now = Date.now();
-  const trimmedDate = scheduledDate.trim();
-
-  // 1. Direct ISO / Datetime strings with time components (e.g. 2026-09-13T10:00:00.000Z or 2026-09-13 14:00:00)
-  if (trimmedDate.includes('T') || (trimmedDate.includes(':') && trimmedDate.includes(' '))) {
-    const parsedIso = Date.parse(trimmedDate);
-    if (!isNaN(parsedIso)) {
-      return parsedIso <= now;
-    }
-  }
-
-  // 2. Date in YYYY-MM-DD format
-  const dateMatch = trimmedDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (dateMatch) {
-    const year = parseInt(dateMatch[1], 10);
-    const month = parseInt(dateMatch[2], 10) - 1;
-    const day = parseInt(dateMatch[3], 10);
-
-    const rawTime = (scheduledTime || timeSlot || '').trim();
-    let hours = 0;
-    let minutes = 0;
-    let seconds = 0;
-    let hasTimeComponent = false;
-
-    if (rawTime.includes(':')) {
-      const ampmMatch = rawTime.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
-      if (ampmMatch) {
-        hasTimeComponent = true;
-        let h = parseInt(ampmMatch[1], 10);
-        minutes = parseInt(ampmMatch[2], 10);
-        seconds = ampmMatch[3] ? parseInt(ampmMatch[3], 10) : 0;
-        const ampm = ampmMatch[4]?.toUpperCase();
-        if (ampm === 'PM' && h < 12) h += 12;
-        if (ampm === 'AM' && h === 12) h = 0;
-        hours = h;
-      }
-    }
-
-    if (hasTimeComponent) {
-      const targetTime = new Date(year, month, day, hours, minutes, seconds).getTime();
-      return targetTime <= now;
-    } else {
-      // If only date is specified with no time:
-      // If the scheduled day is before today's calendar day, it has definitely passed.
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const scheduledDay = new Date(year, month, day, 0, 0, 0);
-      return scheduledDay.getTime() < today.getTime();
-    }
-  }
-
-  // 3. Fallback generic date parser
-  const genericParsed = Date.parse(trimmedDate);
-  if (!isNaN(genericParsed)) {
-    return genericParsed <= now;
-  }
-
-  return false;
+  const timestamp = resolveScheduledTimestamp(scheduledDate, scheduledTime, timeSlot);
+  return timestamp !== null && timestamp <= Date.now();
 }
 
 /**
