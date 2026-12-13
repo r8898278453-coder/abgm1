@@ -16,6 +16,7 @@ import {
   getAutonomousActionsByCompany,
   getAutonomousActionById,
   updateAutonomousAction,
+  claimAutonomousWhatsAppDispatch,
   recordAutonomousAuditLog,
   getAutonomousAuditLogsByCompany,
   getPostById,
@@ -502,6 +503,13 @@ export async function dispatchApprovedLeadFollowup(action: DbAutonomousAction) {
   }
   const company = await getCompanyById(action.company_id);
   if (!company?.autopilot_enabled || isGlobalEmergencyStopActive()) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
+  if (!await claimAutonomousWhatsAppDispatch(action.company_id, leadId, action.id, recipient)) {
+    return blocked('BLOCKED_DUPLICATE_OR_CHANGED_LEAD', 'Initial follow-up already reserved or lead/action evidence changed.');
+  }
+  // A claim is durable even if a stop or uncertain provider failure follows.
+  if (isGlobalEmergencyStopActive() || !(await getCompanyById(action.company_id))?.autopilot_enabled) {
+    return blocked('BLOCKED_KILL_SWITCH', 'Execution paused after reservation; manual reconciliation required.');
+  }
   const response = await sendWhatsAppCloudMessage(creds, { to: recipient, message, companyId: action.company_id });
   if (response.success !== true || typeof response.messageId !== 'string' || !response.messageId.trim()) {
     throw new Error('WHATSAPP_DISPATCH_NOT_CONFIRMED');
