@@ -433,7 +433,8 @@ export async function executeAutonomousAction(
     actor?: string;
   }
 ): Promise<ExecutionResult> {
-  const action = await getAutonomousActionById(actionId);
+  const storedAction = await getAutonomousActionById(actionId);
+  const action = storedAction ? { ...storedAction } : null;
   if (!action) {
     return {
       actionId,
@@ -478,60 +479,6 @@ export async function executeAutonomousAction(
     };
   }
 
-  // Gate 3: Kill Switch & Emergency Stop
-  if (globalEmergencyStop || !company.autopilot_enabled) {
-    await updateAutonomousAction(actionId, {
-      execution_state: 'blocked',
-      error: 'Blocked by active kill switch.',
-    });
-    return {
-      actionId,
-      companyId: action.company_id,
-      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-      status: 'BLOCKED',
-      verificationState: 'unavailable',
-      code: 'BLOCKED_KILL_SWITCH',
-      reason: 'GLOBAL_KILL_SWITCH_ACTIVE',
-      message: 'Execution aborted: Emergency stop or company autopilot kill switch is ACTIVE.',
-    };
-  }
-
-  // Gate 4: Approval Policy
-  // If action is pending_approval or rejected, block execution unless explicitly approved
-  if (action.approval_status === 'pending_approval' || action.approval_status === 'rejected') {
-    await updateAutonomousAction(actionId, {
-      execution_state: 'blocked',
-      error: 'Action requires explicit approval before execution.',
-    });
-    return {
-      actionId,
-      companyId: action.company_id,
-      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-      status: 'BLOCKED',
-      verificationState: 'unverified',
-      code: 'BLOCKED_APPROVAL_REQUIRED',
-      reason: 'APPROVAL_REQUIRED',
-      message: 'Action cannot execute: requires explicit user approval.',
-    };
-  }
-
-  // Gate 5: Rate Limiting
-  if (!checkActionRateLimit(action.company_id)) {
-    await updateAutonomousAction(actionId, {
-      execution_state: 'blocked',
-      error: 'Rate limit exceeded for company workspace (max 10 actions/min).',
-    });
-    return {
-      actionId,
-      companyId: action.company_id,
-      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-      status: 'BLOCKED',
-      verificationState: 'unverified',
-      code: 'BLOCKED_RATE_LIMITED',
-      message: 'Rate limit exceeded for company workspace. Retry in 60s.',
-    };
-  }
-
   // Gate 6: Idempotency (Never re-execute already executed actions)
   if (action.execution_state === 'executed') {
     return {
@@ -546,10 +493,66 @@ export async function executeAutonomousAction(
     };
   }
 
-  // Mark action state as executing
-  await updateAutonomousAction(actionId, {
-    execution_state: 'executing',
-  });
+  // A failed or in-flight dispatch is not automatically replayable.
+  if (!['idle', 'queued', 'blocked'].includes(action.execution_state)) {
+    return {
+      actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+      status: 'BLOCKED', verificationState: 'unverified', code: 'ACTION_NOT_REPLAYABLE',
+      message: 'Action is in progress or requires reconciliation before another dispatch.',
+    };
+  }
+
+  // Gate 3: Kill Switch & Emergency Stop
+  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled) {
+    return {
+      actionId,
+      companyId: action.company_id,
+      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+      status: 'BLOCKED',
+      verificationState: 'unavailable',
+      code: 'BLOCKED_KILL_SWITCH',
+      reason: 'GLOBAL_KILL_SWITCH_ACTIVE',
+      message: 'Execution aborted: Emergency stop or company autopilot kill switch is ACTIVE.',
+    };
+  }
+
+  // Gate 4: Approval Policy
+  // If action is pending_approval or rejected, block execution unless explicitly approved
+  if (action.approval_status !== 'approved' && action.approval_status !== 'auto_approved') {
+    return {
+      actionId,
+      companyId: action.company_id,
+      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+      status: 'BLOCKED',
+      verificationState: 'unverified',
+      code: 'BLOCKED_APPROVAL_REQUIRED',
+      reason: 'APPROVAL_REQUIRED',
+      message: 'Action cannot execute: requires explicit user approval.',
+    };
+  }
+
+  // Gate 5: Rate Limiting
+  if (!checkActionRateLimit(action.company_id)) {
+    return {
+      actionId,
+      companyId: action.company_id,
+      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+      status: 'BLOCKED',
+      verificationState: 'unverified',
+      code: 'BLOCKED_RATE_LIMITED',
+      message: 'Rate limit exceeded for company workspace. Retry in 60s.',
+    };
+  }
+
+  // Atomic compare-and-set: only one caller may acquire the execution claim.
+  const claimed = await updateAutonomousAction(actionId, { execution_state: 'executing', error: null }, action);
+  if (!claimed) {
+    return {
+      actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+      status: 'BLOCKED', verificationState: 'unverified', code: 'ACTION_STATE_CHANGED',
+      message: 'Action changed before execution could be claimed. Refresh its status.',
+    };
+  }
 
   const nowIso = new Date().toISOString();
 
@@ -560,6 +563,9 @@ export async function executeAutonomousAction(
       if (!reviewId || !replyText) {
         throw new Error('Invalid review reply payload: reviewId and replyText are required');
       }
+
+      const targetReview = (await getCompanyReviews(action.company_id)).find(review => review.id === reviewId);
+      if (!targetReview) throw new Error('Review does not belong to the action workspace.');
 
       let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' = 'LOCAL_ONLY';
       let liveGoogleSync = false;
@@ -632,7 +638,7 @@ export async function executeAutonomousAction(
       await recordAutonomousAuditLog({
         company_id: action.company_id,
         action_id: actionId,
-        actor: context.actor || context.userId,
+        actor: context?.actor || context?.userId || 'autonomous-engine',
         event_type: 'ACTION_EXECUTED_VERIFIED',
         details: {
           actionType: action.action_type,
@@ -707,7 +713,7 @@ export async function executeAutonomousAction(
       await recordAutonomousAuditLog({
         company_id: action.company_id,
         action_id: actionId,
-        actor: context.actor || context.userId,
+        actor: context?.actor || context?.userId || 'autonomous-engine',
         event_type: 'ACTION_EXECUTED_VERIFIED',
         details: {
           actionType: action.action_type,
@@ -730,6 +736,9 @@ export async function executeAutonomousAction(
     } else if (action.action_type === 'publish_post') {
       const payload = action.payload || {};
       let targetPost = payload.postId ? await getPostById(payload.postId) : null;
+      if (payload.postId && (!targetPost || targetPost.company_id !== action.company_id)) {
+        throw new Error('Content post does not belong to the action workspace or no longer exists.');
+      }
       if (!targetPost) {
         targetPost = await createContentPost({
           company_id: action.company_id,
@@ -772,7 +781,7 @@ export async function executeAutonomousAction(
         await recordAutonomousAuditLog({
           company_id: action.company_id,
           action_id: actionId,
-          actor: context.actor || context.userId,
+          actor: context?.actor || context?.userId || 'autonomous-engine',
           event_type: 'ACTION_EXECUTED_VERIFIED',
           details: {
             actionType: action.action_type,
@@ -804,7 +813,7 @@ export async function executeAutonomousAction(
         await recordAutonomousAuditLog({
           company_id: action.company_id,
           action_id: actionId,
-          actor: context.actor || context.userId,
+          actor: context?.actor || context?.userId || 'autonomous-engine',
           event_type: 'ACTION_EXECUTION_FAILED',
           details: {
             actionType: action.action_type,
@@ -882,7 +891,7 @@ export async function executeAutonomousAction(
         await recordAutonomousAuditLog({
           company_id: action.company_id,
           action_id: actionId,
-          actor: context.actor || context.userId,
+          actor: context?.actor || context?.userId || 'autonomous-engine',
           event_type: 'ACTION_EXECUTED_VERIFIED',
           details: { actionType: action.action_type, providerResponse: providerResp },
         });
@@ -925,12 +934,12 @@ export async function executeAutonomousAction(
       execution_state: 'failed',
       verification_state: 'failed',
       error: errorMsg,
-    });
+    }, { ...action, execution_state: 'executing' });
 
     await recordAutonomousAuditLog({
       company_id: action.company_id,
       action_id: actionId,
-      actor: context.actor || context.userId,
+      actor: context?.actor || context?.userId || 'autonomous-engine',
       event_type: 'ACTION_EXECUTION_FAILED',
       details: {
         actionType: action.action_type,
