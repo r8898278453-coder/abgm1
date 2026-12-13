@@ -2812,9 +2812,12 @@ export async function getContentPostCompanyId(postId: string): Promise<string | 
   return inMem ? inMem.company_id : null;
 }
 
-export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?: string }): Promise<DbContentPost> {
+export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?: string }, requestKey?: string): Promise<DbContentPost> {
+  if (requestKey !== undefined && (!post.company_id || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestKey))) throw new Error('CONTENT_REQUEST_KEY_INVALID');
   const newPost: DbContentPost = {
-    id: post.id || `post_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+    id: requestKey
+      ? 'post_req_' + crypto.createHash('sha256').update(JSON.stringify([post.company_id, requestKey])).digest('hex').slice(0, 48)
+      : post.id || `post_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
     company_id: post.company_id,
     campaign_id: post.campaign_id || null,
     title: post.title || 'Untitled Post',
@@ -2835,6 +2838,19 @@ export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?:
     created_at: new Date().toISOString(),
   };
 
+  // An exact retry may return a previously committed record, never rewrite it.
+  const comparable = (p: DbContentPost) => JSON.stringify([
+    p.company_id, p.campaign_id || null, p.title || '', p.type || '', p.platforms || [], p.channel || '',
+    p.headline || '', p.caption, p.cta || '', p.image_url || '', p.video_url || '',
+    p.scheduled_date || '', p.scheduled_time || '', p.time_slot || '', p.hashtags || [],
+    typeof p.reel_script === 'string' ? JSON.parse(p.reel_script) : p.reel_script || [],
+  ]);
+  const confirmedReplay = (existing: DbContentPost | null) => {
+    if (!existing || existing.id !== newPost.id || comparable(existing) !== comparable(newPost)) {
+      throw new Error('CONTENT_REQUEST_CONFLICT');
+    }
+    return existing;
+  };
   try {
     const db = await getDbPool();
     if (db) {
@@ -2877,6 +2893,14 @@ export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?:
         return newPost;
       } catch (err) {
         try { await connection.rollback(); } catch {}
+        if (requestKey && (err as { code?: string })?.code === 'ER_DUP_ENTRY') {
+          // Read from the same connection after rollback; do not use an in-memory fallback.
+          const [rows]: any = await connection.query('SELECT * FROM content_posts WHERE id = ? AND company_id = ? LIMIT 1', [newPost.id, newPost.company_id]);
+          const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+          if (!row) throw new Error('CONTENT_REQUEST_CONFLICT');
+          const decode = (value: any) => typeof value === 'string' ? JSON.parse(value) : value;
+          return confirmedReplay({ ...row, platforms: decode(row.platforms), hashtags: decode(row.hashtags), reel_script: decode(row.reel_script) });
+        }
         throw err;
       } finally {
         connection.release();
@@ -2888,6 +2912,10 @@ export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?:
   }
 
   assertNotProductionFallback('createContentPost');
+  if (requestKey) {
+    const existing = inMemoryContentPosts.find(p => p.id === newPost.id);
+    if (existing) return confirmedReplay(existing);
+  }
   if (newPost.campaign_id && !inMemoryInternalCampaigns.some(c => c.id === newPost.campaign_id && c.company_id === newPost.company_id)) {
     throw new Error('CAMPAIGN_BINDING_INVALID');
   }
