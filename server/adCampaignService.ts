@@ -63,39 +63,46 @@ export class MetaAdsAdapter implements AdProviderAdapter {
     const sanitizedAccountId = adAccountId.startsWith('act_') ? adAccountId : `act_${adAccountId}`;
 
     try {
-      // 2. Fetch active/paused campaigns from Meta Marketing API
-      const campaignsUrl = `https://graph.facebook.com/v19.0/${sanitizedAccountId}/campaigns?fields=id,name,status,objective,start_time,stop_time&access_token=${encodeURIComponent(accessToken)}`;
-      
-      const campResponse = await fetch(campaignsUrl, {
-        method: 'GET',
-        headers: { 'Accept': 'application/json' },
-      });
-
-      if (!campResponse.ok) {
-        const errJson: any = await campResponse.json().catch(() => ({}));
-        const errMsg = errJson?.error?.message || `Meta API HTTP ${campResponse.status}`;
-        return {
-          provider: this.providerId,
-          status: 'PROVIDER_ERROR',
-          campaignsCount: 0,
-          message: `Meta Ads API error: ${errMsg}`,
-          fetchedAt,
-          campaigns: [],
-        };
+      // Follow opaque cursors only, never provider-supplied URLs (which may contain credentials).
+      // Complete listing validation precedes all campaign writes.
+      const campaignsUrl = `https://graph.facebook.com/v19.0/${sanitizedAccountId}/campaigns?fields=id,name,status,objective,start_time,stop_time&limit=100`;
+      const headers = { Accept: 'application/json', Authorization: 'Bearer ' + accessToken.trim() };
+      const metaCampaignList: any[] = [];
+      const seenIds = new Set<string>();
+      const seenCursors = new Set<string>();
+      let after = '';
+      let complete = false;
+      for (let page = 0; page < 50; page++) {
+        const response = await fetch(campaignsUrl + (after ? '&after=' + encodeURIComponent(after) : ''), {
+          method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) throw new Error('Campaign page request failed.');
+        const data: any = await response.json();
+        if (data?.error || !Array.isArray(data?.data)) throw new Error('Invalid campaign page.');
+        for (const campaign of data.data) {
+          if (typeof campaign?.id !== 'string' || !/^[0-9]+$/.test(campaign.id) ||
+              seenIds.has(campaign.id) || metaCampaignList.length >= 1000) {
+            throw new Error('Duplicate, invalid or excessive campaign listing.');
+          }
+          seenIds.add(campaign.id);
+          metaCampaignList.push(campaign);
+        }
+        if (!data.paging?.next) { complete = true; break; }
+        const cursor = data.paging?.cursors?.after;
+        if (typeof cursor !== 'string' || !cursor.trim() || cursor.length > 4096 || seenCursors.has(cursor)) {
+          throw new Error('Missing or repeated campaign pagination cursor.');
+        }
+        seenCursors.add(cursor);
+        after = cursor;
       }
-
-      const campData: any = await campResponse.json();
-      if (!Array.isArray(campData.data) || campData.paging?.next || campData.data.some((c: any) => typeof c.id !== 'string' || !/^[0-9]+$/.test(c.id)) || new Set(campData.data.map((c: any) => c.id)).size !== campData.data.length) {
-        throw new Error('Campaign listing incomplete or invalid; no complete sync confirmed.');
-      }
-      const metaCampaignList = campData.data;
+      if (!complete) throw new Error('Campaign pagination limit exceeded.');
 
       const syncedCampaigns: DbExternalAdCampaign[] = [];
       let incomplete = false;
 
       // 3. For each campaign, fetch insights strictly from the API
       for (const mCamp of metaCampaignList) {
-        const insightsUrl = `https://graph.facebook.com/v19.0/${mCamp.id}/insights?fields=account_currency,date_start,date_stop,spend,impressions,clicks,actions,action_values&date_preset=maximum&access_token=${encodeURIComponent(accessToken)}`;
+        const insightsUrl = `https://graph.facebook.com/v19.0/${mCamp.id}/insights?fields=account_currency,date_start,date_stop,spend,impressions,clicks,actions,action_values&date_preset=maximum`;
         
         let spend: number | null = null;
         let impressions: number | null = null;
@@ -110,13 +117,14 @@ export class MetaAdsAdapter implements AdProviderAdapter {
         try {
           const insResponse = await fetch(insightsUrl, {
             method: 'GET',
-            headers: { 'Accept': 'application/json' },
+            headers, redirect: 'error', signal: AbortSignal.timeout(8000),
           });
 
           if (insResponse.ok) {
             const insData: any = await insResponse.json();
-            rawJsonPayload = JSON.stringify(insData);
-            const insights = Array.isArray(insData.data) && insData.data.length === 1 && !insData.paging?.next ? insData.data[0] : null;
+            // Paging links may contain bearer tokens. Retain only the actual metric rows and a completeness flag.
+            rawJsonPayload = JSON.stringify({ data: insData.data, ...(insData.paging?.next ? { paging: { next: true } } : {}) });
+            const insights = !insData.error && Array.isArray(insData.data) && insData.data.length === 1 && !insData.paging?.next ? insData.data[0] : null;
             if (!insights) incomplete = true;
 
             if (insights) {
@@ -160,7 +168,7 @@ export class MetaAdsAdapter implements AdProviderAdapter {
           } else incomplete = true;
         } catch (insErr: any) {
           incomplete = true;
-          console.warn(`[MetaAdsAdapter] Insights fetch error for ${mCamp.id}:`, insErr?.message);
+          console.warn('[MetaAdsAdapter] Campaign insights request failed.');
         }
 
         const externalRecord = await upsertExternalAdCampaign({
@@ -193,12 +201,12 @@ export class MetaAdsAdapter implements AdProviderAdapter {
         campaigns: syncedCampaigns,
       };
     } catch (err: any) {
-      console.error('[MetaAdsAdapter] Sync error:', err?.message);
+      console.error('[MetaAdsAdapter] Campaign synchronization failed.');
       return {
         provider: this.providerId,
         status: 'PROVIDER_ERROR',
         campaignsCount: 0,
-        message: `Network or runtime error contacting Meta Marketing API: ${err?.message}`,
+        message: 'Meta Ads synchronization could not be confirmed. Check credentials, account access and provider availability.',
         fetchedAt,
         campaigns: [],
       };
@@ -218,7 +226,7 @@ export async function syncExternalAdCampaigns(
   companyId: string,
   provider: string
 ): Promise<AdProviderSyncResult> {
-  const adapter = providerAdapters[provider];
+  const adapter = Object.prototype.hasOwnProperty.call(providerAdapters, provider) ? providerAdapters[provider] : undefined;
   if (!adapter) {
     return {
       provider,
