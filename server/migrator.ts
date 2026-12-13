@@ -57,6 +57,7 @@ export const CANONICAL_REQUIRED_TABLES = [
   'subscriptions',
   'processed_webhook_events',
   'whatsapp_delivery_receipts',
+  'autonomous_whatsapp_dispatch_claims',
   'custom_domains',
   'website_configs',
   'rank_observations',
@@ -94,6 +95,7 @@ export const CANONICAL_EXPECTED_INDEXES: Record<string, string[]> = {
   external_ad_campaigns: ['PRIMARY', 'idx_ext_camp_prov_id', 'idx_ext_camp_company'],
   whatsapp_delivery_receipts: ['PRIMARY', 'idx_wa_receipt_company'],
   external_ad_sync_watermarks: ['PRIMARY'],
+  autonomous_whatsapp_dispatch_claims: ['PRIMARY'],
   autonomous_recommendations: ['PRIMARY', 'idx_ar_company', 'idx_ar_status'],
   autonomous_audit_logs: ['PRIMARY', 'idx_aal_company', 'idx_aal_timestamp'],
   schema_migrations: ['PRIMARY', 'migration_name'],
@@ -110,6 +112,7 @@ export const CANONICAL_EXPECTED_CONSTRAINTS: Record<string, string[]> = {
   external_ad_campaigns: ['PRIMARY', 'idx_ext_camp_prov_id'],
   whatsapp_delivery_receipts: ['PRIMARY'],
   external_ad_sync_watermarks: ['PRIMARY'],
+  autonomous_whatsapp_dispatch_claims: ['PRIMARY'],
   custom_domains: ['PRIMARY', 'domain', 'uq_custom_domain_host'],
   subscriptions: ['PRIMARY', 'idx_company_sub'],
   schema_migrations: ['PRIMARY', 'migration_name'],
@@ -133,6 +136,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '011_invoice_verified_lead_binding': crypto.createHash('sha256').update('011_invoice_verified_lead_binding:invoices.lead_id:varchar64:nullable:v1').digest('hex'),
   '012_external_ad_sync_watermarks': crypto.createHash('sha256').update('012_external_ad_sync_watermarks:company-provider-primary:fetched-at:count:v1').digest('hex'),
   '013_whatsapp_delivery_receipts': crypto.createHash('sha256').update('013_whatsapp_delivery_receipts:scoped-hash:status-rank:provider-timestamp:v1').digest('hex'),
+  '014_autonomous_whatsapp_dispatch_claims': crypto.createHash('sha256').update('014_autonomous_whatsapp_dispatch_claims:company-lead-primary:action:v1').digest('hex'),
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -841,6 +845,21 @@ export const MIGRATIONS: MigrationDefinition[] = [
           status_rank TINYINT UNSIGNED NOT NULL,
           provider_timestamp BIGINT UNSIGNED NOT NULL,
           INDEX idx_wa_receipt_company (company_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    },
+  },
+  {
+    name: '014_autonomous_whatsapp_dispatch_claims',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['014_autonomous_whatsapp_dispatch_claims'],
+    up: async (db) => {
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS autonomous_whatsapp_dispatch_claims (
+          company_id VARCHAR(64) NOT NULL,
+          lead_id VARCHAR(64) NOT NULL,
+          action_id VARCHAR(64) NOT NULL,
+          claimed_at VARCHAR(64) NOT NULL,
+          PRIMARY KEY (company_id, lead_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
     },
