@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Scheduling checkpoint
+
+- Deterministic IST wall-clock scheduling and explicit offset support; invalid schedule rejection (f6a075e).
+- Validate new schedules and scheduling state transitions; align database defaults to selected slot (31e54d0, c712c01).
+- Added permanent scheduler regressions (266bb4f); 18/18 isolated scheduler checks passed. Full application acceptance remains pending.
+
 ## [Unreleased] — 2026-12-14 IST — Calendar checkpoint
 
 - Removed synthetic dated roster and false 30-day AI success claim; Calendar now shows saved workspace posts, creates three future template drafts, reports partial failures accurately, skips matching loaded drafts and supports Facebook filtering (9b870c0).
