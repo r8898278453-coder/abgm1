@@ -614,10 +614,11 @@ export default function App() {
   const handleImportData = (imported: any) => openReadOnlyPreview('Imported backup', imported);
 
   // Handlers for state updates
-  const handleFixAuditItem = (id: string) => {
-    setAuditItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, status: 'pass' as const, resolved: true } : item))
-    );
+  const auditCallbackGeneration = workspaceLoadGeneration.current;
+  const handleRescanAudit = (items: AuditItem[]) => {
+    if (!activeCompanyId || activeCompanyIdRef.current !== activeCompanyId ||
+        workspaceLoadGeneration.current !== auditCallbackGeneration) return;
+    setAuditItems(items);
   };
 
   // Review and post creation callbacks receive records already confirmed by the server.
@@ -1099,11 +1100,12 @@ export default function App() {
 
                   {renderedTab === 'audit' && (
                     <AuditView
+                      key={'audit:' + JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
                       auditItems={auditItems}
                       growthScore={growthScore}
                       business={business}
-                      onResolveItem={handleFixAuditItem}
-                      onFixItem={handleFixAuditItem}
+                      companyId={activeCompanyId || undefined}
+                      onRescanAudit={handleRescanAudit}
                       onNavigate={setActiveTab}
                     />
                   )}
