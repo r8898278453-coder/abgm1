@@ -25,6 +25,7 @@ export interface AuditItemWithEvidence {
   status: AuditItemLifecycleStatus;
   remediationType?: 'automated' | 'manual';
   subjectIds?: string[];
+  observationSubjects?: { key: string; timestamp: string }[];
   requestedAt?: string;
   requestedBy?: string;
   resolvedAt?: string | null;
@@ -58,6 +59,8 @@ export interface AuditResolutionEvidence {
   progressedLeadIds: string[];
   upcomingScheduledPostIds: string[];
   verifiedDomain: boolean;
+  improvedRatingObservations: { key: string; timestamp: string }[];
+  topThreeObservations: { key: string; timestamp: string }[];
 }
 
 function hasConfirmedAuditReply(review: any): boolean {
@@ -68,6 +71,37 @@ function hasConfirmedAuditReply(review: any): boolean {
     return replied && ['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
   }
   return replied && status !== 'FAILED';
+}
+
+// Only comparable provider observations can establish a ranking change.
+function auditRankNodes(inputs: AuditEngineInputs): { key: string; timestamp: string; position: number; index: number }[] {
+  const candidates = (inputs.rankObservations || []).flatMap(o => {
+    const company = o.company_id || o.companyId;
+    const target = o.target_place_id || o.targetPlaceId;
+    const index = o.grid_index ?? o.gridIndex;
+    const provider = String(o.provider || '').trim().toLowerCase();
+    if (company !== inputs.companyId || typeof target !== 'string' || !target.trim() ||
+        typeof o.keyword !== 'string' || !o.keyword.trim() ||
+        !['dataforseo', 'dataforseo local serp api', 'serpapi', 'serpapi google maps serp'].includes(provider) ||
+        !['LIVE', 'VERIFIED'].includes(o.status) ||
+        !Number.isInteger(index) || index < 0 || index > 8 ||
+        !Number.isFinite(o.latitude) || !Number.isFinite(o.longitude) ||
+        Math.abs(o.latitude) > 90 || Math.abs(o.longitude) > 180 ||
+        !Number.isInteger(o.position) || o.position < 1 ||
+        !Number.isFinite(Date.parse(o.timestamp))) return [];
+    return [{ key: JSON.stringify([o.keyword.trim().toLowerCase(), target, provider, index, o.latitude, o.longitude]),
+      timestamp: new Date(o.timestamp).toISOString(), position: o.position as number, index: index as number }];
+  });
+  // Ambiguous duplicate node observations cannot verify a condition.
+  return candidates.filter(node => candidates.filter(other => other.key === node.key).length === 1);
+}
+
+function verifiedRatingObservation(review: any, companyId: string): { key: string; timestamp: string } | null {
+  if (!review || (review.company_id || review.companyId) !== companyId ||
+      typeof review.id !== 'string' || !review.id ||
+      !['GOOGLE_VERIFIED', 'FACEBOOK_VERIFIED', 'OTHER_PROVIDER_VERIFIED'].includes(review.provenance_status || review.provenanceStatus) ||
+      !Number.isFinite(Date.parse(review.retrieved_at || review.retrievedAt))) return null;
+  return { key: review.id, timestamp: new Date(review.retrieved_at || review.retrievedAt).toISOString() };
 }
 
 export function collectAuditResolutionEvidence(inputs: AuditEngineInputs): AuditResolutionEvidence {
@@ -83,6 +117,9 @@ export function collectAuditResolutionEvidence(inputs: AuditEngineInputs): Audit
       ['contacted', 'qualified', 'opportunity', 'quotation', 'won', 'lost'].includes(l.stage)).map(l => l.id),
     upcomingScheduledPostIds: Array.isArray(inputs.upcomingScheduledPostIds) ? inputs.upcomingScheduledPostIds : [],
     verifiedDomain: inputs.customDomainVerified === true,
+    improvedRatingObservations: (inputs.reviews || []).filter(r => typeof r.rating === 'number' && r.rating > 3 && r.rating <= 5)
+      .map(r => verifiedRatingObservation(r, inputs.companyId)).filter((r): r is { key: string; timestamp: string } => r !== null),
+    topThreeObservations: auditRankNodes(inputs).filter(node => node.position <= 3).map(({ key, timestamp }) => ({ key, timestamp })),
   };
 }
 
@@ -166,6 +203,8 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
     if (lowRatingReviews.length > 0) {
       auditItems.push({
         id: `aud_reviews_low_rating_${inputs.companyId}`,
+        subjectIds: lowRatingReviews.map(r => r.id).filter(id => typeof id === 'string' && id.length > 0),
+        observationSubjects: lowRatingReviews.map(r => verifiedRatingObservation(r, inputs.companyId)).filter((r): r is { key: string; timestamp: string } => r !== null),
         issue: `${lowRatingReviews.length} critical review${lowRatingReviews.length > 1 ? 's' : ''} (<= 3 stars) requiring resolution`,
         title: 'Critical Customer Feedback Flagged',
         category: 'reviews',
@@ -184,18 +223,17 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 3. Local SEO & Map Pack Radar Observations
-  const rankObs = inputs.rankObservations || [];
-  const validPositions = rankObs
-    .map((o) => o.position)
-    .filter((p): p is number => typeof p === 'number' && p > 0);
+  const rankObs = auditRankNodes(inputs);
+  const validPositions = rankObs.map(o => o.position);
 
   if (validPositions.length > 0) {
     const avgRank = validPositions.reduce((a, b) => a + b, 0) / validPositions.length;
-    const outerDropNodes = rankObs.filter((o) => typeof o.position === 'number' && o.position > 3);
+    const outerDropNodes = rankObs.filter(o => o.index !== 4 && o.position > 3);
 
     if (avgRank > 3) {
       auditItems.push({
         id: `aud_seo_outside_3pack_${inputs.companyId}`,
+        observationSubjects: rankObs.map(({ key, timestamp }) => ({ key, timestamp })),
         issue: `Local ranking outside Google 3-Pack (Average rank: #${avgRank.toFixed(1)})`,
         title: 'Map Pack Visibility Below 3-Pack',
         category: 'seo',
@@ -215,11 +253,12 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
     if (outerDropNodes.length > 0) {
       auditItems.push({
         id: `aud_seo_perimeter_drop_${inputs.companyId}`,
+        observationSubjects: outerDropNodes.map(({ key, timestamp }) => ({ key, timestamp })),
         issue: `Rank drop detected across ${outerDropNodes.length} outer geographic nodes`,
         title: 'Perimeter Geo-Grid Visibility Drop',
         category: 'seo',
         severity: 'recommended',
-        evidence: `${outerDropNodes.length} nodes (indices: ${outerDropNodes.map((n) => n.gridIndex).join(', ')}) observe position > 3`,
+        evidence: `${outerDropNodes.length} nodes (indices: ${outerDropNodes.map((n) => n.index).join(', ')}) observe position > 3`,
         source: 'Local SEO Geo-Radar (3x3 Multi-Coordinate Scan)',
         timestamp,
         recommendation: 'Create localized service pages and geo-tagged project updates targeting outer node areas.',
@@ -332,9 +371,15 @@ export function mergeAuditLifecycle(
     const old = prior.get(item.id);
     const requested = request?.auditId === item.id && !item.resolved;
     const carryRequest = !item.resolved && old && !old.resolved && old.requestedAt;
+    const observations = new Map<string, string>();
+    for (const subject of [...(old && !old.resolved && Array.isArray(old.observationSubjects) ? old.observationSubjects : []), ...(item.observationSubjects || [])]) {
+      if (!subject || typeof subject.key !== 'string' || !Number.isFinite(Date.parse(subject.timestamp))) continue;
+      if (!observations.has(subject.key) || Date.parse(subject.timestamp) > Date.parse(observations.get(subject.key)!)) observations.set(subject.key, subject.timestamp);
+    }
     append({
       ...item,
       subjectIds: item.subjectIds ? [...new Set([...(old && !old.resolved && Array.isArray(old.subjectIds) ? old.subjectIds : []), ...item.subjectIds])] : undefined,
+      observationSubjects: observations.size ? Array.from(observations, ([key, timestamp]) => ({ key, timestamp })) : undefined,
       status: requested || carryRequest ? 'MANUAL_ACTION_REQUIRED' : item.status,
       requestedAt: requested ? observedAt : carryRequest ? old?.requestedAt : undefined,
       requestedBy: requested ? request?.actorId : carryRequest ? old?.requestedBy : undefined,
@@ -348,6 +393,9 @@ export function mergeAuditLifecycle(
     if (current.has(id) || id === 'aud_gmb_verified_' + companyId) continue;
     const subjects = Array.isArray(old.subjectIds) ? old.subjectIds : [];
     const allConfirmed = (ids: string[] | undefined) => subjects.length > 0 && subjects.every(subject => ids?.includes(subject));
+    const baselines = Array.isArray(old.observationSubjects) ? old.observationSubjects : [];
+    const allNewer = (records: { key: string; timestamp: string }[] | undefined) => baselines.length > 0 && baselines.every(b =>
+      records?.some(r => r.key === b.key && Date.parse(r.timestamp) > Date.parse(b.timestamp)));
     let proof: string | null = null;
     if (id === 'aud_gmb_unlinked_' + companyId && googleVerified) proof = 'Verified Google Places integration and place ID recorded';
     if (id === 'aud_reviews_unreplied_' + companyId && allConfirmed(resolution?.confirmedReviewIds)) {
@@ -361,6 +409,13 @@ export function mergeAuditLifecycle(
     }
     if (id === 'aud_website_missing_' + companyId && resolution?.verifiedDomain) {
       proof = 'Active custom domain, active SSL and stored domain verification evidence recorded.';
+    }
+    if (id === 'aud_reviews_low_rating_' + companyId && subjects.length > 0 && subjects.every(subject => baselines.some(b => b.key === subject)) &&
+        allNewer(resolution?.improvedRatingObservations)) {
+      proof = 'All tracked low-rating reviews now have newer verified ratings above 3 stars; customer satisfaction or dispute resolution is not independently verified.';
+    }
+    if (['aud_seo_outside_3pack_', 'aud_seo_perimeter_drop_'].some(prefix => id === prefix + companyId) && allNewer(resolution?.topThreeObservations)) {
+      proof = 'All tracked keyword, place, provider and grid coordinates now have newer stored top-three rank observations.';
     }
     const verified = proof !== null;
     append({ ...old, timestamp: observedAt, resolved: verified,
