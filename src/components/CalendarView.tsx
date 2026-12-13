@@ -72,9 +72,36 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setLocalPosts(posts || []);
   }, [posts]);
 
+  const schedulingInFlight = React.useRef(false);
+  const [schedulingPostId, setSchedulingPostId] = useState<string | null>(null);
+
+  const handleScheduleDraft = async (postId: string, target: 'scheduled' | 'draft') => {
+    const post = localPosts.find(p => p.id === postId);
+    if (!companyId || !post || schedulingInFlight.current || isPublishingId || isDeletingId) return;
+    if (target === 'scheduled' ? !['draft', 'pending_approval'].includes(post.status) : post.status !== 'scheduled') return;
+    schedulingInFlight.current = true;
+    setSchedulingPostId(postId);
+    setActionError(null);
+    try {
+      const confirmed = await updatePostStatusApi(postId, target, companyId, post.status);
+      if (!confirmed) {
+        setActionError('Schedule change not confirmed. Refresh the workspace before retrying.');
+        return;
+      }
+      setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status: target } : p));
+      onUpdatePostStatus?.(postId, target);
+      setPlanSuccessToast(target === 'scheduled' ? 'Post scheduled for its saved date and time.' : 'Post returned to draft.');
+    } catch {
+      setActionError('Schedule change could not be confirmed.');
+    } finally {
+      schedulingInFlight.current = false;
+      setSchedulingPostId(null);
+    }
+  };
+
   const handlePublishPost = async (postId: string) => {
     const post = localPosts.find(p => p.id === postId);
-    if (!companyId || !post || isPublishingId || post.status === 'publishing' || post.status === 'published') return;
+    if (!companyId || !post || isPublishingId || schedulingInFlight.current || !['scheduled', 'failed', 'unknown'].includes(post.status)) return;
     const reconcile = post.status === 'unknown';
     setIsPublishingId(postId);
     setActionError(null);
@@ -400,10 +427,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {post.status !== 'published' && post.status !== 'publishing' && (
+                    {(['draft', 'pending_approval', 'scheduled'].includes(post.status)) && (
+                      <button type="button"
+                        disabled={Boolean(schedulingPostId || isPublishingId || isDeletingId) || !companyId}
+                        onClick={() => { void handleScheduleDraft(post.id, post.status === 'scheduled' ? 'draft' : 'scheduled'); }}
+                        className="px-2.5 py-1 border border-indigo-200 text-indigo-700 rounded-lg text-xs font-bold disabled:opacity-50">
+                        {schedulingPostId === post.id ? 'Saving…' : post.status === 'scheduled' ? 'Return to Draft' : 'Approve & Schedule'}
+                      </button>
+                    )}
+                    {(['scheduled', 'failed', 'unknown'].includes(post.status)) && (
                       <button
                         onClick={() => handlePublishPost(post.id)}
-                        disabled={Boolean(isPublishingId) || !companyId}
+                        disabled={Boolean(isPublishingId || schedulingPostId) || !companyId}
                         className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition shadow-2xs flex items-center gap-1 disabled:opacity-50"
                       >
                         <Check className="w-3 h-3" />
