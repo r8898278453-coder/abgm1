@@ -5,7 +5,6 @@ import {
   Trash2,
   Download,
   Upload,
-  CheckCircle2,
   AlertTriangle,
   X,
   Database,
@@ -28,8 +27,8 @@ interface ResetSystemModalProps {
   onClose: () => void;
   isLiveMode: boolean;
   onFactoryReset: () => void;
-  onLoadDemoData: () => void;
-  onImportData: (importedData: any) => void;
+  onLoadDemoData: () => Promise<boolean>;
+  onImportData: (importedData: any) => Promise<boolean>;
   currentState: {
     business: BusinessProfile;
     reviews: ReviewItem[];
@@ -53,6 +52,8 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
 }) => {
   const [showConfirmReset, setShowConfirmReset] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [isOpeningPreview, setIsOpeningPreview] = useState(false);
+  const previewInFlight = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
@@ -77,29 +78,31 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const openPreview = async (work: () => Promise<boolean>) => {
+    if (previewInFlight.current) return;
+    previewInFlight.current = true;
+    setIsOpeningPreview(true);
+    setImportStatus(null);
+    try {
+      if (!await work()) setImportStatus('Preview could not be opened. Check the file or retry saving pending workspace settings.');
+      else onClose();
+    } catch {
+      setImportStatus('Preview could not be opened.');
+    } finally {
+      previewInFlight.current = false;
+      setIsOpeningPreview(false);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const json = JSON.parse(event.target?.result as string);
-        if (json && json.business) {
-          onImportData(json);
-          setImportStatus('Backup restored successfully!');
-          setTimeout(() => {
-            setImportStatus(null);
-            onClose();
-          }, 1200);
-        } else {
-          setImportStatus('Invalid backup file format');
-        }
-      } catch (err) {
-        setImportStatus('Failed to parse JSON file');
-      }
-    };
-    reader.readAsText(file);
+    void openPreview(async () => {
+      if (file.size > 5 * 1024 * 1024) throw new Error('Backup too large');
+      const json = JSON.parse(await file.text());
+      return onImportData(json);
+    });
   };
 
   return (
@@ -125,7 +128,7 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Switch between full-coverage test scenarios and a clean fresh real business slate.
+                Preview sample or backup data without changing live company records.
               </p>
             </div>
           </div>
@@ -141,7 +144,7 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
         <div className="p-6 space-y-5 text-slate-700 text-xs">
           {importStatus && (
             <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center gap-2 text-indigo-900 font-bold">
-              <CheckCircle2 className="w-4 h-4 text-indigo-600 flex-shrink-0" />
+              <AlertTriangle className="w-4 h-4 text-indigo-600 flex-shrink-0" />
               <span>{importStatus}</span>
             </div>
           )}
@@ -179,18 +182,19 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
                   <div className="flex items-center gap-2">
                     <Trash2 className="w-4 h-4 text-rose-600" />
                     <span className="font-black text-slate-900 text-sm">
-                      Wipe Test Data & Start Fresh Setup
+                      Reload Live Workspace
                     </span>
                   </div>
                   <p className="text-slate-600 text-[11px] leading-relaxed">
-                    Wipes all sample reviews, mock leads, test campaigns, and launches the 5-Minute Onboarding Wizard for your real business.
+                    Reloads confirmed server records without deleting or replacing live data.
                   </p>
                 </div>
                 <button
+                  disabled={isOpeningPreview}
                   onClick={() => setShowConfirmReset(true)}
                   className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-xs flex-shrink-0 transition"
                 >
-                  Start Fresh
+                  Reload Workspace
                 </button>
               </div>
 
@@ -200,21 +204,19 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
                   <div className="flex items-center gap-2">
                     <RotateCcw className="w-4 h-4 text-indigo-600" />
                     <span className="font-bold text-slate-900 text-sm">
-                      Reload Full Blueprint Demo Scenario
+                      Open Read-Only Demo Preview
                     </span>
                   </div>
                   <p className="text-slate-600 text-[11px] leading-relaxed">
-                    Loads pre-configured 13x13 Geo-Grid SEO, sample reviews, qualified B2B leads, and marketing campaigns for testing.
+                    Shows sample record counts without enabling live integrations or modifying your company.
                   </p>
                 </div>
                 <button
-                  onClick={() => {
-                    onLoadDemoData();
-                    onClose();
-                  }}
+                  disabled={isOpeningPreview}
+                  onClick={() => { void openPreview(onLoadDemoData); }}
                   className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl shadow-xs flex-shrink-0 transition"
                 >
-                  Load Demo Data
+                  Preview Demo
                 </button>
               </div>
 
@@ -236,10 +238,11 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
                     className="hidden"
                   />
                   <button
+                    disabled={isOpeningPreview}
                     onClick={() => fileInputRef.current?.click()}
                     className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition"
                   >
-                    <Upload className="w-3.5 h-3.5" /> Restore from JSON
+                    <Upload className="w-3.5 h-3.5" /> Preview JSON Backup
                   </button>
                 </div>
               </div>
@@ -251,10 +254,10 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
                 <AlertTriangle className="w-6 h-6 text-rose-600 flex-shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <h3 className="font-black text-rose-950 text-sm">
-                    Confirm Complete Factory Reset?
+                    Reload confirmed live data?
                   </h3>
                   <p className="text-rose-800 text-[11px] leading-relaxed">
-                    This will clear all test reviews, leads CRM records, social posts, and launch the 5-Minute Setup Wizard for your actual business. You can always reload the test scenario anytime from this menu.
+                    Pending settings are saved first. Live records are reloaded from the server; no records are deleted.
                   </p>
                 </div>
               </div>
@@ -273,7 +276,7 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
                   }}
                   className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black shadow-xs transition"
                 >
-                  Yes, Wipe & Start Fresh
+                  Reload Live Data
                 </button>
               </div>
             </div>
@@ -284,7 +287,7 @@ export const ResetSystemModal: React.FC<ResetSystemModalProps> = ({
         <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
           <span className="flex items-center gap-1 font-semibold">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            Zero Data Loss: You can export JSON anytime
+            JSON export is a snapshot, not a server restore
           </span>
           <button
             onClick={onClose}
