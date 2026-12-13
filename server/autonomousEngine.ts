@@ -850,6 +850,12 @@ export async function executeAutonomousAction(
         });
       }
 
+      // Recheck the kill switch after resolving or creating the target post.
+      const latestCompany = await getCompanyById(action.company_id);
+      if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive()) {
+        throw new Error('PUBLISHING_DISPATCH_PAUSED');
+      }
+
       // Execute canonical publishing job
       const pubResult = await executePublishingJob(targetPost);
 
@@ -863,13 +869,16 @@ export async function executeAutonomousAction(
           verified: true,
         };
 
-        await updateAutonomousAction(actionId, {
+        const saved = await updateAutonomousAction(actionId, {
           execution_state: 'executed',
           verification_state: 'verified',
           provider_response: providerResp,
           executed_at: nowIso,
           error: null,
-        });
+        }, { ...action, execution_state: 'executing' });
+        if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
+          throw new Error('PUBLISHING_ACTION_STATE_NOT_CONFIRMED');
+        }
 
         if (action.recommendation_id) {
           await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
