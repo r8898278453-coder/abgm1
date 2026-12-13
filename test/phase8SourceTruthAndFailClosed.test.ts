@@ -2175,6 +2175,43 @@ async function main() {
     assert.ok(source.includes('onPublishPost={handlePublishPost}'));
   });
 
+  await runTest('Calendar and Content Studio only synchronize confirmed schedule transitions', async () => {
+    for (const name of ['CalendarView', 'ContentStudioView']) {
+      const source = readFileSync(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8');
+      const start = source.indexOf('  const handleScheduleDraft');
+      const end = source.indexOf('  const handlePublishPost', start);
+      assert.ok(start >= 0 && end > start);
+      const code = source.slice(start, end).replace("(postId: string, target: 'scheduled' | 'draft')", "(postId, target)");
+      const callback = name === 'CalendarView' ? 'onUpdatePostStatus' : 'onPublishPost';
+      const error = name === 'CalendarView' ? 'setActionError' : 'setPostActionError';
+      const toast = name === 'CalendarView' ? 'setPlanSuccessToast' : 'setScheduleSuccessToast';
+      const make = new Function('env', 'const {localPosts,companyId,schedulingInFlight,isPublishingId,isDeletingId,setSchedulingPostId,updatePostStatusApi,setLocalPosts,' + callback + ',' + error + ',' + toast + '}=env;\n' + code + '\nreturn handleScheduleDraft;');
+      for (const [old, target, confirmed, expected, expectedCalls] of [
+        ['draft', 'scheduled', true, 'scheduled', 1],
+        ['draft', 'scheduled', false, 'draft', 1],
+        ['scheduled', 'draft', true, 'draft', 1],
+        ['unknown', 'draft', true, 'unknown', 0],
+      ] as const) {
+        let posts = [{ id: 'p1', status: old as string }];
+        let calls = 0;
+        let callbacks = 0;
+        const handler = make({
+          localPosts: posts, companyId: 'c1', schedulingInFlight: { current: false },
+          isPublishingId: null, isDeletingId: null, setSchedulingPostId: () => {},
+          [error]: () => {}, [toast]: () => {}, [callback]: () => { callbacks++; },
+          updatePostStatusApi: async (...args: unknown[]) => {
+            calls++; assert.deepStrictEqual(args, ['p1', target, 'c1', old]); return confirmed;
+          },
+          setLocalPosts: (fn: (previous: typeof posts) => typeof posts) => { posts = fn(posts); },
+        });
+        await handler('p1', target);
+        assert.equal(calls, expectedCalls);
+        assert.equal(posts[0].status, expected);
+        assert.equal(callbacks, expectedCalls && confirmed ? 1 : 0);
+      }
+    }
+  });
+
   await runTest('Review approval and creation callbacks require server-confirmed results and current workspace', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const reviewCallbackGeneration =');
