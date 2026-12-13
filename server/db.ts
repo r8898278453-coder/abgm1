@@ -2084,6 +2084,7 @@ export async function createLead(lead: Omit<DbLead, 'id'> & { id?: string }): Pr
   }
 
   assertNotProductionFallback('createLead');
+  if (inMemoryLeads.some(l => l.id === newLead.id)) throw new Error('LEAD_ID_CONFLICT');
   inMemoryLeads.unshift(newLead);
   return newLead;
 }
@@ -5469,7 +5470,7 @@ export function mergeWhatsAppDelivery(previous: any, status: string, timestamp: 
   const ranks: Record<string, number> = { UNCONFIRMED: 0, SENT: 1, FAILED: 2, DELIVERED: 3, READ: 4 };
   const next = status.toUpperCase();
   const current = previous.deliveryStatus || 'UNCONFIRMED';
-  if (!Object.hasOwn(ranks, next) || next === 'UNCONFIRMED' ||
+  if (!Object.prototype.hasOwnProperty.call(ranks, next) || next === 'UNCONFIRMED' ||
       !Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('INVALID_WHATSAPP_STATUS');
   if (ranks[next] <= (ranks[current] ?? 0)) return null;
   // A failure after positive delivery cannot undo delivery; delayed delivery may supersede a failure.
