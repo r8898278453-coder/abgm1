@@ -1,5 +1,14 @@
 # Implementation State
 
+## 2026-12-14 IST — Next implementation phase: Business Growth Audit & Remediation (acceptance pending)
+
+- Audit engine requires explicit verified Google Places evidence, excludes null ratings from low-rating counts, and distinguishes local Google reply records from provider-confirmed replies (4ee4106).
+- GET audit, scan and remediation now share fresh server evidence; route-level failed-read-to-empty substitutions and stale stored resolution overrides removed. Scans and manual remediation requests persist via the existing atomic tenant payload mutation helper; stale issue IDs are rejected and requests do not claim execution (214bae4).
+- Audit UI receives workspace identity and confirmed scan callback from App, rejects mismatched responses, displays failure/success feedback, and no longer synthesizes resolved state (ff7f925, 1049aa5, 71e22c1). Permanent evidence regressions added (603644e).
+- Executed 15/15 isolated checks against extracted committed functions: 6 engine, 5 mocked remediation API and 4 mocked UI scan scenarios. Full build, imported suite, real database and browser/provider acceptance not verified.
+- Scope decision: selected the existing GAP-AUDIT-REMEDIATION / GAP-P0-TRUTH phase after content and campaign checkpoints, not an independently verified ordering of the original 93 tasks. Remediation is a manual request plus fresh evidence verification, not automated provider action. Historical resolved issue retention is not implemented; current scans replace the current issue list. Integration verification uses stored verified Places evidence, not a fresh provider call.
+- Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). No original task closure claimed.
+
 ## 2026-12-14 IST — Content save retry identity (acceptance pending)
 
 - Optional validated request key derives a tenant-scoped deterministic content record ID; a duplicate-key insertion reads the existing record after rollback and checks matching creative/schedule fields rather than overwriting it. In-memory path enforces the same identity and conflict checks (1528c1f, 295378d, 858dfeb).
