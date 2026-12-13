@@ -77,6 +77,7 @@ function hasConfirmedAuditReply(review: any): boolean {
 function auditRankNodes(inputs: AuditEngineInputs): { key: string; timestamp: string; position: number; index: number }[] {
   const candidates = (inputs.rankObservations || []).flatMap(o => {
     const company = o.company_id || o.companyId;
+    if ((o.company_id && o.company_id !== inputs.companyId) || (o.companyId && o.companyId !== inputs.companyId)) return [];
     const target = o.target_place_id || o.targetPlaceId;
     const index = o.grid_index ?? o.gridIndex;
     const provider = String(o.provider || '').trim().toLowerCase();
@@ -98,6 +99,7 @@ function auditRankNodes(inputs: AuditEngineInputs): { key: string; timestamp: st
 
 function verifiedRatingObservation(review: any, companyId: string): { key: string; timestamp: string } | null {
   if (!review || (review.company_id || review.companyId) !== companyId ||
+      (review.company_id && review.company_id !== companyId) || (review.companyId && review.companyId !== companyId) ||
       typeof review.id !== 'string' || !review.id ||
       !['GOOGLE_VERIFIED', 'FACEBOOK_VERIFIED', 'OTHER_PROVIDER_VERIFIED'].includes(review.provenance_status || review.provenanceStatus) ||
       !Number.isFinite(Date.parse(review.retrieved_at || review.retrievedAt))) return null;
@@ -175,7 +177,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 2. Reviews & Reputation Engagement
-  const reviews = inputs.reviews || [];
+  const reviews = (inputs.reviews || []).filter(r => r && (!r.company_id || r.company_id === inputs.companyId) && (!r.companyId || r.companyId === inputs.companyId));
   if (reviews.length > 0) {
     const unreplied = reviews.filter(r => !hasConfirmedAuditReply(r));
     const lowRatingReviews = reviews.filter(r => typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating >= 1 && r.rating <= 3);
@@ -272,7 +274,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 4. Content Publishing Activity & Consistency
-  const posts = inputs.contentPosts || [];
+  const posts = (inputs.contentPosts || []).filter(p => p && (!p.company_id || p.company_id === inputs.companyId) && (!p.companyId || p.companyId === inputs.companyId));
   if (posts.length > 0 || Array.isArray(inputs.upcomingScheduledPostIds)) {
     const published = posts.filter((p) => p.status === 'published');
     const scheduled = Array.isArray(inputs.upcomingScheduledPostIds) ? inputs.upcomingScheduledPostIds : posts.filter(p => p.status === 'scheduled');
@@ -298,7 +300,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 5. CRM Leads & Pipeline Response Velocity
-  const leads = inputs.leads || [];
+  const leads = (inputs.leads || []).filter(l => l && (!l.company_id || l.company_id === inputs.companyId) && (!l.companyId || l.companyId === inputs.companyId));
   if (leads.length > 0) {
     const newLeads = leads.filter((l) => l.stage === 'new');
     if (newLeads.length > 0) {
@@ -394,8 +396,10 @@ export function mergeAuditLifecycle(
     const subjects = Array.isArray(old.subjectIds) ? old.subjectIds : [];
     const allConfirmed = (ids: string[] | undefined) => subjects.length > 0 && subjects.every(subject => ids?.includes(subject));
     const baselines = Array.isArray(old.observationSubjects) ? old.observationSubjects : [];
-    const allNewer = (records: { key: string; timestamp: string }[] | undefined) => baselines.length > 0 && baselines.every(b =>
-      records?.some(r => r.key === b.key && Date.parse(r.timestamp) > Date.parse(b.timestamp)));
+    const scanTime = Date.parse(observedAt);
+    const allNewer = (records: { key: string; timestamp: string }[] | undefined) => Number.isFinite(scanTime) && baselines.length > 0 && baselines.every(b =>
+      records?.some(r => r.key === b.key && Date.parse(r.timestamp) > Date.parse(b.timestamp) &&
+        Date.parse(r.timestamp) <= scanTime));
     let proof: string | null = null;
     if (id === 'aud_gmb_unlinked_' + companyId && googleVerified) proof = 'Verified Google Places integration and place ID recorded';
     if (id === 'aud_reviews_unreplied_' + companyId && allConfirmed(resolution?.confirmedReviewIds)) {
