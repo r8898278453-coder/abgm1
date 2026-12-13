@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Content approval — 2026-12-14 IST
+
+Six application commits: 2b48a3c, 9cbb004, d3399aa, 68da1d4, 4156a9c, 4376e3e. Regression commit 04455f0. 18/18 targeted mocked handler checks passed. Full build/test, MySQL and browser acceptance pending. Original task baseline remains 69/93; consult IMPLEMENTATION_STATE.md and GAP_REGISTER.md before continuing.
+
 ## Active continuation checkpoint — Scheduler — 2026-12-14 IST
 
 Application commits f6a075e, 31e54d0, c712c01; regression commit 266bb4f. Scheduler resolves India wall-clock and explicit-offset schedules, rejects invalid timestamps and validates scheduling transitions. 18/18 isolated scheduler scenarios passed; full build/test, API/DB/browser/live cron acceptance pending. Original task baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
