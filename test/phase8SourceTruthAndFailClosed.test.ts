@@ -1153,6 +1153,80 @@ async function main() {
     assert.ok(ui.includes('No confirmed subscription'));
   });
 
+  await runTest('Captured receipt preserves confirmed lead linkage across event ordering and conflicts', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function recordCapturedRazorpayReceipt(');
+    const end = source.indexOf('export async function createInvoice(', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace(/export async function recordCapturedRazorpayReceipt\([\s\S]*?\): Promise<DbInvoice> \{/, 'async function recordCapturedRazorpayReceipt(input) {')
+      .replace('const receipt: DbInvoice', 'const receipt')
+      .replace('(row: any): DbInvoice', '(row)')
+      .replaceAll(': any', '');
+    const make = new Function('env',
+      'const {crypto,getDbPool,getLeadById,assertNotProductionFallback,inMemoryInvoices}=env;\n' +
+      code + '\nreturn recordCapturedRazorpayReceipt;');
+    const input = { companyId: 'c1', paymentId: 'pay_fixture', amountPaise: 10000, orderId: 'order_fixture' };
+    const linked = { ...input, paymentLinkId: 'plink_fixture', leadId: 'l1' };
+    const setup = (sql: boolean) => {
+      const rows: any[] = [];
+      const query = async (q: string, v: any[]) => {
+        if (q.startsWith('SELECT * FROM invoices WHERE payment_id')) return [rows.filter(r => r.payment_id === v[0])];
+        if (q.startsWith('INSERT INTO invoices')) {
+          if (!rows.length) rows.push({ id: v[0], company_id: v[1], date: v[2], plan: v[3], amount: v[4],
+            gst_amount: v[5], total_amount: v[6], payment_method: v[7], payment_id: v[8], order_id: v[9],
+            payment_link_id: v[10], status: v[11] });
+          return [{ affectedRows: 1 }];
+        }
+        if (q.startsWith('UPDATE invoices')) {
+          const r = rows[0];
+          if (r && r.id === v[3] && r.company_id === v[4] && r.payment_id === v[5] && r.status === 'Paid' &&
+              r.payment_method === v[6] && r.amount === v[7] && r.total_amount === v[8] && r.gst_amount === 0 &&
+              (!v[0] || !r.order_id || r.order_id === v[0]) &&
+              (!v[1] || !r.payment_link_id || r.payment_link_id === v[1]) &&
+              (!v[2] || !r.lead_id || r.lead_id === v[2])) {
+            r.order_id ??= v[0];
+            r.payment_link_id ??= v[1];
+            r.lead_id ??= v[2];
+          }
+          return [{ affectedRows: 1 }];
+        }
+        if (q.startsWith('SELECT * FROM invoices WHERE id')) return [rows.filter(r => r.id === v[0])];
+        throw new Error('Unexpected query: ' + q);
+      };
+      const fn = make({
+        crypto: { createHash: () => ({ update: () => ({ digest: () => 'a'.repeat(64) }) }) },
+        getDbPool: async () => sql ? { query } : null,
+        getLeadById: async (id: string) => ({ id, company_id: id === 'foreign' ? 'c2' : 'c1' }),
+        assertNotProductionFallback: () => { if (sql) throw new Error('Unexpected fallback'); },
+        inMemoryInvoices: rows,
+      });
+      return { fn, rows };
+    };
+    for (const sql of [false, true]) {
+      let t = setup(sql);
+      const first = await t.fn(input);
+      assert.ok(!first.lead_id);
+      const next = await t.fn(linked);
+      assert.equal(next.id, first.id);
+      assert.equal(next.lead_id, 'l1');
+      assert.equal(next.payment_link_id, 'plink_fixture');
+      assert.equal(t.rows.length, 1);
+      assert.equal((await t.fn(input)).lead_id, 'l1');
+      await assert.rejects(() => t.fn({ ...linked, leadId: 'l2' }), /PAYMENT_LEDGER_CONFLICT/);
+      await assert.rejects(() => t.fn({ ...linked, leadId: 'foreign' }), /INVALID_PAYMENT_LEAD_BINDING/);
+      await assert.rejects(() => t.fn({ ...linked, amountPaise: 12000 }), /PAYMENT_LEDGER_CONFLICT/);
+      assert.equal(t.rows[0].lead_id, 'l1');
+      assert.equal(t.rows[0].total_amount, 100);
+      t = setup(sql);
+      const concurrent = await Promise.allSettled([t.fn(linked), t.fn({ ...linked, leadId: 'l2' })]);
+      assert.equal(concurrent.filter(r => r.status === 'fulfilled').length, 1);
+      assert.equal(t.rows.length, 1);
+    }
+    const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    assert.ok(api.includes('paymentLinkId, leadId: linkedLeadId'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
