@@ -911,20 +911,8 @@ app.put('/api/companies/:id/data', async (req, res) => {
         });
       }
 
-      // Audit items: user can only toggle resolved status on EXISTING server-evaluated items; client cannot invent or inject unknown audit findings
-      if (Array.isArray(clientData.audit_items)) {
-        const clientAuditMap = new Map(clientData.audit_items.map((a: any) => [a.id, a]));
-        sanitizedPayload.audit_items = (existingPayload.audit_items || []).map((existing: any) => {
-          const clientItem: any = clientAuditMap.get(existing.id);
-          if (clientItem) {
-            return {
-              ...existing,
-              resolved: Boolean(clientItem.resolved),
-            };
-          }
-          return existing;
-        });
-      }
+      // Audit lifecycle is server-owned; ignore legacy client audit_items entirely.
+      // Preserve the latest stored evidence, including resolution and history.
 
       // Autonomous actions: client must NOT inject autonomous action history; strictly server-authoritative
       sanitizedPayload.autonomous_actions = existingPayload.autonomous_actions || [];
@@ -1095,9 +1083,9 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
 
     const growthPayload = toGrowthScorePayload(result);
 
-    // Persist updated score into company data payload
-    payload.growth_score = growthPayload;
-    await saveCompanyDataPayload(id, payload);
+    // Update only the score against the latest payload; do not restore stale audit history.
+    const saved = await mutateCompanyDataPayload(id, current => ({ ...current, growth_score: growthPayload }));
+    if (!saved) throw new Error('GROWTH_SCORE_SAVE_UNCONFIRMED');
 
     res.json({
       success: true,
@@ -2487,7 +2475,11 @@ app.get('/api/companies/:id/audit', async (req, res) => {
     const observedAt = new Date().toISOString();
     const { items: fresh, resolution } = await readCurrentCompanyAudit(id);
     const payload = await getCompanyDataPayload(id);
-    const items = mergeAuditLifecycle(id, fresh, Array.isArray(payload?.audit_items) ? payload.audit_items : [], observedAt, undefined, resolution);
+    const previous = Array.isArray(payload?.audit_items) ? payload.audit_items : [];
+    if (previous.some(item => Date.parse(item?.timestamp) > Date.parse(observedAt))) {
+      res.status(409).json({ success: false, error: 'Audit changed during read. Retry the audit.' }); return;
+    }
+    const items = mergeAuditLifecycle(id, fresh, previous, observedAt, undefined, resolution);
     res.json(auditResponse(id, items));
   } catch { res.status(503).json({ success: false, error: 'Audit evidence could not be confirmed.' }); }
 });
