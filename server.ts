@@ -166,8 +166,6 @@ import {
   findCompanyByWhatsAppIdentifier,
   verifyWhatsAppWebhookSignature,
   verifyMetaWebhookHandshake,
-  publishToFacebookPage,
-  publishToInstagram,
   sendWhatsAppCloudMessage,
 } from './server/metaWhatsAppService';
 import {
@@ -3812,12 +3810,25 @@ app.patch(['/api/content-posts/:id/status', '/api/posts/:id/status'], async (req
     }
 
     const company = await getCompanyById(realCompanyId);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
+    if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to update this content post' });
       return;
     }
 
-    await updateContentPostStatus(id, status, realCompanyId);
+    const post = await getPostById(id);
+    if (!post || post.company_id !== realCompanyId) {
+      res.status(404).json({ success: false, error: 'Content post not found' });
+      return;
+    }
+    const editableStatuses = ['draft', 'pending_approval', 'scheduled'];
+    if (!editableStatuses.includes(status) || !editableStatuses.includes(post.status)) {
+      res.status(409).json({ success: false, error: 'Only draft, approval and scheduling states may be edited. Provider outcomes require reconciliation.' });
+      return;
+    }
+    if (!await updateContentPostStatus(id, status, realCompanyId, post.status)) {
+      res.status(409).json({ success: false, error: 'Post state changed; refresh before updating.' });
+      return;
+    }
     res.json({ success: true, message: `Post status updated to ${status} in MySQL` });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
@@ -3842,7 +3853,7 @@ app.delete(['/api/content-posts/:id', '/api/posts/:id'], async (req, res) => {
     }
 
     const company = await getCompanyById(realCompanyId);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
+    if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to delete this content post' });
       return;
     }
@@ -3871,7 +3882,7 @@ app.post(['/api/content-posts/:id/publish', '/api/posts/:id/publish'], async (re
     }
 
     const company = await getCompanyById(realCompanyId);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
+    if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to publish this content post' });
       return;
     }
@@ -3909,7 +3920,7 @@ app.get(['/api/content-posts/:id/publishing-history', '/api/posts/:id/publishing
     }
 
     const company = await getCompanyById(realCompanyId);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
+    if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to view publishing history' });
       return;
     }
@@ -5465,7 +5476,7 @@ app.get('/api/meta/status', async (req, res) => {
   }
 });
 
-// Meta Social Direct Post Publishing Endpoint (Facebook Page Feed & Instagram Business Account)
+// Meta social publishing uses the same durable claim and provider history as all other publishing.
 app.post('/api/meta/publish-post', validateBody(metaPublishSchema), async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
@@ -5475,105 +5486,59 @@ app.post('/api/meta/publish-post', validateBody(metaPublishSchema), async (req, 
     }
 
     const { content, caption, imageUrl, videoUrl, platforms, companyId, postId } = req.body;
-    const postBody = content || caption || '';
-
     const resolved = await resolveUserCompanyId(user, companyId);
     if (!resolved.companyId) {
       res.status(resolved.status).json({ success: false, error: resolved.error });
       return;
     }
     const effectiveCompanyId = resolved.companyId;
+    const targetPlatforms: string[] = Array.isArray(platforms) && platforms.length > 0
+      ? Array.from(new Set<string>(platforms)) : ['facebook', 'instagram'];
+    if (targetPlatforms.some(platform => !['facebook', 'instagram'].includes(platform))) {
+      res.status(400).json({ success: false, error: 'Only Facebook and Instagram are supported by this endpoint.' });
+      return;
+    }
 
+    let post = postId ? await getPostById(postId) : null;
+    if (postId && (!post || post.company_id !== effectiveCompanyId)) {
+      res.status(404).json({ success: false, error: 'Content post not found in this workspace.' });
+      return;
+    }
     const creds = await resolveMetaSocialCredentials(effectiveCompanyId);
-    const targetPlatforms = Array.isArray(platforms) && platforms.length > 0 ? platforms : ['facebook', 'instagram'];
-
-    const results: {
-      facebook?: { success: boolean; id?: string; error?: string };
-      instagram?: { success: boolean; id?: string; error?: string };
-    } = {};
-
     if (!creds.configured) {
       res.status(400).json({
-        success: false,
-        status: 'NOT_CONFIGURED',
-        configured: false,
-        results,
-        error: 'Meta credentials (Facebook Page ID/Instagram Business Account ID and Access Token) not configured. Configure Meta integration in settings to publish live.',
+        success: false, status: 'NOT_CONFIGURED', configured: false, results: {},
+        error: 'Meta credentials are not configured.',
       });
       return;
     }
-
-    let publishedAny = false;
-
-    // 1. Facebook Page Direct Publishing via Graph API
-    if (targetPlatforms.includes('facebook')) {
-      if (creds.accessToken && creds.pageId) {
-        const fbRes = await publishToFacebookPage({
-          pageId: creds.pageId,
-          accessToken: creds.accessToken,
-          message: postBody,
-          imageUrl,
-        });
-
-        if (fbRes.success && fbRes.id) {
-          results.facebook = { success: true, id: fbRes.id };
-          publishedAny = true;
-        } else {
-          results.facebook = { success: false, error: fbRes.error || 'Facebook Graph API rejected post' };
-        }
-      } else {
-        results.facebook = { success: false, error: 'Facebook Page ID or Access Token not configured' };
-      }
-    }
-
-    // 2. Instagram Business Account Publishing via 2-Step Graph API Container Flow
-    if (targetPlatforms.includes('instagram')) {
-      if (creds.accessToken && creds.instagramId) {
-        const igRes = await publishToInstagram({
-          instagramId: creds.instagramId,
-          accessToken: creds.accessToken,
-          caption: postBody,
-          imageUrl,
-          videoUrl,
-        });
-
-        if (igRes.success && igRes.id) {
-          results.instagram = { success: true, id: igRes.id };
-          publishedAny = true;
-        } else {
-          results.instagram = { success: false, error: igRes.error || 'Instagram Graph API rejected media publish' };
-        }
-      } else {
-        results.instagram = { success: false, error: 'Instagram Business Account ID or Access Token not configured' };
-      }
-    }
-
-    // 3. Only if at least one platform confirmed with a provider publication ID, update database record to published
-    if (publishedAny && postId) {
-      try {
-        await updateContentPostStatus(postId, 'published', effectiveCompanyId);
-      } catch (dbErr) {
-        console.warn('Failed to update post status in DB:', dbErr);
-      }
-    }
-
-    if (!publishedAny) {
-      res.status(400).json({
-        success: false,
-        configured: true,
-        status: 'FAILED',
-        results,
-        error: 'Meta Graph API dispatch returned errors for all selected platforms.',
+    if (!post) {
+      post = await createContentPost({
+        company_id: effectiveCompanyId,
+        title: 'Meta social post',
+        caption: content || caption || '',
+        platforms: targetPlatforms,
+        channel: targetPlatforms[0],
+        image_url: imageUrl || undefined,
+        video_url: videoUrl || undefined,
+        status: 'draft',
       });
-      return;
     }
-
-    res.json({
-      success: true,
-      configured: true,
-      status: 'PUBLISHED',
-      results,
-      message: 'Successfully published to live Meta social channels!',
+    // Existing post content is read from its persisted record, not an unverified replacement payload.
+    const job = await executePublishingJob({
+      postId: post.id, companyId: effectiveCompanyId, platforms: targetPlatforms,
+    }, { triggeredBy: user.email });
+    const results = Object.fromEntries(job.platformResults.map(result => [result.platform, {
+      success: result.success,
+      id: result.providerPostId || undefined,
+      error: result.errorMessage || undefined,
+      status: result.status,
+    }]));
+    const success = job.overallStatus === 'PUBLISHED';
+    res.status(success ? 200 : job.overallStatus === 'FAILED' ? 400 : 409).json({
+      success, configured: true, status: job.overallStatus,
+      postId: post.id, results, message: job.message,
+      ...(success ? {} : { error: job.message }),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
