@@ -1,5 +1,13 @@
 # Gap Register
 
+## Saved post refresh evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-P2-E2E-SYNC | a8c31e2, 2e49516, d2e4ea5, 6a62409, 2e6dc03: authoritative manual post reload, workspace identity and stale response guards | 11/11 isolated mocked checks passed; full build, browser and DB acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No new original task or closure claimed.
+
 ## Saved draft editing evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
