@@ -118,6 +118,27 @@ async function runPhase5AcceptanceTests() {
   );
   console.log('  ✅ 1.3 Audit Engine: Baseline setup items derived without unbacked factual claims.');
 
+  // Current evidence is authoritative; UI flags and local drafts are not provider verification.
+  const auditEvidence = generateEvidenceBasedAudit({
+    companyId: 'audit_regression',
+    businessProfile: { connectedAccounts: { googleBusiness: true } },
+    reviews: [
+      { source: 'google', rating: null, replied: true, reply_status: 'LOCAL_ONLY' },
+    ],
+  });
+  assert.ok(auditEvidence.some(item => item.id === 'aud_gmb_unlinked_audit_regression' && !item.resolved));
+  assert.ok(auditEvidence.some(item => item.id === 'aud_reviews_unreplied_audit_regression' && !item.resolved));
+  assert.ok(!auditEvidence.some(item => item.id === 'aud_reviews_low_rating_audit_regression'));
+  const verifiedAudit = generateEvidenceBasedAudit({
+    companyId: 'audit_regression',
+    googlePlacesVerified: true,
+    reviews: [{ source: 'google', rating: 4, replied: true, reply_status: 'GOOGLE_VERIFIED' }],
+  });
+  assert.ok(verifiedAudit.some(item => item.id === 'aud_gmb_verified_audit_regression' && item.resolved));
+  assert.ok(!verifiedAudit.some(item => item.id === 'aud_reviews_unreplied_audit_regression'));
+  console.log('  ✅ Audit evidence provenance regression checks passed.');
+
+
   // 1.4 Revenue Attribution & ROI
   const emptyAttribution = calculateRevenueAttribution({
     companyId: 'comp_empty_01',
