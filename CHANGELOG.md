@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Content approval checkpoint
+
+- Add confirmed draft scheduling and unscheduling actions in Calendar/Content Studio (d3399aa, 68da1d4).
+- Validate workspace, expected state and confirmed response identity (2b48a3c, 9cbb004); remove direct review-draft publishing shortcut from Dashboard (4156a9c, 4376e3e).
+- Added regression cases (04455f0); 18/18 extracted-handler mocked checks passed. Full acceptance remains pending.
+
 ## [Unreleased] — 2026-12-14 IST — Scheduling checkpoint
 
 - Deterministic IST wall-clock scheduling and explicit offset support; invalid schedule rejection (f6a075e).
