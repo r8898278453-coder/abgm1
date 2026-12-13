@@ -179,31 +179,22 @@ export async function findCompanyByWhatsAppIdentifier(identifiers: {
   displayPhoneNumber?: string;
 }): Promise<string | null> {
   const { phoneNumberId, wabaId, displayPhoneNumber } = identifiers;
-  if (!phoneNumberId && !wabaId && !displayPhoneNumber) {
-    return null;
-  }
-
-  try {
-    const { getCompanyIntegrationsByProvider } = await import('./db');
-    if (typeof getCompanyIntegrationsByProvider === 'function') {
-      const integrations = await getCompanyIntegrationsByProvider('whatsapp_cloud');
-      for (const integ of integrations) {
-        const creds = integ.credentials || {};
-        if (
-          (phoneNumberId && creds.phoneNumberId && String(creds.phoneNumberId).trim() === phoneNumberId.trim()) ||
-          (wabaId && creds.wabaId && String(creds.wabaId).trim() === wabaId.trim()) ||
-          (displayPhoneNumber && creds.displayPhoneNumber && String(creds.displayPhoneNumber).replace(/[^0-9]/g, '') === displayPhoneNumber.replace(/[^0-9]/g, ''))
-        ) {
-          return integ.company_id;
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('[findCompanyByWhatsAppIdentifier] Error querying company integrations:', err);
-  }
-
-  // Strict rule: If not matched to any registered tenant integration, return null (UNMAPPED_PROVIDER)
-  return null;
+  // A WABA may have multiple sending numbers. Never route by WABA alone.
+  if (typeof phoneNumberId !== 'string' || !/^[0-9]+$/.test(phoneNumberId)) return null;
+  const { getCompanyIntegrationsByProvider } = await import('./db');
+  const integrations = await getCompanyIntegrationsByProvider('whatsapp_cloud');
+  const matches = integrations.filter(integ => {
+    const creds = integ.credentials || {};
+    return ['saved', 'connected', 'verified'].includes(integ.status) &&
+      String(creds.phoneNumberId || '').trim() === phoneNumberId;
+  });
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  const creds = match.credentials || {};
+  if (wabaId && creds.wabaId && String(creds.wabaId).trim() !== wabaId) return null;
+  if (displayPhoneNumber && creds.displayPhoneNumber &&
+      String(creds.displayPhoneNumber).replace(/[^0-9]/g, '') !== displayPhoneNumber.replace(/[^0-9]/g, '')) return null;
+  return match.company_id || null;
 }
 
 /**
