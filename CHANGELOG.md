@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Saved post refresh checkpoint
+
+- Authoritative current-workspace post reload with stale-response protection and saved-record identity checks (a8c31e2).
+- Manual Refresh Posts actions in Calendar, Content Studio and Campaigns; synchronize already-published outcomes without new dispatch (2e49516, d2e4ea5, 6a62409).
+- Regression tests committed (2e6dc03). Eleven isolated mocked handler checks passed; full acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Saved draft editing checkpoint
 
 - Added saved draft title, caption and IST schedule editing via Calendar and tenant-scoped API (25b86a3, b9b835c, 46b7126, 0a72693, 9604591).
