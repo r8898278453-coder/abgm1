@@ -1,5 +1,14 @@
 # Implementation State
 
+## 2026-12-14 IST — Comparable SEO and rating resolution (acceptance pending)
+
+- Audit engine now uses tenant-scoped LIVE/VERIFIED ranking observations from recognized providers, matching keyword, target place, provider, grid index and coordinates. Duplicate comparable valid nodes are excluded. Perimeter issues exclude center node 4. Newer top-three observations for every tracked baseline node are required before closure; missing or changed scope does not verify a fix (ca807a9).
+- Low-rating issue tracks original review IDs and verified retrieval timestamps; all tracked ratings must have newer stored provider-verified ratings above three stars. A reply alone or disappearance of the review does not resolve the rating condition. This is not proof of customer satisfaction or dispute resolution (ca807a9).
+- The existing backend evidence collector automatically supplies the new evidence fields without another route. Permanent regressions added (0eba5b0).
+- Executed 18/18 isolated checks against extracted committed engine functions: nine rank closure cases, seven rating closure cases, center exclusion and failed-observation exclusion. Full imported test suite, TypeScript/build, MySQL and browser/live provider acceptance remain pending.
+- Limitations: closure is deliberately conservative (all tracked rank nodes must reach top three); legacy observations without matching subject identity/timestamps cannot auto-close. Stored evidence is not a fresh provider call. No new original task closure claimed.
+- Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). GAP-AUDIT-REMEDIATION updated.
+
 ## 2026-12-14 IST — Positive audit resolution evidence (acceptance pending)
 
 - Audit engine now tracks original review/lead subject IDs and retains them across unresolved scans. Review closure requires confirmed replies for all tracked subjects; CRM closure requires all tracked leads to leave the new stage, not proof of contact delivery. Deleted, foreign or substituted subjects cannot alone close an issue (c9f52a7).
