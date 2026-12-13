@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Audit lifecycle continuity
+
+- Retain issue remediation request history, distinguish positive resolution evidence from absent issues, reopen recurring issues (62525eb, 104197f).
+- Persist merged lifecycle with stale-scan protection and expose evidence history and Verify Again in Audit View (5f288f5, 8267bda, 04bc039).
+- Add lifecycle regressions (373e8be). Twelve targeted extracted-source checks passed after fixture correction; full acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Audit and remediation
 
 - Require verified integration and review evidence; exclude missing ratings (4ee4106).
