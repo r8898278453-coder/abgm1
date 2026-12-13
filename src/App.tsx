@@ -49,14 +49,12 @@ import {
 
 import {
   initialBusiness,
-  initialAuditItems,
   initialReviews,
   initialKeywords,
   initialCompetitors,
   initialPosts,
   initialCampaigns,
   initialLeads,
-  initialAutonomousActions,
   initialGrowthScore,
   freshBlankBusiness,
   freshBlankGrowthScore,
@@ -114,6 +112,7 @@ export default function App() {
   const [isAskAiOpen, setIsAskAiOpen] = useState<boolean>(false);
   const [isResetModalOpen, setIsResetModalOpen] = useState<boolean>(false);
   const [isLiveMode, setIsLiveMode] = useState<boolean>(true);
+  const [readOnlyPreview, setReadOnlyPreview] = useState<{ label: string; businessName: string; reviews: number; leads: number; posts: number; campaigns: number } | null>(null);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [infoModalTab, setInfoModalTab] = useState<PublicInfoTab | null>(null);
 
@@ -440,6 +439,7 @@ export default function App() {
         dirtySettingsRef.current = null;
       }
       await transition();
+      return true;
     } finally {
       workspaceTransitionRef.current = false;
       setIsWorkspaceTransitioning(false);
@@ -450,6 +450,7 @@ export default function App() {
     const comp = companies.find(c => c.id === companyId);
     if (!comp) return;
     void runWorkspaceTransition(async () => {
+      setReadOnlyPreview(null);
       setActiveCompanyId(companyId);
       setStoredActiveCompanyId(companyId);
       setIsLiveMode(true);
@@ -462,6 +463,7 @@ export default function App() {
     setCompanies(prev => [...prev.filter(c => c.id !== newComp.id), newComp]);
     setIsCreateCompanyOpen(false);
     void runWorkspaceTransition(async () => {
+      setReadOnlyPreview(null);
       setActiveCompanyId(newComp.id);
       setStoredActiveCompanyId(newComp.id);
       setIsLiveMode(true);
@@ -483,6 +485,8 @@ export default function App() {
     dirtySettingsRef.current = null;
     settingsBaselineRef.current = null;
     clearStoredSession();
+    setReadOnlyPreview(null);
+    setIsLiveMode(true);
     setUser(null);
     setCompanies([]);
     setActiveCompanyId(null);
@@ -560,41 +564,47 @@ export default function App() {
     };
   }, []);
 
-  // Factory reset to clean slate for real business onboarding
+  // Returning to live mode always reloads server data; never persist a blank/demo snapshot.
   const handleFactoryReset = () => {
-    setBusiness(freshBlankBusiness);
-    setReviews([]);
-    setLeads([]);
-    setContentPosts([]);
-    setCampaigns([]);
-    setActions([]);
-    setIsLiveMode(true);
-    setIsOnboardingOpen(true);
+    const comp = companies.find(c => c.id === activeCompanyId);
+    if (comp) handleSelectCompany(comp.id);
+    else {
+      setReadOnlyPreview(null);
+      setIsLiveMode(true);
+      setIsCreateCompanyOpen(true);
+    }
   };
 
-  // Reload Master Blueprint Demo Data for end-to-end testing
-  const handleLoadDemoData = () => {
-    setBusiness(initialBusiness);
-    setReviews(initialReviews);
-    setLeads(initialLeads);
-    setContentPosts(initialPosts);
-    setCampaigns(initialCampaigns);
-    setActions(initialAutonomousActions);
-    setAuditItems(initialAuditItems);
-    setIsLiveMode(false);
+  // Demo and imported backups are read-only previews, completely separate from live data.
+  const openReadOnlyPreview = async (label: string, input: any): Promise<boolean> => {
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        !input.business || typeof input.business !== 'object' || Array.isArray(input.business) ||
+        typeof input.business.name !== 'string' || !input.business.name.trim()) return false;
+    const collections = [input.reviews, input.leads, input.posts, input.contentPosts, input.campaigns];
+    if (collections.some(value => value !== undefined && !Array.isArray(value))) return false;
+    const preview = {
+      label,
+      businessName: input.business.name,
+      reviews: input.reviews?.length || 0,
+      leads: input.leads?.length || 0,
+      posts: (input.posts ?? input.contentPosts)?.length || 0,
+      campaigns: input.campaigns?.length || 0,
+    };
+    return (await runWorkspaceTransition(() => {
+      setIsOnboardingOpen(false);
+      setIsAskAiOpen(false);
+      setIsResetModalOpen(false);
+      setReadOnlyPreview(preview);
+      setIsLiveMode(false);
+    })) === true;
   };
 
-  const handleImportData = (imported: any) => {
-    if (imported.business) setBusiness(imported.business);
-    if (imported.reviews) setReviews(imported.reviews);
-    if (imported.leads) setLeads(imported.leads);
-    if (imported.posts) setContentPosts(imported.posts);
-    if (imported.contentPosts) setContentPosts(imported.contentPosts);
-    if (imported.campaigns) setCampaigns(imported.campaigns);
-    if (imported.actions) setActions(imported.actions);
-    if (imported.auditItems) setAuditItems(imported.auditItems);
-    if (typeof imported.isLiveMode === 'boolean') setIsLiveMode(imported.isLiveMode);
-  };
+  const handleLoadDemoData = () => openReadOnlyPreview('Demo scenario', {
+    business: initialBusiness, reviews: initialReviews, leads: initialLeads,
+    posts: initialPosts, campaigns: initialCampaigns,
+  });
+
+  const handleImportData = (imported: any) => openReadOnlyPreview('Imported backup', imported);
 
   // Handlers for state updates
   const handleFixAuditItem = (id: string) => {
@@ -845,6 +855,33 @@ export default function App() {
   }
   if (!user || isResetPasswordUrl) {
     return <AuthScreen onAuthenticated={(u) => { setUser(u); setUserRole(u.role || 'owner'); }} />;
+  }
+
+  // No API-capable views, header toggles or live modals are mounted in preview mode.
+  if (readOnlyPreview) {
+    return (
+      <main className="min-h-screen bg-slate-50 p-6">
+        <section className="mx-auto max-w-2xl space-y-5 rounded-3xl border border-slate-200 bg-white p-6">
+          <div role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+            Read-only preview. These records are not connected to live providers or saved to the workspace.
+          </div>
+          <h1 className="text-xl font-bold">{readOnlyPreview.label}: {readOnlyPreview.businessName}</h1>
+          <dl className="grid grid-cols-2 gap-3">
+            {(['reviews', 'leads', 'posts', 'campaigns'] as const).map(key => (
+              <div key={key} className="rounded-xl border p-3">
+                <dt className="capitalize text-sm text-slate-500">{key}</dt>
+                <dd className="text-2xl font-bold">{readOnlyPreview[key]}</dd>
+              </div>
+            ))}
+          </dl>
+          <button type="button" disabled={isWorkspaceTransitioning} onClick={handleFactoryReset} className="rounded-xl bg-indigo-600 px-4 py-2 text-white">
+            {isWorkspaceTransitioning ? 'Loading…' : 'Return to live workspace'}
+          </button>
+          <button type="button" disabled={isWorkspaceTransitioning} onClick={handleLogout} className="ml-3 text-sm font-semibold">Sign out</button>
+          {postActionError && <p role="alert" className="text-sm text-rose-700">{postActionError}</p>}
+        </section>
+      </main>
+    );
   }
 
   return (
