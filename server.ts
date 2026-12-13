@@ -3953,7 +3953,10 @@ app.post('/api/campaigns/internal', async (req, res) => {
 
     const { company_id, companyId, name, objective, status, start_date, end_date, planned_budget, channels, external_campaign_id } = req.body;
 
-    if (!name || !objective) {
+    if (typeof name !== 'string' || !name.trim() || typeof objective !== 'string' || !objective.trim() ||
+        (status !== undefined && !['draft','active','paused','completed'].includes(status)) ||
+        (planned_budget !== undefined && (typeof planned_budget !== 'number' || !Number.isFinite(planned_budget) || planned_budget < 0)) ||
+        (external_campaign_id !== undefined && external_campaign_id !== null && (typeof external_campaign_id !== 'string' || !external_campaign_id.trim()))) {
       res.status(400).json({ success: false, error: 'Campaign name and objective are required' });
       return;
     }
@@ -3973,12 +3976,16 @@ app.post('/api/campaigns/internal', async (req, res) => {
       end_date: end_date || new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().split('T')[0],
       planned_budget: Number(planned_budget) || 0,
       channels: Array.isArray(channels) ? channels : typeof channels === 'string' ? channels.split(',').map((s: string) => s.trim()) : [],
-      external_campaign_id: external_campaign_id || null,
+      external_campaign_id: external_campaign_id ?? null,
     });
 
     res.json({ success: true, campaign });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    if (err?.message === 'INVALID_EXTERNAL_CAMPAIGN_LINK') {
+      res.status(422).json({ success: false, error: 'External campaign is not linked to this workspace provider.' });
+      return;
+    }
+    res.status(503).json({ success: false, error: 'Campaign operation could not be confirmed.' });
   }
 });
 
@@ -4000,6 +4007,13 @@ app.put('/api/campaigns/internal/:id', async (req, res) => {
       return;
     }
 
+    if ((name !== undefined && (typeof name !== 'string' || !name.trim())) ||
+        (objective !== undefined && (typeof objective !== 'string' || !objective.trim())) ||
+        (status !== undefined && !['draft','active','paused','completed'].includes(status)) ||
+        (planned_budget !== undefined && (typeof planned_budget !== 'number' || !Number.isFinite(planned_budget) || planned_budget < 0))) {
+      res.status(400).json({ success: false, error: 'Invalid campaign fields.' });
+      return;
+    }
     const success = await updateInternalCampaign(
       id,
       {
@@ -4015,9 +4029,13 @@ app.put('/api/campaigns/internal/:id', async (req, res) => {
       resolved.companyId
     );
 
-    res.json({ success, message: success ? 'Internal campaign updated' : 'Campaign not found or update failed' });
+    res.status(success ? 200 : 404).json({ success, companyId: resolved.companyId, campaignId: id, message: success ? 'Internal campaign updated' : 'Campaign not found' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    if (err?.message === 'INVALID_EXTERNAL_CAMPAIGN_LINK') {
+      res.status(422).json({ success: false, error: 'External campaign is not linked to this workspace provider.' });
+      return;
+    }
+    res.status(503).json({ success: false, error: 'Campaign operation could not be confirmed.' });
   }
 });
 
@@ -4039,9 +4057,13 @@ app.delete('/api/campaigns/internal/:id', async (req, res) => {
     }
 
     const success = await deleteInternalCampaign(id, resolved.companyId);
-    res.json({ success, message: success ? 'Internal campaign deleted' : 'Campaign not found' });
+    res.status(success ? 200 : 404).json({ success, companyId: resolved.companyId, campaignId: id, message: success ? 'Internal campaign deleted' : 'Campaign not found' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    if (err?.message === 'INVALID_EXTERNAL_CAMPAIGN_LINK') {
+      res.status(422).json({ success: false, error: 'External campaign is not linked to this workspace provider.' });
+      return;
+    }
+    res.status(503).json({ success: false, error: 'Campaign operation could not be confirmed.' });
   }
 });
 
@@ -4111,15 +4133,23 @@ app.post('/api/campaigns/internal/:id/link-external', async (req, res) => {
       return;
     }
 
+    if (external_campaign_id !== null && (typeof external_campaign_id !== 'string' || !external_campaign_id.trim())) {
+      res.status(400).json({ success: false, error: 'An explicit external campaign ID or null is required.' });
+      return;
+    }
     const success = await updateInternalCampaign(
       id,
-      { external_campaign_id: external_campaign_id || null },
+      { external_campaign_id },
       resolved.companyId
     );
 
-    res.json({ success, message: 'External campaign link updated' });
+    res.status(success ? 200 : 404).json({ success, companyId: resolved.companyId, campaignId: id, externalCampaignId: external_campaign_id, message: success ? 'External campaign link updated' : 'Campaign not found' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    if (err?.message === 'INVALID_EXTERNAL_CAMPAIGN_LINK') {
+      res.status(422).json({ success: false, error: 'External campaign is not linked to this workspace provider.' });
+      return;
+    }
+    res.status(503).json({ success: false, error: 'Campaign operation could not be confirmed.' });
   }
 });
 
