@@ -387,7 +387,7 @@ export const createInvoiceSchema = z.object({
   customer_name: z.string().trim().max(255).optional(),
   customer_email: z.string().trim().email().max(255).optional().or(z.literal('')),
   customer_phone: z.string().trim().max(64).optional(),
-  status: z.enum(['Paid', 'Pending', 'Failed', 'Refunded']).optional().default('Paid'),
+  status: z.enum(['Paid', 'Pending', 'Failed', 'Refunded']).optional().default('Pending'),
   hsn_code: z.string().trim().max(32).optional().default('998314'),
   date: z.string().trim().max(32).optional(),
 });
