@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Saved draft editing checkpoint (acceptance pending)
+
+- Existing Calendar Edit shortcut now opens a saved-draft editor for title, caption, date and India wall-clock time; confirmed saves update local and shared workspace state (9604591). Scheduled posts must first be returned to draft. Editing does not approve or publish content.
+- Strict edit schema, tenant-scoped API and draft-only database mutation exclude provider history and protect the expected state (25b86a3, b9b835c, 46b7126). Client validates response identity and schedule fields (0a72693).
+- Executed 19/19 isolated checks against extracted committed code with mocked dependencies: 6 API cases, 4 in-memory database helper cases, 5 time normalization cases and 4 UI save-handler cases. Permanent regression test commit was blocked by the tool; it is not recorded as completed.
+- Scope limitations: MySQL persistence, full build/test and browser acceptance not verified. Concurrent edits within the same draft state are not versioned; editor is limited to title, caption, date and IST time. Other creative fields and provider receipts remain unchanged.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-002 and GAP-P2-E2E-SYNC updated; no original task closure claimed.
+
 ## 2026-12-14 IST — Content approval and scheduling transitions (acceptance pending)
 
 - Status API verifies requested workspace and optional expected prior state; returns confirmed post/company/status on atomic update (2b48a3c). Client verifies response identity and state (9cbb004).
