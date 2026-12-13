@@ -72,7 +72,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const safeLeads = leads || [];
 
   const unanswered = safeReviews.filter((r) => !r.replied);
-  const pendingPost = safePosts.find(p => p.status === 'unknown') || safePosts.find(p => p.status === 'scheduled' || p.status === 'draft');
+  const pendingPost = safePosts.find(p => p.status === 'unknown') || safePosts.find(p => p.status === 'scheduled');
   const [checkingPost, setCheckingPost] = useState(false);
   const handlePendingPost = async () => {
     if (!pendingPost || !companyId || checkingPost) return;
@@ -140,7 +140,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 : totalReviews > 0
                 ? `All recorded reviews are currently answered. Reputation health reflects ${positiveSentimentPct}% positive sentiment.`
                 : 'Customer review telemetry is currently unavailable. Connect Google Business Profile to sync customer feedback.'}
-              {pendingPost && ` 1 scheduled post ready for publication.`}
+              {pendingPost && (pendingPost.status === 'unknown' ? ' 1 post needs provider verification.' : ' 1 scheduled post ready for publication.')}
             </p>
           </div>
 
