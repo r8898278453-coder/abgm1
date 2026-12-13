@@ -1,5 +1,14 @@
 # Gap Register
 
+## Audit remediation workspace navigation — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | fda9b59, ecd2447: eight recognized findings link to existing remediation modules; recommendation and request actions separated | 45/45 isolated assertions passed; browser and live remediation acceptance pending |
+| GAP-P2-E2E-SYNC | fda9b59, dc77aca: ignore late responses from unmounted audit views; permanent navigation and response regression cases | Isolated mocked handler checks passed; full imported suite pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Navigation is not automatic remediation, and dispatched requests may still persist after leaving the view. No original task closure claimed.
+
 ## Server-owned audit lifecycle persistence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
