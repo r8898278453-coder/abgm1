@@ -25,13 +25,14 @@ import {
   updatePostStatusApi,
   deleteContentPostApi,
   publishContentPostApi,
+  reconcileContentPostApi,
 } from '../services/authService';
 
 interface CalendarViewProps {
   posts: ContentPost[];
   companyId?: string;
   onNavigate: (tab: any) => void;
-  onUpdatePostStatus?: (postId: string) => void;
+  onUpdatePostStatus?: (postId: string, status?: ContentPost['status']) => void;
   onDeletePost?: (postId: string) => void;
   onAddNewPost?: (post: ContentPost) => void;
 }
@@ -72,39 +73,39 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   ]);
 
   const handlePublishPost = async (postId: string) => {
-    const previous = [...localPosts];
-    // Optimistic UI state: set to publishing while state machine executes
-    setLocalPosts((prev) =>
-      prev.map((p) => (p.id === postId ? { ...p, status: 'publishing' as const } : p))
-    );
+    const post = localPosts.find(p => p.id === postId);
+    if (!companyId || !post || isPublishingId || post.status === 'publishing' || post.status === 'published') return;
+    const reconcile = post.status === 'unknown';
     setIsPublishingId(postId);
     setActionError(null);
-
     try {
-      const resp = await publishContentPostApi(postId, companyId);
-      if (resp.success && resp.result?.overallStatus === 'PUBLISHED') {
-        setLocalPosts((prev) =>
-          prev.map((p) => (p.id === postId ? { ...p, status: 'published' as const } : p))
-        );
-        setPlanSuccessToast(`✓ ${resp.result?.message || 'Post published and verified by provider.'}`);
+      const resp = reconcile
+        ? await reconcileContentPostApi(postId, companyId)
+        : await publishContentPostApi(postId, companyId);
+      const outcome = resp.result?.overallStatus;
+      const status = outcome === 'PUBLISHED' && resp.success ? 'published'
+        : outcome === 'FAILED' ? 'failed'
+        : outcome === 'UNKNOWN' ? 'unknown' : null;
+      if (status) {
+        setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status } : p));
+        onUpdatePostStatus?.(postId, status);
+      }
+      if (status === 'published') {
+        setPlanSuccessToast(resp.result?.message || 'Publication verified by provider.');
         setTimeout(() => setPlanSuccessToast(null), 4000);
-        onUpdatePostStatus?.(postId);
-      } else if (resp.result?.overallStatus === 'UNKNOWN') {
-        setLocalPosts((prev) =>
-          prev.map((p) => (p.id === postId ? { ...p, status: 'unknown' as const } : p))
-        );
-        setActionError(`⚠️ Provider state unknown: ${resp.result?.message || 'Network timeout while publishing'}`);
       } else {
-        const errorMsg = resp.result?.message || resp.error || 'Provider rejected publishing request';
-        setLocalPosts((prev) =>
-          prev.map((p) => (p.id === postId ? { ...p, status: 'failed' as const } : p))
-        );
-        setActionError(`Failed to publish post: ${errorMsg}`);
+        setActionError(resp.result?.message || resp.error || 'Publication not confirmed. Check provider status before retrying.');
+        if (!status && !reconcile && outcome !== 'IN_PROGRESS' && outcome !== 'SKIPPED_NOT_ELIGIBLE') {
+          setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'unknown' as const } : p));
+          onUpdatePostStatus?.(postId, 'unknown');
+        }
       }
     } catch (err: any) {
-      console.error('Failed to execute publishing job:', err);
-      setLocalPosts(previous);
-      setActionError(`Failed to publish post: ${err?.message || 'Server error'}. Status reverted.`);
+      setActionError(err?.message || 'Publishing status could not be confirmed.');
+      if (!reconcile) {
+        setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'unknown' as const } : p));
+        onUpdatePostStatus?.(postId, 'unknown');
+      }
     } finally {
       setIsPublishingId(null);
     }
@@ -462,11 +463,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     {post.status !== 'published' && post.status !== 'publishing' && (
                       <button
                         onClick={() => handlePublishPost(post.id)}
-                        disabled={isPublishingId === post.id}
+                        disabled={Boolean(isPublishingId) || !companyId}
                         className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition shadow-2xs flex items-center gap-1 disabled:opacity-50"
                       >
                         <Check className="w-3 h-3" />
-                        <span>{isPublishingId === post.id ? 'Publishing...' : post.status === 'failed' || post.status === 'unknown' ? 'Retry Publish' : 'Publish Now'}</span>
+                        <span>{isPublishingId === post.id ? (post.status === 'unknown' ? 'Checking...' : 'Publishing...') : post.status === 'unknown' ? 'Verify Status' : post.status === 'failed' ? 'Retry Publish' : 'Publish Now'}</span>
                       </button>
                     )}
                     <button
