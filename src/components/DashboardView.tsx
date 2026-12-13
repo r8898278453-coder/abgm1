@@ -346,7 +346,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {pendingPost
                   ? pendingPost.status === 'unknown'
                     ? 'Provider publication is unconfirmed. Verify the existing post without publishing again.'
-                    : `Post "${pendingPost.title || 'Campaign Update'}" scheduled for ${pendingPost.scheduled_date || 'this week'}.`
+                    : `Post "${pendingPost.title || 'Campaign Update'}" scheduled for ${pendingPost.scheduledDate || 'this week'}.`
                   : 'All scheduled campaigns are up to date. Generate new visual reels and local showcase posts.'}
               </p>
             </div>
