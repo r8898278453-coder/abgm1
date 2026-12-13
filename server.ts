@@ -5858,91 +5858,82 @@ app.post('/api/razorpay/verify-payment', validateBody(verifyRazorpayPaymentSchem
 // Create Instant Payment Link (for Leads, WhatsApp, Invoices)
 app.post('/api/razorpay/create-payment-link', async (req, res) => {
   try {
-    const { amount, description, customerName, customerPhone, customerEmail, companyId, leadId } = req.body;
-    if (!amount || amount <= 0) {
-      res.status(400).json({ success: false, error: 'Valid amount is required' });
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
       return;
     }
 
+    const { amount, description, customerName, customerPhone, customerEmail, companyId, leadId } = req.body || {};
     const amountInPaise = Math.round(Number(amount) * 100);
-    const creds = await resolveRazorpayCredentials(companyId);
+    if (typeof amount !== 'number' || !Number.isFinite(amount) ||
+        !Number.isSafeInteger(amountInPaise) || amountInPaise < 100 ||
+        Math.abs(amount * 100 - amountInPaise) > 0.000001 ||
+        typeof companyId !== 'string' || !companyId.trim() ||
+        (leadId !== undefined && (typeof leadId !== 'string' || !leadId.trim()))) {
+      res.status(400).json({ success: false, error: 'Valid INR amount, company ID and optional lead ID are required.' });
+      return;
+    }
 
-    let cleanPhone = String(customerPhone || '').replace(/[^0-9]/g, '');
-    if (cleanPhone.length === 10) cleanPhone = '91' + cleanPhone;
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
+      return;
+    }
 
-    if (creds.configured) {
-      try {
-        const authHeader = 'Basic ' + Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
-        const linkPayload = {
-          amount: amountInPaise,
-          currency: 'INR',
-          accept_partial: false,
-          description: description || 'Digital Growth Services & Retainer',
-          customer: {
-            name: customerName || 'Valued Client',
-            contact: cleanPhone ? `+${cleanPhone}` : undefined,
-            email: customerEmail || undefined,
-          },
-          notify: { sms: Boolean(cleanPhone), email: Boolean(customerEmail) },
-          reminder_enable: true,
-          notes: {
-            leadId: leadId || '',
-            companyId: companyId || '',
-          },
-        };
-
-        const linkRes = await fetch('https://api.razorpay.com/v1/payment_links', {
-          method: 'POST',
-          headers: {
-            Authorization: authHeader,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(linkPayload),
-          signal: AbortSignal.timeout(8000),
-        });
-
-        const linkData = await linkRes.json();
-        if (linkRes.ok && linkData.short_url) {
-          res.json({
-            success: true,
-            method: 'razorpay_live',
-            paymentLinkId: linkData.id,
-            shortUrl: linkData.short_url,
-            amount: Number(amount),
-            currency: 'INR',
-          });
-          return;
-        } else {
-          console.warn('Razorpay payment link error:', linkData.error);
-        }
-      } catch (linkErr: any) {
-        console.warn('Razorpay payment link fetch failed:', linkErr?.message);
+    if (leadId) {
+      const lead = await getLeadById(leadId);
+      if (!lead || lead.company_id !== companyId) {
+        res.status(404).json({ success: false, error: 'Lead not found in this workspace.' });
+        return;
       }
     }
 
-    if (isProductionEnvironment()) {
-      res.status(400).json({
-        success: false,
-        error: 'Razorpay API credentials are not configured in production mode. Please configure live Razorpay keys in the Integrations settings.',
-      });
+    // A tenant payment must never fall back to another merchant's environment credentials.
+    const integration = await getCompanyIntegration(companyId, 'razorpay_gateway');
+    const keyId = typeof integration?.credentials?.keyId === 'string' ? integration.credentials.keyId.trim() : '';
+    const keySecret = typeof integration?.credentials?.keySecret === 'string' ? integration.credentials.keySecret.trim() : '';
+    if (!keyId.startsWith('rzp_live_') || !keySecret) {
+      res.status(400).json({ success: false, error: 'Configure live Razorpay credentials for this company before creating payment links.' });
       return;
     }
 
-    // Direct UPI payment link fallback (Standard NPCI UPI Intent URL for phone apps)
-    const upiUri = `upi://pay?pa=r8898278453@okaxis&pn=Aaditech%20Solution&am=${amount}&cu=INR&tn=${encodeURIComponent(description || 'Services Payment')}`;
-    const simulatedLink = `https://rzp.io/i/test_${Date.now().toString(36)}`;
-
-    res.json({
-      success: true,
-      method: 'upi_fallback',
-      shortUrl: simulatedLink,
-      upiUri,
-      amount: Number(amount),
-      currency: 'INR',
-      notice: 'Direct UPI link and simulated Razorpay URL generated.',
+    let cleanPhone = String(customerPhone || '').replace(/[^0-9]/g, '');
+    if (cleanPhone.length === 10) cleanPhone = '91' + cleanPhone;
+    const linkRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64'),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        amount: amountInPaise,
+        currency: 'INR',
+        accept_partial: false,
+        description: description || 'Digital Growth Services & Retainer',
+        customer: { name: customerName || 'Valued Client', contact: cleanPhone ? '+' + cleanPhone : undefined, email: customerEmail || undefined },
+        // Creating a quote link is not consent to send SMS or email notifications.
+        notify: { sms: false, email: false },
+        reminder_enable: false,
+        notes: { leadId: leadId || '', companyId },
+      }),
+      signal: AbortSignal.timeout(8000),
     });
+    const linkData = await linkRes.json();
+    let verifiedUrl = false;
+    try {
+      const url = new URL(linkData.short_url);
+      verifiedUrl = url.protocol === 'https:' && (url.hostname === 'rzp.io' || url.hostname === 'razorpay.com' || url.hostname.endsWith('.razorpay.com')) && !url.username && !url.password;
+    } catch {}
+    if (!linkRes.ok || typeof linkData.id !== 'string' || !linkData.id.trim() || !verifiedUrl ||
+        linkData.amount !== amountInPaise || linkData.currency !== 'INR') {
+      res.status(502).json({ success: false, error: 'Payment link creation was not confirmed by Razorpay. Check provider records before retrying.' });
+      return;
+    }
+
+    res.json({ success: true, method: 'razorpay_live', paymentLinkId: linkData.id, shortUrl: linkData.short_url, amount, currency: 'INR', companyId });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    res.status(502).json({ success: false, error: 'Payment link request could not be confirmed. Check provider records before retrying.' });
   }
 });
 
