@@ -124,6 +124,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '008_job_queue_tenant_idempotency': '8fe066ba6456242c12df2bda98e730a0ee41866342d7adc6cf6a98c804fce4ca',
   '009_review_source_index': '0a137f9551fba961eedaae7b360b1f9c3f563f36b84dd176d1967a0b14f5ea61',
   '010_custom_domain_global_identity': '3867301d4b0f54834401faac5e8f2672aaae319123595443a5ef3d089f7bc3d55',
+  '011_invoice_verified_lead_binding': crypto.createHash('sha256').update('011_invoice_verified_lead_binding:invoices.lead_id:varchar64:nullable:v1').digest('hex'),
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -787,6 +788,21 @@ export const MIGRATIONS: MigrationDefinition[] = [
       await db.query('ALTER TABLE custom_domains ADD UNIQUE KEY uq_custom_domain_host (domain)');
     },
   },
+  {
+    name: '011_invoice_verified_lead_binding',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['011_invoice_verified_lead_binding'],
+    up: async (db) => {
+      const [rows]: any = await db.query(
+        "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'invoices' AND COLUMN_NAME = 'lead_id'"
+      );
+      if (!rows.length) {
+        await db.query('ALTER TABLE invoices ADD COLUMN lead_id VARCHAR(64) DEFAULT NULL AFTER company_id');
+      } else if (rows.length !== 1 || rows[0].DATA_TYPE !== 'varchar' ||
+                 Number(rows[0].CHARACTER_MAXIMUM_LENGTH) < 64 || rows[0].IS_NULLABLE !== 'YES') {
+        throw new Error('INVOICE_LEAD_BINDING_COLUMN_INVALID');
+      }
+    },
+  },
 ];
 
 /**
@@ -1140,6 +1156,15 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
 
       // A migration record alone cannot prove the live schema has not drifted.
       const missingColumns: string[] = [];
+      if (existingTableSet.has('invoices')) {
+        const [leadColumns]: any = await conn.query(
+          "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'invoices' AND COLUMN_NAME = 'lead_id'"
+        );
+        if (leadColumns.length !== 1 || leadColumns[0].DATA_TYPE !== 'varchar' ||
+            Number(leadColumns[0].CHARACTER_MAXIMUM_LENGTH) < 64 || leadColumns[0].IS_NULLABLE !== 'YES') {
+          missingColumns.push('invoices.lead_id');
+        }
+      }
       if (existingTableSet.has('rank_observations')) {
         const [identityColumns]: any = await conn.query(
           "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rank_observations' AND COLUMN_NAME = 'target_place_id'"
