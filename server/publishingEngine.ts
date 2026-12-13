@@ -487,6 +487,62 @@ async function dispatchPlatformWithRetry(
   };
 }
 
+/** Read-only provider reconciliation: never creates a new external post. */
+async function reconcilePlatform(post: DbContentPost, platform: string): Promise<ProviderDispatchResult> {
+  const unknown = (message: string, providerPostId?: string | null): ProviderDispatchResult => ({
+    platform, success: false, status: 'UNKNOWN', errorType: 'TIMEOUT_UNKNOWN',
+    errorMessage: message, providerPostId, attemptsMade: 0,
+  });
+  try {
+    const record = await getLatestPublishingRecord(post.id, platform);
+    if (!record || record.company_id !== post.company_id) return unknown('No matching tenant publishing record.');
+    const receipt = record.provider_post_id;
+    if (record.status === 'PUBLISHED' && receipt?.trim()) {
+      return { platform, success: true, status: 'PUBLISHED', providerPostId: receipt, attemptsMade: 0 };
+    }
+    if (record.status === 'FAILED') {
+      return { platform, success: false, status: 'FAILED', providerPostId: receipt,
+        errorMessage: record.error_message, attemptsMade: 0 };
+    }
+    if (platform !== 'google' || record.status !== 'UNKNOWN' || !receipt) {
+      return unknown('Provider outcome requires manual reconciliation.', receipt);
+    }
+    const integration = await getCompanyIntegration(post.company_id, 'google_gmb_oauth');
+    const credentials = integration?.credentials;
+    const accountId = String(credentials?.accountId || '').trim().replace(/^accounts\//, '');
+    const locationId = String(credentials?.locationId || '').trim().replace(/^locations\//, '');
+    const token = String(credentials?.oauthToken || '').trim();
+    const prefix = `accounts/${accountId}/locations/${locationId}/localPosts/`;
+    if (!integration || !['connected', 'verified', 'saved'].includes(integration.status) ||
+        !/^\d+$/.test(accountId) || !/^\d+$/.test(locationId) || !token ||
+        !receipt.startsWith(prefix) || !/^[A-Za-z0-9_-]+$/.test(receipt.slice(prefix.length))) {
+      return unknown('Google OAuth credentials or saved resource identity do not match.', receipt);
+    }
+    const response = await fetch(`https://mybusiness.googleapis.com/v4/${receipt}`, {
+      method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json();
+    if (!response.ok || data?.error || data?.name !== receipt) {
+      return unknown('Google local post status could not be confirmed.', receipt);
+    }
+    if (data.state !== 'LIVE' && data.state !== 'REJECTED') {
+      return unknown('Google local post is not yet confirmed live.', receipt);
+    }
+    const live = data.state === 'LIVE';
+    const saved = await updatePublishingRecord(record.id, {
+      status: live ? 'PUBLISHED' : 'FAILED',
+      error_type: live ? null : 'PERMANENT',
+      error_message: live ? null : 'Google rejected the local post.',
+      ...(live ? { published_at: new Date().toISOString() } : {}),
+    });
+    if (!saved) return unknown('Reconciled provider status could not be persisted.', receipt);
+    return { platform, success: live, status: live ? 'PUBLISHED' : 'FAILED', providerPostId: receipt,
+      errorMessage: live ? null : 'Google rejected the local post.', attemptsMade: 0 };
+  } catch {
+    return unknown('Provider status reconciliation unavailable.');
+  }
+}
+
 /**
  * Main Autonomous Publishing State Machine:
  * Content -> Publishing Job -> Provider Adapter -> Provider API -> Provider Success -> Publishing Record -> PUBLISHED.
@@ -499,7 +555,7 @@ async function dispatchPlatformWithRetry(
  */
 export async function executePublishingJob(
   postOrOptions: DbContentPost | { postId: string; companyId?: string; platform?: string; payload?: any; platforms?: string[] },
-  options?: { force?: boolean; triggeredBy?: string; scheduledGuard?: (post: DbContentPost) => Promise<boolean>; dispatchGuard?: (post: DbContentPost) => Promise<boolean> }
+  options?: { force?: boolean; triggeredBy?: string; scheduledGuard?: (post: DbContentPost) => Promise<boolean>; dispatchGuard?: (post: DbContentPost) => Promise<boolean>; reconcileOnly?: boolean }
 ): Promise<PublishingJobResult> {
   const request = 'postId' in postOrOptions ? postOrOptions : null;
   const postId = 'postId' in postOrOptions ? postOrOptions.postId : postOrOptions.id;
@@ -516,7 +572,7 @@ export async function executePublishingJob(
   }
   const post: DbContentPost = {
     ...existing,
-    platforms: request?.platform ? [request.platform] : (request?.platforms || existing.platforms),
+    platforms: options?.reconcileOnly ? existing.platforms : (request?.platform ? [request.platform] : (request?.platforms || existing.platforms)),
     caption: request?.payload?.caption || existing.caption,
     headline: request?.payload?.headline || existing.headline,
   };
@@ -537,6 +593,10 @@ export async function executePublishingJob(
     } catch { return false; }
   };
   if (!await scheduledEligible()) return skippedScheduled();
+
+  if (options?.reconcileOnly && post.status !== 'unknown') {
+    return { ...skippedScheduled(), message: 'Only posts with unknown outcomes require reconciliation.' };
+  }
 
   const idempotencyKey = `pub_${post.id}`;
 
@@ -616,7 +676,7 @@ export async function executePublishingJob(
           attemptsMade: 0, errorMessage: 'Publishing eligibility changed; channel not dispatched.' });
         continue;
       }
-      const result = await dispatchPlatformWithRetry(
+      const result = options?.reconcileOnly ? await reconcilePlatform(post, platform) : await dispatchPlatformWithRetry(
         platform,
         post,
         companyId,
