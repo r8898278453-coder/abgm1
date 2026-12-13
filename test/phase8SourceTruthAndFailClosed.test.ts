@@ -672,6 +672,127 @@ async function main() {
     assert.equal(source.split('key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}').length, 4);
   });
 
+  await runTest('Autonomous execution refreshes confirmed workspace records without synthesizing outcomes', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const autonomousCallbackGeneration =');
+    const end = source.indexOf('  // Switch to Telegram', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replaceAll('<{ success: boolean; actions: AutonomousAction[] }>', '')
+      .replaceAll(': string', '');
+    const makeHandler = new Function('env',
+      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,fetchCompanyReviews,fetchCompanyPosts,apiRequest,setReviews,setContentPosts,setActions,setPostActionError}=env;\n' +
+      code + '\nreturn handleApproveAction;');
+    const setup = () => {
+      const updates: any[] = [];
+      const calls: string[] = [];
+      let error: string | null = null;
+      const generation = { current: 1 };
+      const env = {
+        activeCompanyId: 'c1',
+        activeCompanyIdRef: { current: 'c1' },
+        workspaceLoadGeneration: generation,
+        fetchCompanyReviews: async (id: string) => { calls.push(id); return []; },
+        fetchCompanyPosts: async (id: string) => { calls.push(id); return [{ id: 'p2', status: 'draft' }]; },
+        apiRequest: async (url: string): Promise<any> => { calls.push(url); return { success: true, actions: [{ id: 'a1', status: 'executed' }] }; },
+        setReviews: (v: any) => updates.push(v),
+        setContentPosts: (v: any) => updates.push(v),
+        setActions: (v: any) => updates.push(v),
+        setPostActionError: (v: string) => { error = v; },
+      };
+      return { env, generation, updates, calls, error: () => error };
+    };
+    let t = setup();
+    await makeHandler(t.env)('a1');
+    assert.deepEqual(t.updates, [[], [{ id: 'p2', status: 'draft' }], [{ id: 'a1', status: 'executed' }]]);
+    assert.deepEqual(t.calls, ['c1', 'c1', '/api/autonomous/actions?companyId=c1']);
+    t = setup();
+    t.env.apiRequest = async () => ({ success: false });
+    await makeHandler(t.env)('a1');
+    assert.equal(t.updates.length, 0);
+    assert.ok(t.error());
+    t = setup();
+    const pending = makeHandler(t.env)('a1');
+    t.generation.current++;
+    await pending;
+    assert.equal(t.updates.length, 0);
+    assert.equal(t.error(), null);
+    assert.ok(source.includes('const loadedActions = companyActions.actions;'));
+    assert.ok(!source.includes('autonomous_actions: actions,'));
+  });
+
+  await runTest('Autonomous action handlers enforce confirmation, scope, emergency stop and single in-flight decision', async () => {
+    const source = readFileSync(new URL('../src/components/AutonomousEngineView.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const beginAction =');
+    const end = source.indexOf('\n  return (', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replaceAll('<{ success: boolean; action?: AutonomousAction; error?: string }>', '')
+      .replaceAll('<{ success: boolean; result?: any; error?: string }>', '')
+      .replaceAll(': string', '')
+      .replaceAll('err: any', 'err');
+    const makeHandlers = new Function('env',
+      'const {companyId,isMounted,actionInFlight,actions,setBusyActionIds,isEmergencyPaused,apiRequest,setActions,setStatusNotice,onApproveAction,fetchAutonomousData}=env;\n' +
+      code + '\nreturn {handleApproveAndExecute,handleRejectAction};');
+    const setup = () => {
+      const calls: string[] = [];
+      const states: any[] = [];
+      let notice: any = null;
+      let callback = 0;
+      const action = { id: 'a1', company_id: 'c1', approval_status: 'pending_approval' };
+      const env = {
+        companyId: 'c1', isMounted: { current: true }, actionInFlight: { current: new Set<string>() },
+        actions: [action], setBusyActionIds: () => {}, isEmergencyPaused: false,
+        apiRequest: async (url: string): Promise<any> => {
+          calls.push(url);
+          if (url.endsWith('/approve')) return { success: true, action: { ...action, approval_status: 'approved' } };
+          if (url.endsWith('/reject')) return { success: true, action: { ...action, approval_status: 'rejected' } };
+          return { success: true, result: { status: 'EXECUTED' } };
+        },
+        setActions: (fn: (previous: any[]) => any[]) => states.push(fn([action])),
+        setStatusNotice: (v: any) => { notice = v; },
+        onApproveAction: async () => { callback++; },
+        fetchAutonomousData: async () => {},
+      };
+      return { env, calls, states, notice: () => notice, callback: () => callback };
+    };
+    let t = setup();
+    await makeHandlers(t.env).handleApproveAndExecute('a1');
+    assert.equal(t.calls.length, 2);
+    assert.equal(t.callback(), 1);
+    assert.equal(t.states[0][0].approval_status, 'approved');
+    t = setup();
+    t.env.apiRequest = async (url: string) => { t.calls.push(url); return { success: false }; };
+    await makeHandlers(t.env).handleApproveAndExecute('a1');
+    assert.equal(t.calls.length, 1);
+    assert.equal(t.callback(), 0);
+    assert.equal(t.notice().type, 'error');
+    t = setup();
+    t.env.actions[0].company_id = 'foreign';
+    await makeHandlers(t.env).handleApproveAndExecute('a1');
+    assert.equal(t.calls.length, 0);
+    t = setup();
+    const handlers = makeHandlers(t.env);
+    await Promise.all([handlers.handleApproveAndExecute('a1'), handlers.handleRejectAction('a1')]);
+    assert.equal(t.calls.length, 2);
+    assert.equal(t.callback(), 1);
+    t = setup();
+    const pending = makeHandlers(t.env).handleApproveAndExecute('a1');
+    t.env.isMounted.current = false;
+    await pending;
+    assert.equal(t.calls.length, 1);
+    assert.equal(t.callback(), 0);
+    t = setup();
+    t.env.isEmergencyPaused = true;
+    await makeHandlers(t.env).handleApproveAndExecute('a1');
+    assert.equal(t.calls.length, 0);
+    t = setup();
+    t.env.apiRequest = async (url: string) => { t.calls.push(url); return { success: false }; };
+    await makeHandlers(t.env).handleRejectAction('a1');
+    assert.equal(t.states.length, 0);
+    assert.equal(t.notice().type, 'error');
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
