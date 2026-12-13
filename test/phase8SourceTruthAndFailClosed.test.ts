@@ -661,6 +661,120 @@ async function main() {
     assert.ok(source.includes('settingsBaselineRef.current === fingerprint'));
   });
 
+  await runTest('Cached authentication cannot unlock workspace without server confirmation', async () => {
+    const source = readFileSync(new URL('../src/services/authService.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function checkAuthSession(');
+    const end = source.indexOf('export async function requestPasswordResetApi', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace('export async function checkAuthSession(): Promise<AuthUser | null>', 'async function checkAuthSession()')
+      .replace('<{ success: boolean; user: AuthUser }>', '');
+    const make = new Function('env',
+      'const {getStoredToken,clearStoredSession,apiRequest,localStorage,USER_KEY}=env;\n' +
+      code + '\nreturn checkAuthSession;');
+    const setup = (initialToken: string | null = 'token') => {
+      let token = initialToken;
+      let cleared = 0;
+      let cached = 0;
+      let calls = 0;
+      const env = {
+        getStoredToken: () => token,
+        clearStoredSession: () => { cleared++; token = null; },
+        apiRequest: async (): Promise<any> => { calls++; return { success: true, user: { id: 'u1' } }; },
+        localStorage: { setItem: () => { cached++; } },
+        USER_KEY: 'user',
+      };
+      return { env, run: () => make(env)(), changeToken: (value: string) => { token = value; },
+        cleared: () => cleared, cached: () => cached, calls: () => calls };
+    };
+    let t = setup(null);
+    assert.equal(await t.run(), null);
+    assert.equal(t.cleared(), 1);
+    assert.equal(t.calls(), 0);
+    t = setup();
+    assert.equal((await t.run()).id, 'u1');
+    assert.equal(t.cached(), 1);
+    for (const response of [{ success: false, user: { id: 'u1' } }, { success: true, user: { id: ' ' } }]) {
+      t = setup();
+      t.env.apiRequest = async () => response;
+      assert.equal(await t.run(), null);
+      assert.equal(t.cleared(), 1);
+      assert.equal(t.cached(), 0);
+    }
+    t = setup();
+    t.env.apiRequest = async () => { throw new Error('offline'); };
+    assert.equal(await t.run(), null);
+    assert.equal(t.cleared(), 1);
+    t = setup();
+    let resolve!: (value: any) => void;
+    t.env.apiRequest = () => new Promise(r => { resolve = r; });
+    const late = t.run();
+    t.changeToken('new-token');
+    resolve({ success: true, user: { id: 'old-user' } });
+    assert.equal(await late, null);
+    assert.equal(t.cleared(), 0);
+    assert.equal(t.cached(), 0);
+    t = setup();
+    let reject!: (error: Error) => void;
+    t.env.apiRequest = () => new Promise((_r, j) => { reject = j; });
+    const failed = t.run();
+    t.changeToken('new-token');
+    reject(new Error('old request failed'));
+    assert.equal(await failed, null);
+    assert.equal(t.cleared(), 0);
+
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    assert.ok(app.includes('useState<AuthUser | null>(null)'));
+    assert.ok(app.includes('if (isVerifyingSession) return;'));
+    assert.ok(app.indexOf('if (isVerifyingSession) {') < app.indexOf('return <AuthScreen'));
+    assert.ok(!app.includes('getStoredUser'));
+  });
+
+  await runTest('Browser lifecycle warns about pending settings and attempts hidden-tab flush', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  // Browser exits cannot');
+    const end = source.indexOf('  // Factory reset', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('event: BeforeUnloadEvent', 'event');
+    const make = new Function('env',
+      'const {useEffect,dirtySettingsRef,flushWorkspaceSettings,window,document}=env;\n' + code);
+    const handlers: Record<string, (...args: any[]) => void> = {};
+    const removed: string[] = [];
+    let flushes = 0;
+    let cleanup!: () => void;
+    const target = {
+      addEventListener: (name: string, fn: (...args: any[]) => void) => { handlers[name] = fn; },
+      removeEventListener: (name: string, fn: (...args: any[]) => void) => {
+        if (handlers[name] === fn) removed.push(name);
+      },
+    };
+    const env = {
+      useEffect: (fn: () => () => void) => { cleanup = fn(); },
+      dirtySettingsRef: { current: null as any },
+      flushWorkspaceSettings: async () => { flushes++; },
+      window: target, document: { ...target, visibilityState: 'visible' },
+    };
+    make(env);
+    let prevented = 0;
+    const event = { preventDefault: () => { prevented++; }, returnValue: undefined as string | undefined };
+    handlers.beforeunload(event);
+    assert.equal(prevented, 0);
+    env.dirtySettingsRef.current = { payload: {} };
+    handlers.beforeunload(event);
+    assert.equal(prevented, 1);
+    assert.equal(event.returnValue, '');
+    handlers.visibilitychange();
+    assert.equal(flushes, 0);
+    env.document.visibilityState = 'hidden';
+    handlers.visibilitychange();
+    assert.equal(flushes, 1);
+    env.dirtySettingsRef.current = null;
+    handlers.visibilitychange();
+    assert.equal(flushes, 1);
+    cleanup();
+    assert.equal(removed.length, 2);
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
