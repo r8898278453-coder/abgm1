@@ -13,17 +13,33 @@ import {
   FileCode2,
   X,
 } from 'lucide-react';
-import { GrowthScore, AuditItem, BusinessProfile } from '../types';
+import { GrowthScore, AuditItem, BusinessProfile, NavigationTab } from '../types';
 import { freshBlankGrowthScore } from '../data/initialData';
 import { DataStatusBadge } from './DataStatusBadge';
 import { apiRequest } from '../services/authService';
+
+// Route only recognized, tenant-specific audit issues to their existing workspace tools.
+export function getAuditActionDestination(itemId: string, companyId: string): NavigationTab | null {
+  if (!companyId) return null;
+  const destinations: [string, NavigationTab][] = [
+    ['gmb_unlinked', 'integrations'],
+    ['reviews_unreplied', 'reviews'],
+    ['reviews_low_rating', 'reviews'],
+    ['seo_outside_3pack', 'local_seo'],
+    ['seo_perimeter_drop', 'local_seo'],
+    ['content_no_scheduled', 'calendar'],
+    ['leads_uncontacted', 'leads'],
+    ['website_missing', 'website'],
+  ];
+  return destinations.find(([issue]) => itemId === 'aud_' + issue + '_' + companyId)?.[1] || null;
+}
 
 interface AuditViewProps {
   growthScore?: GrowthScore;
   auditItems?: AuditItem[];
   onResolveItem?: (id: string) => void;
   onFixItem?: (id: string) => void;
-  onNavigate?: (tab: any) => void;
+  onNavigate?: (tab: NavigationTab) => void;
   business?: BusinessProfile;
   companyId?: string;
   onRescanAudit?: (newItems: AuditItem[]) => void;
@@ -34,7 +50,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
   auditItems = [],
   onResolveItem,
   onFixItem,
-  onNavigate = (_tab: any) => {},
+  onNavigate,
   companyId,
   onRescanAudit,
 }) => {
@@ -44,6 +60,16 @@ export const AuditView: React.FC<AuditViewProps> = ({
   const [showTelemetryModal, setShowTelemetryModal] = useState(false);
 
   const auditRequestInFlight = React.useRef(false);
+  const auditMounted = React.useRef(false);
+  React.useEffect(() => {
+    auditMounted.current = true;
+    return () => { auditMounted.current = false; };
+  }, []);
+  const openRemediationWorkspace = (item: AuditItem) => {
+    if (!auditMounted.current || !companyId || !onNavigate || item.resolved || auditRequestInFlight.current) return;
+    const destination = getAuditActionDestination(item.id, companyId);
+    if (destination) onNavigate(destination);
+  };
   const [auditNotice, setAuditNotice] = useState<string | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
 
@@ -58,6 +84,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
         `/api/companies/${encodeURIComponent(companyId)}/audit/${encodeURIComponent(item.id)}/resolve`,
         { method: 'POST' }
       );
+      if (!auditMounted.current) return;
       if (data.success !== true || data.companyId !== companyId || data.auditId !== item.id ||
           data.status !== 'MANUAL_ACTION_REQUIRED' || !Array.isArray(data.auditItems) ||
           !data.auditItems.some(a => a.id === item.id && a.resolved === false)) {
@@ -67,10 +94,10 @@ export const AuditView: React.FC<AuditViewProps> = ({
       onRescanAudit(data.auditItems);
       setAuditNotice(data.message);
     } catch {
-      setAuditError('Remediation request could not be confirmed. Run a fresh audit.');
+      if (auditMounted.current) setAuditError('Remediation request could not be confirmed. Run a fresh audit.');
     } finally {
       auditRequestInFlight.current = false;
-      setFixingItemId(null);
+      if (auditMounted.current) setFixingItemId(null);
     }
   };
 
@@ -84,6 +111,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
       const data = await apiRequest<{ success: boolean; companyId: string; auditItems: AuditItem[] }>(
         `/api/companies/${encodeURIComponent(companyId)}/audit/scan`, { method: 'POST' }
       );
+      if (!auditMounted.current) return;
       if (data.success !== true || data.companyId !== companyId || !Array.isArray(data.auditItems)) {
         setAuditError('Audit scan not confirmed. Previous results retained.');
         return;
@@ -91,10 +119,10 @@ export const AuditView: React.FC<AuditViewProps> = ({
       onRescanAudit(data.auditItems);
       setAuditNotice('Fresh evidence scan completed.');
     } catch {
-      setAuditError('Audit evidence could not be confirmed. Previous results retained.');
+      if (auditMounted.current) setAuditError('Audit evidence could not be confirmed. Previous results retained.');
     } finally {
       auditRequestInFlight.current = false;
-      setIsScanning(false);
+      if (auditMounted.current) setIsScanning(false);
     }
   };
 
@@ -360,10 +388,10 @@ export const AuditView: React.FC<AuditViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              Top 10 Business Growth Bottlenecks
+              Business Growth Audit Findings
             </h2>
             <p className="text-xs text-slate-500">
-              Prioritized by potential revenue and Google ranking impact.
+              Review evidence, complete recommended work, and run a new audit to verify the outcome.
             </p>
           </div>
 
@@ -414,6 +442,11 @@ export const AuditView: React.FC<AuditViewProps> = ({
 
         {/* Audit item list */}
         <div className="space-y-3">
+          {filteredItems.length === 0 && (
+            <p className="text-sm text-slate-500 p-4 border border-dashed rounded-xl">
+              {safeAuditItems.length === 0 ? 'No audit results recorded here yet. Run an evidence audit to evaluate this workspace.' : 'No findings match this filter.'}
+            </p>
+          )}
           {filteredItems.map((item) => (
             <div
               key={item.id}
@@ -439,6 +472,9 @@ export const AuditView: React.FC<AuditViewProps> = ({
                 <p className="text-xs text-slate-600 leading-relaxed">
                   {item.evidence || item.description}
                 </p>
+                {!item.resolved && item.recommendation && (
+                  <p className="text-xs text-slate-700 leading-relaxed"><strong>Recommended work:</strong> {item.recommendation}</p>
+                )}
               </div>
 
               {(item.requestedAt || item.lifecycleHistory?.length) ? (
@@ -457,7 +493,13 @@ export const AuditView: React.FC<AuditViewProps> = ({
               ) : null}
 
               {/* Action */}
-              <div className="flex items-center gap-2 flex-shrink-0">
+              <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+                {!item.resolved && companyId && onNavigate && getAuditActionDestination(item.id, companyId) && (
+                  <button onClick={() => openRemediationWorkspace(item)} disabled={isScanning || !!fixingItemId}
+                    className="text-xs font-bold text-indigo-700 border rounded-xl px-3 py-2 disabled:opacity-50">
+                    {item.actionText || 'Open workspace tool'} <ArrowRight className="w-3 h-3 inline" />
+                  </button>
+                )}
                 {item.resolved ? (
                   <span className="flex items-center gap-1.5 text-xs text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl">
                     <Check className="w-3.5 h-3.5" /> Verified condition
@@ -478,7 +520,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
                     ) : (
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
-                    <span>{fixingItemId === item.id ? 'Requesting...' : item.requestedAt ? 'Request again' : item.actionText}</span>
+                    <span>{fixingItemId === item.id ? 'Requesting...' : item.requestedAt ? 'Request again' : 'Record action request'}</span>
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 )}
