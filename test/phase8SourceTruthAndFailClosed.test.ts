@@ -775,6 +775,103 @@ async function main() {
     assert.equal(removed.length, 2);
   });
 
+  await runTest('Demo and backup previews cannot replace live workspace data', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const handleFactoryReset =');
+    const end = source.indexOf('  // Handlers for state updates', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace('async (label: string, input: any): Promise<boolean>', 'async (label, input)')
+      .replace('(imported: any)', '(imported)');
+    const make = new Function('env',
+      'const {companies,activeCompanyId,handleSelectCompany,setReadOnlyPreview,setIsLiveMode,setIsCreateCompanyOpen,runWorkspaceTransition,setIsOnboardingOpen,setIsAskAiOpen,setIsResetModalOpen,initialBusiness,initialReviews,initialLeads,initialPosts,initialCampaigns}=env;\n' +
+      code + '\nreturn {handleFactoryReset,openReadOnlyPreview,handleLoadDemoData,handleImportData};');
+    const setup = () => {
+      const events: string[] = [];
+      let preview: any = null;
+      let live = true;
+      let allow = true;
+      const env = {
+        companies: [{ id: 'c1' }], activeCompanyId: 'c1',
+        handleSelectCompany: (id: string) => events.push('reload:' + id),
+        setReadOnlyPreview: (value: any) => { preview = value; },
+        setIsLiveMode: (value: boolean) => { live = value; },
+        setIsCreateCompanyOpen: (value: boolean) => events.push('create:' + value),
+        runWorkspaceTransition: async (fn: () => void) => {
+          events.push('flush');
+          if (!allow) return;
+          await fn();
+          return true;
+        },
+        setIsOnboardingOpen: () => {}, setIsAskAiOpen: () => {}, setIsResetModalOpen: () => {},
+        initialBusiness: { name: 'Demo' }, initialReviews: [{}], initialLeads: [],
+        initialPosts: [{}, {}], initialCampaigns: [],
+      };
+      return { env, h: make(env), events, preview: () => preview, live: () => live, block: () => { allow = false; } };
+    };
+    let t = setup();
+    assert.equal(await t.h.handleLoadDemoData(), true);
+    assert.equal(t.preview().posts, 2);
+    assert.equal(t.live(), false);
+    assert.deepEqual(t.events, ['flush']);
+    t = setup();
+    assert.equal(await t.h.handleImportData({ business: { name: 'Backup' }, contentPosts: [{}, {}], isLiveMode: true }), true);
+    assert.equal(t.preview().label, 'Imported backup');
+    assert.equal(t.live(), false);
+    assert.equal(t.preview().posts, 2);
+    t = setup();
+    assert.equal(await t.h.handleImportData({ business: { name: 'x' }, leads: {} }), false);
+    assert.equal(await t.h.handleImportData({ business: { name: ' ' } }), false);
+    assert.deepEqual(t.events, []);
+    t = setup();
+    t.block();
+    assert.equal(await t.h.handleLoadDemoData(), false);
+    assert.equal(t.preview(), null);
+    assert.equal(t.live(), true);
+    t = setup();
+    t.h.handleFactoryReset();
+    assert.deepEqual(t.events, ['reload:c1']);
+    const preview = source.slice(source.indexOf('  if (readOnlyPreview) {'), source.indexOf('      {/* Top Header Navigation */}'));
+    assert.ok(preview.includes('Return to live workspace'));
+    assert.ok(!preview.includes('<Header'));
+    assert.ok(!preview.includes('<ReviewsView'));
+    assert.ok(!preview.includes('<AutonomousEngineView'));
+  });
+
+  await runTest('Backup preview reports failure and suppresses duplicate requests', async () => {
+    const source = readFileSync(new URL('../src/components/ResetSystemModal.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const openPreview =');
+    const end = source.indexOf('\n  return (', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace('work: () => Promise<boolean>', 'work')
+      .replace('e: React.ChangeEvent<HTMLInputElement>', 'e');
+    const make = new Function('env',
+      'const {previewInFlight,setIsOpeningPreview,setImportStatus,onClose,onImportData}=env;\n' +
+      code + '\nreturn {openPreview,handleFileChange};');
+    const errors: Array<string | null> = [];
+    let closed = 0;
+    const env = {
+      previewInFlight: { current: false }, setIsOpeningPreview: () => {},
+      setImportStatus: (value: string | null) => errors.push(value),
+      onClose: () => { closed++; }, onImportData: async () => true,
+    };
+    const h = make(env);
+    await h.openPreview(async () => false);
+    assert.equal(closed, 0);
+    assert.ok(errors.some(v => v?.includes('could not')));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const first = h.openPreview(async () => { await gate; return true; });
+    await h.openPreview(async () => { throw new Error('duplicate'); });
+    release();
+    await first;
+    assert.equal(closed, 1);
+    assert.equal(env.previewInFlight.current, false);
+    assert.ok(source.includes('file.size > 5 * 1024 * 1024'));
+    assert.ok(!source.includes('Backup restored successfully!'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
