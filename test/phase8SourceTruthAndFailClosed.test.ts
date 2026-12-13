@@ -1307,6 +1307,71 @@ async function main() {
     assert.ok(app.includes('dashboard:') && app.includes('companyId={activeCompanyId || undefined}'));
   });
 
+  await runTest('WhatsApp delivery reconciliation isolates sender and recipient and never regresses confirmed delivery', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function mergeWhatsAppDelivery');
+    const end = source.indexOf('export async function recordAutonomousAuditLog', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replaceAll('export ', '')
+      .replace('(previous: any, status: string, timestamp: number): any | null', '(previous, status, timestamp)')
+      .replace('const ranks: Record<string, number>', 'const ranks')
+      .replace(/async function reconcileAutonomousWhatsAppDelivery\([\s\S]*?\): Promise<'UPDATED' \| 'UNCHANGED' \| 'UNMATCHED'>/, 'async function reconcileAutonomousWhatsAppDelivery(input)')
+      .replace('(row: DbAutonomousAction)', '(row)').replaceAll(': any', '')
+      .replace("let result: 'UPDATED' | 'UNCHANGED' | 'UNMATCHED'", 'let result')
+      .replace('<mysql.ResultSetHeader>', '');
+    const make = new Function('env', 'const {getDbPool,assertNotProductionFallback,inMemoryAutonomousActions}=env;\n' + code +
+      '\nreturn {mergeWhatsAppDelivery,reconcileAutonomousWhatsAppDelivery};');
+    const provider = { provider: 'meta_whatsapp_cloud_api', messageId: 'wamid.fixture', senderId: '123',
+      recipientId: '919820012345', dispatchStatus: 'ACCEPTED', deliveryStatus: 'UNCONFIRMED' };
+    const row = { id: 'a1', company_id: 'c1', action_type: 'send_whatsapp', execution_state: 'executed', provider_response: provider };
+    const input = { companyId: 'c1', senderId: '123', messageId: 'wamid.fixture', recipientId: '919820012345', status: 'delivered', timestamp: 100 };
+    const setup = (sql: boolean, fail = false) => {
+      const rows = [{ ...row, provider_response: { ...provider } }];
+      let pending: any, rollbacks = 0, commits = 0;
+      const conn = {
+        beginTransaction: async () => {},
+        query: async (q: string, args: any[]) => {
+          if (q.startsWith('SELECT')) return [rows.filter(r => r.company_id === args[0] && r.provider_response.messageId === args[1])];
+          if (q.startsWith('UPDATE')) { if (fail) throw new Error('write failed'); pending = JSON.parse(args[0]); return [{ affectedRows: 1 }]; }
+          throw new Error('unexpected query');
+        },
+        commit: async () => { if (pending) rows[0].provider_response = pending; pending = null; commits++; },
+        rollback: async () => { pending = null; rollbacks++; }, release: () => {},
+      };
+      const helpers = make({ getDbPool: async () => sql ? { getConnection: async () => conn } : null,
+        assertNotProductionFallback: () => { if (sql) throw new Error('fallback'); }, inMemoryAutonomousActions: rows });
+      return { rows, ...helpers, counts: () => [commits, rollbacks] };
+    };
+    for (const sql of [false, true]) {
+      const t = setup(sql);
+      for (const patch of [{ companyId: 'c2' }, { senderId: '456' }, { recipientId: '919999999999' }, { messageId: 'other' }]) {
+        assert.equal(await t.reconcileAutonomousWhatsAppDelivery({ ...input, ...patch }), 'UNMATCHED');
+      }
+      assert.equal(await t.reconcileAutonomousWhatsAppDelivery(input), 'UPDATED');
+      assert.equal(t.rows[0].provider_response.deliveryStatus, 'DELIVERED');
+      assert.equal(await t.reconcileAutonomousWhatsAppDelivery({ ...input, status: 'sent', timestamp: 90 }), 'UNCHANGED');
+      assert.equal(await t.reconcileAutonomousWhatsAppDelivery({ ...input, status: 'failed', timestamp: 110 }), 'UNCHANGED');
+      assert.equal(await t.reconcileAutonomousWhatsAppDelivery({ ...input, status: 'read', timestamp: 120 }), 'UPDATED');
+      assert.equal(await t.reconcileAutonomousWhatsAppDelivery({ ...input, status: 'read', timestamp: 120 }), 'UNCHANGED');
+      assert.equal(t.rows[0].provider_response.deliveryStatus, 'READ');
+      assert.equal(t.rows[0].provider_response.dispatchStatus, 'ACCEPTED');
+      assert.equal(t.mergeWhatsAppDelivery({ ...provider, deliveryStatus: 'FAILED' }, 'delivered', 200).deliveryStatus, 'DELIVERED');
+    }
+    const failed = setup(true, true);
+    await assert.rejects(() => failed.reconcileAutonomousWhatsAppDelivery(input), /write failed/);
+    assert.equal(failed.rows[0].provider_response.deliveryStatus, 'UNCONFIRMED');
+    assert.deepEqual(failed.counts(), [0, 1]);
+    const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const begin = api.indexOf("app.post('/api/whatsapp/webhook',");
+    const route = api.slice(begin, api.indexOf('\n});', begin));
+    assert.ok(route.includes('Buffer.isBuffer(rawBody)'));
+    assert.ok(route.includes('JSON.parse(rawBody.toString'));
+    assert.ok(route.includes('for (const entry of body.entry)'));
+    assert.ok(route.includes('await reconcileAutonomousWhatsAppDelivery'));
+    assert.ok(route.includes("res.status(503)"));
+    assert.ok(!route.includes('sendTelegramPushAlert('));
+  });
+
   await runTest('Autonomous followup requires approved current lead evidence and distinguishes dispatch acceptance', async () => {
     const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export function normalizeAutonomousRecipient');
