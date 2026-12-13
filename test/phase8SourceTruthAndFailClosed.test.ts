@@ -1307,6 +1307,120 @@ async function main() {
     assert.ok(app.includes('dashboard:') && app.includes('companyId={activeCompanyId || undefined}'));
   });
 
+  await runTest('Autonomous followup requires approved current lead evidence and distinguishes dispatch acceptance', async () => {
+    const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function normalizeAutonomousRecipient');
+    const end = source.indexOf('export interface ExecutionResult', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replaceAll('export ', '').replace('value: unknown): string | null', 'value)')
+      .replace('action: DbAutonomousAction', 'action').replace('code: string, message: string', 'code, message').replaceAll(' as const', '');
+    const make = new Function('env', 'const {getAllLeads,resolveWhatsAppCredentials,getCompanyById,isGlobalEmergencyStopActive,sendWhatsAppCloudMessage}=env;\n' +
+      code + '\nreturn {normalizeAutonomousRecipient,dispatchApprovedLeadFollowup};');
+    const base = { company_id: 'c1', approval_status: 'approved',
+      payload: { leadId: 'l1', recipientPhone: '+91 98200 12345', message: 'Thank you for your inquiry.' },
+      source_evidence: { source: 'leads_crm', evidence_ids: ['l1'] } };
+    const lead = { id: 'l1', company_id: 'c1', stage: 'new', phone: '+919820012345' };
+    const setup = (opts: any = {}) => {
+      const sent: any[] = [];
+      const adapter = make({
+        getAllLeads: async () => opts.leads ?? [lead],
+        resolveWhatsAppCredentials: async () => ({ configured: !opts.missing, phoneNumberId: opts.sender || '123' }),
+        getCompanyById: async () => ({ autopilot_enabled: !opts.paused }),
+        isGlobalEmergencyStopActive: () => !!opts.emergency,
+        sendWhatsAppCloudMessage: async (_creds: any, payload: any) => { sent.push(payload); return opts.response ?? { success: true, messageId: 'wamid.fixture' }; },
+      });
+      return { ...adapter, sent, run: (patch: any = {}) => adapter.dispatchApprovedLeadFollowup({ ...base, ...patch }) };
+    };
+    let t = setup();
+    const result = await t.run();
+    assert.equal(result.status, 'EXECUTED');
+    assert.equal(result.providerResponse.dispatchStatus, 'ACCEPTED');
+    assert.equal(result.providerResponse.deliveryStatus, 'UNCONFIRMED');
+    assert.deepEqual(t.sent[0], { to: '919820012345', message: base.payload.message, companyId: 'c1' });
+    for (const patch of [
+      { approval_status: 'auto_approved' },
+      { payload: { ...base.payload, recipientPhone: '9820012345' } },
+      { payload: { ...base.payload, recipientPhone: '+919999999999' } },
+      { payload: { ...base.payload, message: ' ' } },
+      { source_evidence: null },
+      { source_evidence: { source: 'leads_crm', evidence_ids: ['other'] } },
+    ]) {
+      t = setup();
+      assert.equal((await t.run(patch)).status, 'BLOCKED');
+      assert.equal(t.sent.length, 0);
+    }
+    for (const opts of [{ leads: [{ ...lead, company_id: 'c2' }] }, { leads: [{ ...lead, stage: 'won' }] },
+      { leads: [] }, { missing: true }, { sender: '../invalid' }, { paused: true }, { emergency: true }]) {
+      t = setup(opts);
+      assert.equal((await t.run()).status, 'BLOCKED');
+      assert.equal(t.sent.length, 0);
+    }
+    for (const response of [{ success: false }, { success: true, messageId: '' }, { success: true, messageId: 123 }]) {
+      t = setup({ response });
+      await assert.rejects(() => t.run(), /WHATSAPP_DISPATCH_NOT_CONFIRMED/);
+    }
+    assert.equal(t.normalizeAutonomousRecipient('+91 98200 12345'), '919820012345');
+    assert.equal(t.normalizeAutonomousRecipient('9820012345'), null);
+    assert.equal(t.normalizeAutonomousRecipient('phone:+919820012345'), null);
+    assert.ok(!source.includes('Follow-up dispatched in < 2 hrs'));
+    assert.ok(source.includes('alreadyRecommendedLeads.has(l.id)'));
+  });
+
+  await runTest('Autonomous review local replies do not fabricate provider publication', async () => {
+    const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+    const start = source.indexOf("    if (action.action_type === 'review_reply')");
+    const end = source.indexOf("    } else if (action.action_type === 'send_whatsapp')", start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace("let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED'", 'let replyStatus')
+      .replace('let googleError: string | null', 'let googleError').replace('apiErr: any', 'apiErr') + '}';
+    const make = new Function('env', 'const {action,actionId,nowIso,context,getCompanyReviews,getCompanyIntegration,getCompanyById,isGlobalEmergencyStopActive,fetch,AbortSignal,updateReviewReply,updateAutonomousAction,updateAutonomousRecommendationStatus,recordAutonomousAuditLog}=env;\nreturn (async()=>{' + code + '})();');
+    const review = { id: 'r1', company_id: 'c1', replied: false, external_review_id: 'google1', provenance_status: 'GOOGLE_VERIFIED' };
+    const setup = (opts: any = {}) => {
+      const requests: any[] = [], writes: any[] = [];
+      return { requests, writes, run: () => make({
+        action: { company_id: 'c1', action_type: 'review_reply', payload: { reviewId: 'r1', replyText: 'Thank you', ...opts.payload } },
+        actionId: 'a1', nowIso: '2026-10-01T00:00:00Z', context: {},
+        getCompanyReviews: async () => opts.reviews ?? [review],
+        getCompanyIntegration: async () => opts.configured ? { credentials: { oauthToken: 'fixture', accountId: 'a', locationId: 'l' } } : null,
+        getCompanyById: async () => ({ autopilot_enabled: true }), isGlobalEmergencyStopActive: () => !!opts.emergency, AbortSignal,
+        fetch: async (url: string, options: any) => { requests.push({ url, options }); return { ok: !opts.fail }; },
+        updateReviewReply: async (...args: any[]) => { writes.push(args); return !opts.dbFail; },
+        updateAutonomousAction: async () => opts.stateFail ? null : { execution_state: 'executed', verification_state: 'verified' },
+        updateAutonomousRecommendationStatus: async () => true, recordAutonomousAuditLog: async () => {},
+      }) };
+    };
+    let t = setup();
+    const local = await t.run();
+    assert.equal(local.providerResponse.replyStatus, 'LOCAL_ONLY');
+    assert.equal(local.providerResponse.liveGoogleSync, false);
+    assert.ok(local.message.includes('not published to Google'));
+    assert.equal(t.requests.length, 0);
+    t = setup({ configured: true });
+    const accepted = await t.run();
+    assert.equal(accepted.providerResponse.replyStatus, 'GOOGLE_PUBLISHED');
+    assert.ok(t.requests[0].url.endsWith('/reviews/google1/reply'));
+    assert.equal(t.writes[0][3], 'GOOGLE_PUBLISHED');
+    t = setup({ configured: true, payload: { externalReviewId: 'foreign' } });
+    await assert.rejects(() => t.run(), /REVIEW_PROVIDER_ID_MISMATCH/);
+    assert.equal(t.requests.length, 0);
+    t = setup({ configured: true, reviews: [{ ...review, provenance_status: 'USER_ENTERED' }] });
+    assert.equal((await t.run()).providerResponse.replyStatus, 'LOCAL_ONLY');
+    assert.equal(t.requests.length, 0);
+    t = setup({ configured: true, fail: true });
+    await assert.rejects(() => t.run(), /GOOGLE_REPLY_NOT_CONFIRMED/);
+    assert.equal(t.writes.length, 0);
+    t = setup({ configured: true, emergency: true });
+    await assert.rejects(() => t.run(), /REVIEW_DISPATCH_PAUSED/);
+    assert.equal(t.requests.length, 0);
+    t = setup({ reviews: [{ ...review, replied: true }] });
+    await assert.rejects(() => t.run(), /REVIEW_ALREADY_REPLIED/);
+    t = setup({ dbFail: true });
+    await assert.rejects(() => t.run(), /reply update failed/);
+    t = setup({ stateFail: true });
+    await assert.rejects(() => t.run(), /REVIEW_ACTION_STATE_NOT_CONFIRMED/);
+  });
+
   await runTest('Autonomous Meta pause requires explicit approval and provider status readback', async () => {
     const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export function isFreshAdEvidence');
