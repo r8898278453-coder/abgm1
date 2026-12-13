@@ -331,7 +331,10 @@ export async function runAutonomousCycle(
   }
 
   // --- TRIGGER D: High-Risk Budget / Ad Campaign Optimization ---
-  const activeAdsWithSpend = adCampaigns.filter((ad) => ad.spend !== null && ad.spend > 0);
+  const activeAdsWithSpend = adCampaigns.filter(ad => ad.company_id === companyId &&
+    ad.provider === 'meta_ads' && ad.status === 'ACTIVE' && typeof ad.spend === 'number' &&
+    Number.isFinite(ad.spend) && ad.spend > 0 && ad.conversion_tracking_status === 'ACTIVE' &&
+    ad.conversions === 0 && isFreshAdEvidence(ad.fetched_at));
   for (const ad of activeAdsWithSpend.slice(0, 1)) {
     // Ad budget and mass marketing changes are strictly classified as HIGH risk
     const risk: 'low' | 'medium' | 'high' = 'high';
@@ -339,18 +342,21 @@ export async function runAutonomousCycle(
 
     const rec = await createAutonomousRecommendation({
       company_id: companyId,
-      observation: `Verified Meta Ad campaign "${ad.name}" recorded spend ₹${ad.spend} with ${ad.clicks || 0} clicks and ${ad.conversions || 0} conversions.`,
+      observation: `Meta campaign "${ad.name}" reported spend ₹${ad.spend} and zero tracked purchases in its synchronized reporting window.`,
       evidence_ids: [ad.id],
       source: 'meta_ads',
       timestamp: ad.fetched_at || nowStr,
-      recommended_action: `Optimize ad audience targeting and allocate 15% budget reallocation for "${ad.name}".`,
+      recommended_action: `Review and explicitly approve pausing "${ad.name}" if appropriate. No budget reallocation is included.`,
       action_type: 'adjust_campaign',
       action_payload: {
         adCampaignId: ad.id,
         externalCampaignId: ad.external_campaign_id,
-        adjustmentType: 'budget_reallocation',
+        adjustmentType: 'status_change',
+        status: 'PAUSED',
+        expectedStatus: 'ACTIVE',
+        evidenceFetchedAt: ad.fetched_at,
       },
-      affected_metric: 'Meta ROAS & Cost Per Acquisition',
+      affected_metric: 'Meta campaign configured status',
       confidence: 85,
       risk,
       approval_requirement: approvalReq,
@@ -400,6 +406,71 @@ export async function runAutonomousCycle(
     status: 'SUCCESS',
     message: `Evaluated ${totalObservations} verified telemetry signals. Produced ${generatedRecommendations.length} grounded recommendations.`,
   };
+}
+
+// A status change requires current telemetry and an explicit, recent approval target.
+export function isFreshAdEvidence(value: string | null | undefined, now = Date.now()): boolean {
+  const age = now - Date.parse(value || '');
+  return Number.isFinite(age) && age >= 0 && age <= 24 * 60 * 60 * 1000;
+}
+
+export async function executeVerifiedMetaCampaignStatusChange(action: DbAutonomousAction) {
+  const blocked = (code: string, message: string) => ({ status: 'BLOCKED' as const, code, message });
+  const payload = action.payload || {};
+  if (action.approval_status !== 'approved') return blocked('BLOCKED_APPROVAL_REQUIRED', 'Campaign changes require explicit approval.');
+  if (payload.adjustmentType !== 'status_change' || payload.status !== 'PAUSED' || payload.expectedStatus !== 'ACTIVE' ||
+      typeof payload.externalCampaignId !== 'string' || !/^[0-9]+$/.test(payload.externalCampaignId) ||
+      typeof payload.adCampaignId !== 'string' || !isFreshAdEvidence(payload.evidenceFetchedAt)) {
+    return blocked('BLOCKED_UNSUPPORTED_CAMPAIGN_CHANGE', 'Only an explicitly approved pause with recent campaign evidence is supported.');
+  }
+  const targetId = payload.externalCampaignId;
+  const candidates = (await getCompanyExternalAdCampaigns(action.company_id)).filter(ad =>
+    ad.company_id === action.company_id && ad.provider === 'meta_ads' && ad.id === payload.adCampaignId &&
+    ad.external_campaign_id === targetId && ad.fetched_at === payload.evidenceFetchedAt && ad.status === payload.expectedStatus);
+  if (candidates.length !== 1 || action.source_evidence?.source !== 'meta_ads' ||
+      !Array.isArray(action.source_evidence?.evidence_ids) ||
+      !action.source_evidence.evidence_ids.includes(payload.adCampaignId) ||
+      action.source_evidence.timestamp !== payload.evidenceFetchedAt) {
+    return blocked('BLOCKED_CAMPAIGN_EVIDENCE_CHANGED', 'Current campaign ownership or approved evidence could not be confirmed.');
+  }
+  const integration = await getCompanyIntegration(action.company_id, 'meta_ads');
+  const creds = integration?.credentials || {};
+  const config = integration?.config || {};
+  const token = creds.access_token || creds.accessToken;
+  const account = creds.ad_account_id || creds.adAccountId || config.ad_account_id || config.adAccountId;
+  if (typeof token !== 'string' || !token.trim() || typeof account !== 'string' || !/^(act_)?[0-9]+$/.test(account)) {
+    return blocked('BLOCKED_PROVIDER_NOT_CONFIGURED', 'Company Meta Ads credentials are not configured.');
+  }
+  const accountId = account.replace(/^act_/, '');
+  const endpoint = 'https://graph.facebook.com/v21.0/' + targetId;
+  const headers = { Authorization: 'Bearer ' + token.trim(), 'Content-Type': 'application/json', Accept: 'application/json' };
+  const read = async () => {
+    const response = await fetch(endpoint + '?fields=id,account_id,status', {
+      method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error('META_CAMPAIGN_READ_UNCONFIRMED');
+    const data = await response.json();
+    if (data?.error || data.id !== targetId || String(data.account_id || '').replace(/^act_/, '') !== accountId) {
+      throw new Error('META_CAMPAIGN_OWNERSHIP_UNCONFIRMED');
+    }
+    return data;
+  };
+  const before = await read();
+  if (before.status !== payload.expectedStatus) return blocked('BLOCKED_CAMPAIGN_STATUS_CHANGED', 'Provider campaign status changed since approval.');
+  const company = await getCompanyById(action.company_id);
+  if (!company?.autopilot_enabled || isGlobalEmergencyStopActive()) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
+  const response = await fetch(endpoint, {
+    method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(10000),
+    body: JSON.stringify({ status: payload.status }),
+  });
+  const data = await response.json();
+  if (!response.ok || data?.error || data?.success !== true) throw new Error('META_CAMPAIGN_WRITE_UNCONFIRMED');
+  const after = await read();
+  if (after.status !== payload.status) throw new Error('META_CAMPAIGN_STATUS_UNCONFIRMED');
+  return { status: 'EXECUTED' as const, providerResponse: {
+    provider: 'meta_marketing_api', targetId, accountId, adjustmentType: 'status_change',
+    previousStatus: before.status, confirmedStatus: after.status, verified: true,
+  } };
 }
 
 export interface ExecutionResult {
@@ -837,83 +908,39 @@ export async function executeAutonomousAction(
         };
       }
     } else if (action.action_type === 'adjust_campaign') {
-      const payload = action.payload || {};
-      const metaAdsInteg = await getCompanyIntegration(action.company_id, 'meta_ads').catch(() => null);
-      const adAccountId = metaAdsInteg?.credentials?.adAccountId || metaAdsInteg?.credentials?.ad_account_id || process.env.META_AD_ACCOUNT_ID;
-      const accessToken = metaAdsInteg?.credentials?.accessToken || metaAdsInteg?.credentials?.access_token || process.env.META_ADS_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN;
-
-      if (!adAccountId || !accessToken) {
-        await updateAutonomousAction(actionId, {
-          execution_state: 'blocked',
-          verification_state: 'unavailable',
-          error: 'Meta Ads API credentials (adAccountId and accessToken) are not configured.',
-        });
+      const result = await executeVerifiedMetaCampaignStatusChange(action);
+      const expected = { ...action, execution_state: 'executing' as const };
+      if (result.status === 'BLOCKED') {
+        const saved = await updateAutonomousAction(actionId, {
+          execution_state: 'blocked', verification_state: 'unavailable', error: result.message,
+        }, expected);
+        if (!saved) throw new Error('CAMPAIGN_ACTION_STATE_NOT_CONFIRMED');
         return {
-          actionId,
-          companyId: action.company_id,
-          lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-          status: 'BLOCKED',
-          verificationState: 'unavailable',
-          code: 'BLOCKED_PROVIDER_NOT_CONFIGURED',
-          message: 'Meta Marketing API credentials are not configured in Integrations.',
+          actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status: 'BLOCKED', verificationState: 'unavailable', code: result.code, message: result.message,
         };
       }
-
-      const sanitizedAccountId = String(adAccountId).startsWith('act_') ? adAccountId : `act_${adAccountId}`;
-      const targetId = payload.externalCampaignId || sanitizedAccountId;
-
-      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${targetId}?access_token=${encodeURIComponent(accessToken)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: payload.status || 'ACTIVE',
-        }),
-        signal: AbortSignal.timeout(10000),
+      const providerResp = result.providerResponse;
+      const saved = await updateAutonomousAction(actionId, {
+        execution_state: 'executed', verification_state: 'verified',
+        provider_response: providerResp, executed_at: new Date().toISOString(), error: null,
+      }, expected);
+      if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
+        throw new Error('CAMPAIGN_ACTION_STATE_NOT_CONFIRMED');
+      }
+      if (action.recommendation_id) await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
+      await recordAutonomousAuditLog({
+        company_id: action.company_id, action_id: actionId,
+        actor: context?.actor || context?.userId || 'autonomous-engine',
+        event_type: 'ACTION_EXECUTED_VERIFIED',
+        details: { actionType: action.action_type, providerResponse: providerResp },
       });
-      const metaData = await metaRes.json();
-      if (metaRes.ok && (metaData.success || metaData.id)) {
-        const providerResp = {
-          provider: 'meta_marketing_api',
-          targetId,
-          adjustmentType: payload.adjustmentType || 'budget_reallocation',
-          rawResponse: metaData,
-          verified: true,
-        };
-
-        await updateAutonomousAction(actionId, {
-          execution_state: 'executed',
-          verification_state: 'verified',
-          provider_response: providerResp,
-          executed_at: nowIso,
-          error: null,
-        });
-
-        if (action.recommendation_id) {
-          await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-        }
-
-        await recordAutonomousAuditLog({
-          company_id: action.company_id,
-          action_id: actionId,
-          actor: context?.actor || context?.userId || 'autonomous-engine',
-          event_type: 'ACTION_EXECUTED_VERIFIED',
-          details: { actionType: action.action_type, providerResponse: providerResp },
-        });
-
-        return {
-          actionId,
-          companyId: action.company_id,
-          lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-          status: 'EXECUTED',
-          verificationState: 'verified',
-          code: 'EXECUTION_SUCCESS',
-          message: `Campaign optimization applied via Meta Marketing API (Target: ${targetId}).`,
-          providerResponse: providerResp,
-          affectedMetric: 'Meta ROAS & Cost Per Acquisition',
-        };
-      } else {
-        throw new Error(metaData.error?.message || `Meta Marketing API error (status ${metaRes.status})`);
-      }
+      return {
+        actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+        status: 'EXECUTED', verificationState: 'verified', code: 'EXECUTION_SUCCESS',
+        message: 'Meta campaign pause confirmed by provider readback.',
+        providerResponse: providerResp, affectedMetric: 'Meta campaign configured status',
+      };
     } else {
       // Unknown or unsupported action type -> Strictly BLOCKED with no fake execution
       await updateAutonomousAction(actionId, {
