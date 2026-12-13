@@ -567,7 +567,11 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                               <ShieldCheck className="w-3 h-3" /> {act.provider_response?.provider === 'local_crm_database'
                                 ? 'Local record confirmed'
                                 : act.provider_response?.dispatchStatus === 'ACCEPTED'
-                                  ? 'Dispatch accepted · delivery unconfirmed'
+                                  ? (act.provider_response?.deliveryStatus === 'READ' ? 'WhatsApp read confirmed'
+                                    : act.provider_response?.deliveryStatus === 'DELIVERED' ? 'WhatsApp delivery confirmed'
+                                    : act.provider_response?.deliveryStatus === 'SENT' ? 'WhatsApp sent · delivery unconfirmed'
+                                    : act.provider_response?.deliveryStatus === 'FAILED' ? 'WhatsApp delivery failed'
+                                    : 'Dispatch accepted · delivery unconfirmed')
                                   : act.provider_response?.replyStatus === 'GOOGLE_PUBLISHED'
                                     ? 'Google accepted reply'
                                     : 'Provider Verified'}
