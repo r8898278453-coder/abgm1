@@ -1131,6 +1131,7 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
         CREATE TABLE IF NOT EXISTS invoices (
           id VARCHAR(64) PRIMARY KEY,
           company_id VARCHAR(64) NOT NULL,
+          lead_id VARCHAR(64) DEFAULT NULL,
           date VARCHAR(32) NOT NULL,
           plan VARCHAR(128) NOT NULL,
           amount DECIMAL(10,2) NOT NULL,
@@ -3792,11 +3793,16 @@ export async function getInvoiceByOrderId(orderId: string, companyId?: string): 
 /** One immutable ledger receipt per provider payment, without inferred tax or plan data. */
 export async function recordCapturedRazorpayReceipt(input: {
   companyId: string; paymentId: string; amountPaise: number;
-  orderId?: string; paymentLinkId?: string;
+  orderId?: string; paymentLinkId?: string; leadId?: string;
 }): Promise<DbInvoice> {
   if (!input.companyId || !/^pay_[A-Za-z0-9]+$/.test(input.paymentId) ||
       !Number.isSafeInteger(input.amountPaise) || input.amountPaise <= 0 ||
       input.amountPaise > 9999999999) throw new Error('INVALID_CAPTURED_PAYMENT');
+  if (input.leadId) {
+    if (!input.paymentLinkId || input.leadId.length > 64) throw new Error('INVALID_PAYMENT_LEAD_BINDING');
+    const lead = await getLeadById(input.leadId);
+    if (!lead || lead.company_id !== input.companyId) throw new Error('INVALID_PAYMENT_LEAD_BINDING');
+  }
   const id = 'RZP-' + crypto.createHash('sha256').update(input.paymentId).digest('hex').slice(0, 60);
   const amount = input.amountPaise / 100;
   const receipt: DbInvoice = {
@@ -3812,7 +3818,10 @@ export async function recordCapturedRazorpayReceipt(input: {
         Number(row.gst_amount) !== 0 || Math.round(Number(row.amount) * 100) !== input.amountPaise ||
         row.company_id !== input.companyId || row.payment_id !== input.paymentId ||
         Math.round(Number(row.total_amount) * 100) !== input.amountPaise ||
-        row.status !== 'Paid') throw new Error('PAYMENT_LEDGER_CONFLICT');
+        row.status !== 'Paid' ||
+        (input.orderId && row.order_id && row.order_id !== input.orderId) ||
+        (input.paymentLinkId && row.payment_link_id && row.payment_link_id !== input.paymentLinkId) ||
+        (input.leadId && row.lead_id && row.lead_id !== input.leadId)) throw new Error('PAYMENT_LEDGER_CONFLICT');
     return { ...row, amount: Number(row.amount), gst_amount: Number(row.gst_amount), total_amount: Number(row.total_amount) };
   };
   const db = await getDbPool();
@@ -3820,22 +3829,45 @@ export async function recordCapturedRazorpayReceipt(input: {
     // The deterministic primary key prevents duplicate inserts across concurrent webhook workers.
     const [legacy]: any = await db.query('SELECT * FROM invoices WHERE payment_id = ? LIMIT 2', [input.paymentId]);
     if (legacy.length > 1) throw new Error('PAYMENT_LEDGER_CONFLICT');
-    if (legacy.length === 1) return confirm(legacy[0]);
-    await db.query(
+    if (legacy.length === 1) confirm(legacy[0]);
+    else await db.query(
       `INSERT INTO invoices (id, company_id, date, plan, amount, gst_amount, total_amount,
        payment_method, payment_id, order_id, payment_link_id, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id`,
       [id, receipt.company_id, receipt.date, receipt.plan, amount, 0, amount,
        receipt.payment_method, input.paymentId, input.orderId || null, input.paymentLinkId || null, 'Paid']);
+    // Enrich only missing references. A payment.captured event may precede payment_link.paid.
+    if (input.orderId || input.paymentLinkId || input.leadId) {
+      await db.query(
+        `UPDATE invoices SET order_id = COALESCE(order_id, ?),
+          payment_link_id = COALESCE(payment_link_id, ?), lead_id = COALESCE(lead_id, ?)
+          WHERE id = ? AND company_id = ? AND payment_id = ? AND status = 'Paid'
+          AND (? IS NULL OR order_id IS NULL OR order_id = ?)
+          AND (? IS NULL OR payment_link_id IS NULL OR payment_link_id = ?)
+          AND (? IS NULL OR lead_id IS NULL OR lead_id = ?)`,
+        [input.orderId || null, input.paymentLinkId || null, input.leadId || null,
+          id, input.companyId, input.paymentId,
+          input.orderId || null, input.orderId || null,
+          input.paymentLinkId || null, input.paymentLinkId || null,
+          input.leadId || null, input.leadId || null]);
+    }
     const [rows]: any = await db.query('SELECT * FROM invoices WHERE id = ? LIMIT 1', [id]);
-    return confirm(rows[0]);
+    const saved = confirm(rows[0]);
+    if ((input.orderId && saved.order_id !== input.orderId) ||
+        (input.paymentLinkId && saved.payment_link_id !== input.paymentLinkId) ||
+        (input.leadId && saved.lead_id !== input.leadId)) throw new Error('PAYMENT_BINDING_NOT_CONFIRMED');
+    return saved;
   }
   assertNotProductionFallback('recordCapturedRazorpayReceipt');
   const existing = inMemoryInvoices.filter(inv => inv.payment_id === input.paymentId || inv.id === id);
   if (existing.length > 1) throw new Error('PAYMENT_LEDGER_CONFLICT');
-  if (existing.length === 1) return confirm(existing[0]);
-  inMemoryInvoices.unshift(receipt);
-  return { ...receipt };
+  const row = existing[0] || receipt;
+  confirm(row);
+  row.order_id ??= input.orderId;
+  row.payment_link_id ??= input.paymentLinkId;
+  row.lead_id ??= input.leadId;
+  if (!existing.length) inMemoryInvoices.unshift(row);
+  return { ...row };
 }
 
 export async function createInvoice(invoice: Partial<DbInvoice> & { company_id: string }): Promise<DbInvoice> {
