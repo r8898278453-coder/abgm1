@@ -146,7 +146,6 @@ import {
 } from './server/aiExecutiveSummary';
 import {
   calculateRevenueAttribution,
-  normalizeSource,
   isProviderVerifiedPayment,
   SUPPORTED_SOURCES,
 } from './server/revenueAttribution';
@@ -1261,45 +1260,13 @@ app.get('/api/companies/:id/revenue-attribution', async (req, res) => {
       return;
     }
 
-    // Fetch verified CRM leads and provider-verified invoices for this isolated tenant
-    const [leads, invoices, payload] = await Promise.all([
-      getAllLeads(id).catch(() => []),
-      getInvoicesByCompany(id).catch(() => []),
-      getCompanyDataPayload(id).catch(() => null),
+    // Campaign budgets are plans, not measured spending. Neither endpoint
+    // may fabricate cost evidence or silently turn a failed read into zero revenue.
+    const [leads, invoices] = await Promise.all([
+      getAllLeads(id),
+      getInvoicesByCompany(id),
     ]);
-
-    // Extract optional verified marketing cost/spend data if available in company payload
-    const campaigns = (payload as any)?.campaigns || [];
-    const costBySource: Partial<Record<string, number | null>> = {};
-    let totalCost: number | null = null;
-
-    if (campaigns.length > 0) {
-      let sumBudget = 0;
-      let hasValidBudget = false;
-      for (const camp of campaigns) {
-        if (typeof camp.budget === 'number' && camp.budget > 0) {
-          sumBudget += camp.budget;
-          hasValidBudget = true;
-          if (camp.channels && Array.isArray(camp.channels)) {
-            for (const ch of camp.channels) {
-              const normSrc = normalizeSource(ch);
-              costBySource[normSrc] = (costBySource[normSrc] || 0) + (camp.budget / camp.channels.length);
-            }
-          }
-        }
-      }
-      if (hasValidBudget) {
-        totalCost = sumBudget;
-      }
-    }
-
-    const attribution = calculateRevenueAttribution({
-      companyId: id,
-      leads,
-      invoices,
-      costBySource: costBySource as any,
-      totalCost,
-    });
+    const attribution = calculateRevenueAttribution({ companyId: id, leads, invoices });
 
     res.json({
       success: true,
@@ -1328,8 +1295,8 @@ app.get('/api/revenue-attribution', async (req, res) => {
     const effectiveCompanyId = resolved.companyId;
 
     const [leads, invoices] = await Promise.all([
-      getAllLeads(effectiveCompanyId).catch(() => []),
-      getInvoicesByCompany(effectiveCompanyId).catch(() => []),
+      getAllLeads(effectiveCompanyId),
+      getInvoicesByCompany(effectiveCompanyId),
     ]);
 
     const attribution = calculateRevenueAttribution({
