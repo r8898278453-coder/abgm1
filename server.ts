@@ -6576,7 +6576,8 @@ app.post('/api/autonomous/actions/:id/approve', async (req, res) => {
     }
 
     const actionId = req.params.id;
-    const action = await getAutonomousActionById(actionId);
+    const storedAction = await getAutonomousActionById(actionId);
+    const action = storedAction ? { ...storedAction } : null;
     if (!action) {
       res.status(404).json({ success: false, error: 'Action not found' });
       return;
@@ -6588,9 +6589,19 @@ app.post('/api/autonomous/actions/:id/approve', async (req, res) => {
       return;
     }
 
+    if (action.approval_status !== 'pending_approval' || !['idle', 'queued', 'blocked'].includes(action.execution_state)) {
+      res.status(409).json({ success: false, error: 'Action is no longer awaiting a decision.' });
+      return;
+    }
+
     const updated = await updateAutonomousAction(actionId, {
       approval_status: 'approved',
-    });
+    }, action);
+
+    if (!updated) {
+      res.status(409).json({ success: false, error: 'Action changed before the decision could be saved.' });
+      return;
+    }
 
     if (action.recommendation_id) {
       await updateAutonomousRecommendationStatus(action.recommendation_id, 'approved');
@@ -6624,7 +6635,8 @@ app.post('/api/autonomous/actions/:id/reject', async (req, res) => {
     }
 
     const actionId = req.params.id;
-    const action = await getAutonomousActionById(actionId);
+    const storedAction = await getAutonomousActionById(actionId);
+    const action = storedAction ? { ...storedAction } : null;
     if (!action) {
       res.status(404).json({ success: false, error: 'Action not found' });
       return;
@@ -6636,11 +6648,21 @@ app.post('/api/autonomous/actions/:id/reject', async (req, res) => {
       return;
     }
 
+    if (action.approval_status !== 'pending_approval' || !['idle', 'queued', 'blocked'].includes(action.execution_state)) {
+      res.status(409).json({ success: false, error: 'Action is no longer awaiting a decision.' });
+      return;
+    }
+
     const updated = await updateAutonomousAction(actionId, {
       approval_status: 'rejected',
       execution_state: 'blocked',
       error: 'Rejected by user',
-    });
+    }, action);
+
+    if (!updated) {
+      res.status(409).json({ success: false, error: 'Action changed before the decision could be saved.' });
+      return;
+    }
 
     if (action.recommendation_id) {
       await updateAutonomousRecommendationStatus(action.recommendation_id, 'rejected');
