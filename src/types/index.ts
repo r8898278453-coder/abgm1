@@ -92,6 +92,9 @@ export interface AuditItem {
   evidence?: string;
   status?: string;
   timestamp?: string;
+  requestedAt?: string;
+  resolvedAt?: string | null;
+  lifecycleHistory?: { status: string; timestamp: string; evidence: string }[];
   title: string;
   category: 'google' | 'seo' | 'reviews' | 'social' | 'content' | 'website';
   severity: 'critical' | 'important' | 'recommended' | 'good';
