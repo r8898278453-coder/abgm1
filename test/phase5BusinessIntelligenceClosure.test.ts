@@ -14,7 +14,7 @@ import {
   normalizeSource,
   isProviderVerifiedPayment,
 } from '../server/revenueAttribution';
-import { generateEvidenceBasedAudit, mergeAuditLifecycle } from '../server/auditEngine';
+import { generateEvidenceBasedAudit, mergeAuditLifecycle, collectAuditResolutionEvidence } from '../server/auditEngine';
 import {
   createCompany,
   createUser,
@@ -168,6 +168,44 @@ async function runPhase5AcceptanceTests() {
   assert.equal(reopenedAudit.find(i => i.id === setupIssueId)?.resolvedAt, null);
   assert.equal(reopenedAudit.find(i => i.id === setupIssueId)?.lifecycleHistory?.length, 3);
   console.log('  ✅ Audit lifecycle regression checks passed.');
+
+  // Missing records do not prove remediation; match the original tracked subjects.
+  const resolutionInput = {
+    companyId: auditTenant,
+    reviews: [{ id: 'review_1', source: 'google', replied: false, rating: 4 }],
+    leads: [{ id: 'lead_1', stage: 'new' }],
+    upcomingScheduledPostIds: [],
+    overrideTimestamp: firstAuditTime,
+  };
+  const trackedAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(resolutionInput), [], firstAuditTime);
+  const closureInput = {
+    ...resolutionInput,
+    reviews: [{ id: 'review_1', source: 'google', replied: true, rating: 4, reply_status: 'GOOGLE_VERIFIED' }],
+    leads: [{ id: 'lead_1', stage: 'qualified' }],
+    upcomingScheduledPostIds: ['post_1'],
+    customDomainVerified: true,
+    overrideTimestamp: nextAuditTime,
+  };
+  const confirmedAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(closureInput), trackedAudit,
+    nextAuditTime, undefined, collectAuditResolutionEvidence(closureInput));
+  for (const prefix of ['reviews_unreplied', 'leads_uncontacted', 'content_no_scheduled', 'website_missing']) {
+    assert.equal(confirmedAudit.find(i => i.id === 'aud_' + prefix + '_' + auditTenant)?.resolved, true);
+  }
+  const deletedInput = { ...resolutionInput, reviews: [], leads: [] };
+  const deletedAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(deletedInput), trackedAudit,
+    nextAuditTime, undefined, collectAuditResolutionEvidence(deletedInput));
+  assert.equal(deletedAudit.find(i => i.id === reviewIssueId)?.status, 'REVERIFYING');
+  assert.equal(deletedAudit.find(i => i.id === 'aud_leads_uncontacted_' + auditTenant)?.status, 'REVERIFYING');
+  const localInput = { ...closureInput, reviews: [{ ...closureInput.reviews[0], reply_status: 'LOCAL_ONLY' }] };
+  const localAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(localInput), trackedAudit,
+    nextAuditTime, undefined, collectAuditResolutionEvidence(localInput));
+  assert.equal(localAudit.find(i => i.id === reviewIssueId)?.resolved, false);
+  const wrongSubjectInput = { ...closureInput, reviews: [{ ...closureInput.reviews[0], id: 'review_2' }] };
+  const wrongSubjectAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(wrongSubjectInput), trackedAudit,
+    nextAuditTime, undefined, collectAuditResolutionEvidence(wrongSubjectInput));
+  assert.equal(wrongSubjectAudit.find(i => i.id === reviewIssueId)?.resolved, false);
+  console.log('  ✅ Audit positive resolution and tracked subject regression checks passed.');
+
 
 
 
