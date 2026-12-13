@@ -7,6 +7,8 @@ import {
 } from '../server/autonomousEngine';
 import {
   createCompany,
+  getCompanyById,
+  setCompanyAutopilotEnabled,
   createAutonomousAction,
   createReview,
   createLead,
@@ -284,7 +286,24 @@ async function runTests() {
   assert.equal((await executeAutonomousAction(claimAction.id, { companyId: testTenantA })).code, 'ACTION_NOT_REPLAYABLE');
   console.log('  ✅ Test 9 Passed: Atomic decisions, execution claims, tenant scope and replay guards.');
 
-  console.log('🎉 ALL 9 AUTONOMOUS GOVERNANCE & LIFECYCLE TESTS PASSED!');
+  // TEST 10: Persisted autopilot state governs execution, not a local UI toggle.
+  assert.equal(await setCompanyAutopilotEnabled(testTenantA, false), false);
+  assert.equal(Boolean((await getCompanyById(testTenantA))?.autopilot_enabled), false);
+  const pausedAction = await createAutonomousAction({
+    company_id: testTenantA,
+    action_type: 'regression_no_provider',
+    approval_status: 'approved',
+    execution_state: 'idle',
+    verification_state: 'unverified',
+  });
+  assert.equal((await executeAutonomousAction(pausedAction.id, { companyId: testTenantA })).code, 'BLOCKED_KILL_SWITCH');
+  assert.equal((await getAutonomousActionById(pausedAction.id))?.execution_state, 'idle');
+  assert.equal(await setCompanyAutopilotEnabled(testTenantA, true), true);
+  assert.equal(Boolean((await getCompanyById(testTenantA))?.autopilot_enabled), true);
+  assert.equal(await setCompanyAutopilotEnabled(testTenantA + '_missing', false), null);
+  console.log('  ✅ Test 10 Passed: Persisted autopilot switch and execution gate.');
+
+  console.log('🎉 ALL 10 AUTONOMOUS GOVERNANCE & LIFECYCLE TESTS PASSED!');
 }
 
 runTests().catch((err) => {
