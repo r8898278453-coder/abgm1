@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Content save retry identity (acceptance pending)
+
+- Optional validated request key derives a tenant-scoped deterministic content record ID; a duplicate-key insertion reads the existing record after rollback and checks matching creative/schedule fields rather than overwriting it. In-memory path enforces the same identity and conflict checks (1528c1f, 295378d, 858dfeb).
+- Client retains request keys for identical unconfirmed payloads within the running app session; a confirmed record clears the pending key. Expected campaign/content conflict errors retain their business meaning in production (640bad5, f8ebcab). Permanent regression cases added (84b9889).
+- Executed 9/9 isolated scenarios against extracted committed database and client functions with mocked hash/random, SQL and HTTP dependencies: exact replay, existing status preservation, changed creative conflict, tenant isolation, invalid key, duplicate SQL read, production conflict, retry key reuse and new save key.
+- Limitations: no persistent client retry key across full reload, no deleted-record tombstone, legacy callers without keys retain normal create behavior. A replay returns current stored status, not the initial requested status; a later creative edit may cause a conflict. Real MySQL concurrency, complete imported regression suite, TypeScript/build and browser acceptance remain pending. No new original task closure claimed.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-002 and GAP-P2-E2E-SYNC evidence updated.
+
 ## 2026-12-14 IST — Content Studio confirmed saves (acceptance pending)
 
 - Content Studio scheduling now adds only confirmed scheduled records, requires workspace identity, validates caption, prevents overlapping saves within the view, and preserves existing records on an unconfirmed response (a8f9e3c).
