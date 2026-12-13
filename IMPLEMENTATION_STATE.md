@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Scheduling correctness checkpoint (acceptance pending)
+
+- Scheduler now resolves explicit offsets and legacy India wall-clock dates deterministically, rejects invalid dates/hours/minutes, missing time, mismatched date/datetime and malformed explicit time; legacy Immediate can fall back to a valid slot (f6a075e).
+- Content creation and draft-to-scheduled API transitions reject invalid schedules; default date is calculated in IST (31e54d0). Database creation defaults use selected slot instead of an unrelated today's datetime (c712c01).
+- Added permanent regression assertions (266bb4f). Executed 18/18 isolated checks against extracted latest committed scheduler functions with controlled time: 7 valid timestamp conversions, 8 invalid schedule cases, 3 due-time boundary checks. Full imported suite, database/API integration, browser and live cron execution not verified.
+- Design decision: offset-free dates are interpreted in Asia/Kolkata (+05:30); explicit offsets are respected. Tenant-specific timezone selection is not implemented. Historic malformed schedules may need manual correction before automatic publishing.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed. Existing GAP-002 and GAP-PHASE3-REAL-EXEC updated.
+
 ## 2026-12-14 IST — Calendar source-truth checkpoint (acceptance pending)
 
 - Existing Calendar roster contained hard-coded September/October dates and synthetic published/scheduled states. Replaced it with saved workspace posts and an honest empty state. The template planner creates three future-dated review drafts, not AI-generated or automatically scheduled content; reports confirmed saves and failures separately, skips matching title/date drafts in the loaded workspace, and adds Facebook filtering (9b870c0).
