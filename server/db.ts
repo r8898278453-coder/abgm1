@@ -422,6 +422,7 @@ const inMemoryCompetitorObservations: DbCompetitorObservation[] = [];
 const inMemoryPublishingRecords: DbPublishingRecord[] = [];
 const inMemoryAutonomousRecommendations: DbAutonomousRecommendation[] = [];
 const inMemoryAutonomousActions: DbAutonomousAction[] = [];
+const inMemoryWhatsAppDispatchClaims = new Set<string>();
 const inMemoryWhatsAppDeliveryReceipts = new Map<string, WhatsAppDeliveryReceipt>();
 const inMemoryAutonomousAuditLogs: DbAutonomousAuditLog[] = [];
 const inMemoryInternalCampaigns: DbInternalCampaign[] = [];
@@ -1363,6 +1364,16 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           status_rank TINYINT UNSIGNED NOT NULL,
           provider_timestamp BIGINT UNSIGNED NOT NULL,
           INDEX idx_wa_receipt_company (company_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS autonomous_whatsapp_dispatch_claims (
+          company_id VARCHAR(64) NOT NULL,
+          lead_id VARCHAR(64) NOT NULL,
+          action_id VARCHAR(64) NOT NULL,
+          claimed_at VARCHAR(64) NOT NULL,
+          PRIMARY KEY (company_id, lead_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
 
@@ -5479,6 +5490,59 @@ export async function updateAutonomousAction(
     return { ...inMem };
   }
   return null;
+}
+
+/**
+ * Reserve one autonomous initial follow-up per lead before making a provider call.
+ * Never release on ambiguous dispatch failure: the provider may have accepted it.
+ */
+export async function claimAutonomousWhatsAppDispatch(companyId: string, leadId: string, actionId: string, recipient: string): Promise<boolean> {
+  if ([companyId, leadId, actionId].some(v => typeof v !== 'string' || !v.trim() || v.length > 64) ||
+      !/^[1-9][0-9]{10,14}$/.test(recipient)) throw new Error('INVALID_WHATSAPP_DISPATCH_CLAIM');
+  const key = JSON.stringify([companyId, leadId]);
+  const validLead = (lead: DbLead | undefined) => lead?.company_id === companyId &&
+    lead.stage === 'new' && lead.phone.replace(/[^0-9]/g, '') === recipient;
+  const validAction = (action: DbAutonomousAction | undefined) => action?.company_id === companyId &&
+    action.action_type === 'send_whatsapp' && action.approval_status === 'approved' &&
+    action.execution_state === 'executing' && action.payload?.leadId === leadId &&
+    typeof action.payload?.recipientPhone === 'string' && action.payload.recipientPhone.replace(/[^0-9]/g, '') === recipient;
+  const db = await getDbPool();
+  if (db) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      // Serialize claims for the same lead across workers, including legacy actions.
+      const [leads]: any = await conn.query('SELECT * FROM leads WHERE id = ? AND company_id = ? FOR UPDATE', [leadId, companyId]);
+      const [actions]: any = await conn.query('SELECT * FROM autonomous_actions WHERE id = ? AND company_id = ? FOR UPDATE', [actionId, companyId]);
+      const raw = actions[0];
+      const action = raw ? { ...raw, payload: typeof raw.payload === 'string' ? JSON.parse(raw.payload) : raw.payload } : undefined;
+      if (!validLead(leads[0]) || !validAction(action)) { await conn.rollback(); return false; }
+      const [claims]: any = await conn.query('SELECT action_id FROM autonomous_whatsapp_dispatch_claims WHERE company_id = ? AND lead_id = ? FOR UPDATE', [companyId, leadId]);
+      if (claims.length) { await conn.rollback(); return false; }
+      // Existing pre-migration successful or uncertain dispatches must not be replayed.
+      const [legacy]: any = await conn.query(
+        "SELECT id FROM autonomous_actions WHERE company_id = ? AND action_type = 'send_whatsapp' AND execution_state IN ('executed','failed') AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.leadId')) = ? LIMIT 1",
+        [companyId, leadId]);
+      if (legacy.length) { await conn.rollback(); return false; }
+      const [write] = await conn.query<mysql.ResultSetHeader>(
+        'INSERT INTO autonomous_whatsapp_dispatch_claims (company_id, lead_id, action_id, claimed_at) VALUES (?, ?, ?, ?)',
+        [companyId, leadId, actionId, new Date().toISOString()]);
+      if (write.affectedRows !== 1) throw new Error('WHATSAPP_DISPATCH_CLAIM_NOT_CONFIRMED');
+      await conn.commit();
+      return true;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally { conn.release(); }
+  }
+  assertNotProductionFallback('claimAutonomousWhatsAppDispatch');
+  if (!validLead(inMemoryLeads.find(l => l.id === leadId && l.company_id === companyId)) ||
+      !validAction(inMemoryAutonomousActions.find(a => a.id === actionId && a.company_id === companyId)) ||
+      inMemoryWhatsAppDispatchClaims.has(key) ||
+      inMemoryAutonomousActions.some(a => a.company_id === companyId && a.action_type === 'send_whatsapp' &&
+        ['executed', 'failed'].includes(a.execution_state) && a.payload?.leadId === leadId)) return false;
+  inMemoryWhatsAppDispatchClaims.add(key);
+  return true;
 }
 
 // Status events can arrive out of order. Delivery/read evidence never regresses.
