@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Campaign lifecycle and publishing eligibility (acceptance pending)
+
+- Canonical publishing engine checks tenant-owned linked campaign active status before new dispatch, including subsequent eligibility checks. Paused, completed, draft, missing or foreign campaigns defer dispatch; receipt reconciliation remains available (d078c88).
+- Campaign deletion protects linked content records in SQL and in-memory paths, with HTTP 409 for linked-content conflicts (e4d5388, c4e6661). Campaigns View explains pause and deletion constraints (a2a714c).
+- Added permanent campaign lifecycle regressions in phase1DurableQueueAndCampaigns (fe6660d).
+- Executed 14/14 isolated targeted checks against extracted committed code: ten publishing eligibility and four in-memory deletion scenarios. Full imported test suite, MySQL concurrency, build and browser acceptance remain pending. Pause cannot cancel an external request already in flight; concurrent campaign deletion and post insertion have not been proven transactionally safe.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). GAP-P1-CAMP-BIND and GAP-PHASE3-REAL-EXEC evidence updated; no original task closure claimed.
+
 ## 2026-12-14 IST — Campaign-linked draft creation (acceptance pending)
 
 - Campaigns View now creates actual campaign-linked review drafts through the canonical content creation API, with user-entered title/caption, platform, date and IST time. Confirmed post, company, campaign and draft state are checked before updating shared workspace state. Linked post display is scoped to the current company. Removed hard-coded campaign name, objective and budget defaults (c749c87).
