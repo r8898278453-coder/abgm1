@@ -861,8 +861,22 @@ export async function executeAutonomousAction(
         throw new Error('PUBLISHING_DISPATCH_PAUSED');
       }
 
-      // Execute canonical publishing job
-      const pubResult = await executePublishingJob(targetPost);
+      // Revalidate the current action and tenant policy at every provider dispatch.
+      const pubResult = await executePublishingJob(targetPost, {
+        triggeredBy: 'autonomous-engine',
+        dispatchGuard: async (post) => {
+          if (post.company_id !== action.company_id || isGlobalEmergencyStopActive()) return false;
+          const [currentCompany, currentAction] = await Promise.all([
+            getCompanyById(action.company_id),
+            getAutonomousActionById(actionId),
+          ]);
+          return Boolean(currentCompany?.autopilot_enabled &&
+            currentAction?.company_id === action.company_id &&
+            currentAction.execution_state === 'executing' &&
+            currentAction.approval_status === action.approval_status &&
+            !isGlobalEmergencyStopActive());
+        },
+      });
 
       if (pubResult.overallStatus === 'PUBLISHED') {
         const providerResp = {
@@ -918,7 +932,7 @@ export async function executeAutonomousAction(
           execution_state: 'failed',
           verification_state: pubResult.overallStatus === 'FAILED' ? 'failed' : 'unavailable',
           error: errorDetails,
-          provider_response: { platformResults: pubResult.platformResults, status: pubResult.overallStatus },
+          provider_response: { postId: targetPost.id, platformResults: pubResult.platformResults, status: pubResult.overallStatus },
         }, { ...action, execution_state: 'executing' });
         if (!saved || saved.execution_state !== 'failed') {
           throw new Error('PUBLISHING_ACTION_STATE_NOT_CONFIRMED');
