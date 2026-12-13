@@ -5051,6 +5051,14 @@ app.patch('/api/leads/:id/stage', validateBody(updateLeadStageSchema), async (re
       return;
     }
 
+    // Bind the mutation to the selected workspace before writing, not after response.
+    const requestedCompanyId = req.query.companyId;
+    if (requestedCompanyId !== undefined &&
+        (typeof requestedCompanyId !== 'string' || !requestedCompanyId.trim() || lead.company_id !== requestedCompanyId)) {
+      res.status(403).json({ success: false, error: 'Lead is not in the selected workspace.' });
+      return;
+    }
+
     // Verify IDOR authorization
     if (lead.company_id) {
       const company = await getCompanyById(lead.company_id);
