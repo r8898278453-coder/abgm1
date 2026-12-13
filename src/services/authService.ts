@@ -423,6 +423,21 @@ export async function publishContentPostApi(postId: string, companyId?: string, 
   }
 }
 
+export async function reconcileContentPostApi(postId: string, companyId: string): Promise<{ success: boolean; result?: any; error?: string }> {
+  try {
+    const response = await apiRequest<{ success: boolean; result?: any; error?: string }>(`/api/content-posts/${encodeURIComponent(postId)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify({ companyId }),
+    });
+    if (response.result?.postId !== postId || response.result?.companyId !== companyId) {
+      throw new Error('Reconciliation response identity could not be confirmed.');
+    }
+    return response;
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Publishing status verification failed' };
+  }
+}
+
 export async function getPublishingHistoryApi(postId: string): Promise<{ success: boolean; records: any[] }> {
   try {
     const res = await apiRequest<{ success: boolean; records: any[] }>(`/api/content-posts/${encodeURIComponent(postId)}/publishing-history`);
