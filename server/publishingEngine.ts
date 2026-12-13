@@ -53,7 +53,7 @@ const MAX_DEFAULT_RETRIES = 2; // 1 initial attempt + up to 2 retries for retrya
 /**
  * Classifies an error into PERMANENT, RETRYABLE, or TIMEOUT_UNKNOWN.
  * Permanent errors (4xx, missing credentials, invalid format) MUST NEVER be retried indefinitely.
- * Transient errors (5xx, rate limits 429, network disconnects) MAY be retried with exponential backoff.
+ * Retryable errors may be retried, except uncertain delivery outcomes which require reconciliation.
  */
 export function classifyProviderError(
   errOrMsg: any,
@@ -162,16 +162,26 @@ async function dispatchPlatformWithRetry(
   companyId: string,
   idempotencyKey: string
 ): Promise<ProviderDispatchResult> {
-  // Check if platform is already confirmed published
+  // Never replay a dispatch with an uncertain outcome, including after a process restart.
+  const existingRec = await getLatestPublishingRecord(post.id, platform);
   const alreadyPublished = await isPostAlreadyPublished(post.id, platform);
-  if (alreadyPublished) {
-    const existingRec = await getLatestPublishingRecord(post.id, platform);
+  if (alreadyPublished || (existingRec && (
+    existingRec.company_id !== companyId || existingRec.status === 'UNKNOWN' ||
+    existingRec.status === 'RETRYING' || existingRec.status === 'PUBLISHED'
+  ))) {
+    if (existingRec?.company_id === companyId && existingRec.status === 'PUBLISHED' &&
+        typeof existingRec.provider_post_id === 'string' && existingRec.provider_post_id.trim()) {
+      return {
+        platform, success: true, status: 'PUBLISHED',
+        providerPostId: existingRec.provider_post_id,
+        attemptsMade: existingRec.attempt_count,
+      };
+    }
     return {
-      platform,
-      success: true,
-      status: 'PUBLISHED',
-      providerPostId: existingRec?.provider_post_id || 'ALREADY_PUBLISHED',
-      attemptsMade: existingRec?.attempt_count || 1,
+      platform, success: false, status: 'UNKNOWN',
+      errorType: 'TIMEOUT_UNKNOWN',
+      errorMessage: 'Prior publishing outcome requires reconciliation; no new provider dispatch attempted.',
+      attemptsMade: 0,
     };
   }
 
@@ -220,7 +230,7 @@ async function dispatchPlatformWithRetry(
           const classified = classifyProviderError(fbRes.error || 'Facebook publishing failed');
           lastErrorType = classified.errorType;
           lastErrorMessage = classified.message;
-          if (!classified.isRetryable) break;
+          if (!classified.isRetryable || classified.errorType === 'TIMEOUT_UNKNOWN') break;
         }
       } else if (platform === 'instagram') {
         const metaCreds = await resolveMetaSocialCredentials(companyId);
@@ -246,7 +256,7 @@ async function dispatchPlatformWithRetry(
           const classified = classifyProviderError(igRes.error || 'Instagram publishing failed');
           lastErrorType = classified.errorType;
           lastErrorMessage = classified.message;
-          if (!classified.isRetryable) break;
+          if (!classified.isRetryable || classified.errorType === 'TIMEOUT_UNKNOWN') break;
         }
       } else if (platform === 'whatsapp') {
         const waCreds = await resolveWhatsAppCredentials(companyId);
@@ -280,7 +290,7 @@ async function dispatchPlatformWithRetry(
           const classified = classifyProviderError(waRes.error || 'WhatsApp delivery failed');
           lastErrorType = classified.errorType;
           lastErrorMessage = classified.message;
-          if (!classified.isRetryable) break;
+          if (!classified.isRetryable || classified.errorType === 'TIMEOUT_UNKNOWN') break;
         }
       } else if (platform === 'telegram') {
         const text = `🚀 <b>[AUTONOMOUS PUBLISHED POST]</b>\n\n<b>Title:</b> ${post.title}\n${post.headline ? '<b>Headline:</b> ' + post.headline + '\n' : ''}\n<b>Caption:</b>\n${post.caption}\n\n<b>Channels:</b> ${(post.platforms || []).join(', ')}`;
@@ -293,7 +303,7 @@ async function dispatchPlatformWithRetry(
           const classified = classifyProviderError(tgRes.error || 'Telegram alert failed');
           lastErrorType = classified.errorType;
           lastErrorMessage = classified.message;
-          if (!classified.isRetryable) break;
+          if (!classified.isRetryable || classified.errorType === 'TIMEOUT_UNKNOWN') break;
         }
       } else if (platform === 'google') {
         // Google Business Profile Updates / Local Post
@@ -323,7 +333,7 @@ async function dispatchPlatformWithRetry(
       const classified = classifyProviderError(dispatchErr);
       lastErrorType = classified.errorType;
       lastErrorMessage = classified.message;
-      if (!classified.isRetryable) break;
+      if (!classified.isRetryable || classified.errorType === 'TIMEOUT_UNKNOWN') break;
     }
 
     // Delay before retry if retryable
