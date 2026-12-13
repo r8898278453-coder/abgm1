@@ -564,7 +564,13 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           {act.verification_state === 'verified' && (
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
-                              <ShieldCheck className="w-3 h-3" /> Provider Verified
+                              <ShieldCheck className="w-3 h-3" /> {act.provider_response?.provider === 'local_crm_database'
+                                ? 'Local record confirmed'
+                                : act.provider_response?.dispatchStatus === 'ACCEPTED'
+                                  ? 'Dispatch accepted · delivery unconfirmed'
+                                  : act.provider_response?.replyStatus === 'GOOGLE_PUBLISHED'
+                                    ? 'Google accepted reply'
+                                    : 'Provider Verified'}
                             </span>
                           )}
 
