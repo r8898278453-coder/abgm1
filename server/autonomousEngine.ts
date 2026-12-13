@@ -17,6 +17,7 @@ import {
   getAutonomousActionById,
   updateAutonomousAction,
   claimAutonomousWhatsAppDispatch,
+  hasWhatsAppServiceEligibility,
   recordAutonomousAuditLog,
   getAutonomousAuditLogsByCompany,
   getPostById,
@@ -247,7 +248,7 @@ export async function runAutonomousCycle(
       evidence_ids: [lead.id],
       source: 'leads_crm',
       timestamp: lead.created_at || nowStr,
-      recommended_action: `Dispatch automated WhatsApp initial consultation greeting to ${lead.name}.`,
+      recommended_action: `Review a WhatsApp service reply for ${lead.name}; dispatch requires recent signed inbound evidence and no opt-out.`,
       action_type: 'send_whatsapp',
       action_payload: {
         leadId: lead.id,
@@ -503,12 +504,18 @@ export async function dispatchApprovedLeadFollowup(action: DbAutonomousAction) {
   }
   const company = await getCompanyById(action.company_id);
   if (!company?.autopilot_enabled || isGlobalEmergencyStopActive()) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
+  if (!await hasWhatsAppServiceEligibility(action.company_id, creds.phoneNumberId, recipient, leadId)) {
+    return blocked('BLOCKED_WHATSAPP_SERVICE_ELIGIBILITY', 'Recent signed inbound service evidence is missing, expired, superseded or opted out.');
+  }
   if (!await claimAutonomousWhatsAppDispatch(action.company_id, leadId, action.id, recipient)) {
     return blocked('BLOCKED_DUPLICATE_OR_CHANGED_LEAD', 'Initial follow-up already reserved or lead/action evidence changed.');
   }
   // A claim is durable even if a stop or uncertain provider failure follows.
   if (isGlobalEmergencyStopActive() || !(await getCompanyById(action.company_id))?.autopilot_enabled) {
     return blocked('BLOCKED_KILL_SWITCH', 'Execution paused after reservation; manual reconciliation required.');
+  }
+  if (!await hasWhatsAppServiceEligibility(action.company_id, creds.phoneNumberId, recipient, leadId)) {
+    return blocked('BLOCKED_WHATSAPP_SERVICE_ELIGIBILITY', 'Service eligibility changed after reservation; no message dispatched.');
   }
   const response = await sendWhatsAppCloudMessage(creds, { to: recipient, message, companyId: action.company_id });
   if (response.success !== true || typeof response.messageId !== 'string' || !response.messageId.trim()) {
