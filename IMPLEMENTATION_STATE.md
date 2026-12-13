@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Audit lifecycle continuity (acceptance pending)
+
+- Added canonical lifecycle merge retaining remediation request identity and up to 20 status/request events per issue. Fresh positive stored Google Places verification can close the previous setup issue; absence of other issues alone leaves them REVERIFYING; recurring issues reopen. Foreign historical issue IDs ignored (62525eb, 104197f).
+- Audit scan and remediation persist merged history through atomic tenant payload mutation, reject older scan timestamps, and return saved records (5f288f5). Audit UI exposes evidence history and Verify Again for unconfirmed missing conditions (8267bda, 04bc039).
+- Permanent lifecycle regressions committed (373e8be). Executed eight isolated lifecycle cases and four mocked scan API cases against extracted committed source; all 12 passed after correcting the normal scan fixture to use a timestamp older than the runtime clock. Full imported test suite, TypeScript/build, MySQL and browser verification pending.
+- Limitations: bounded issue history in company payload, not an immutable separate audit ledger; automatic positive closure currently covers Google Places setup only, based on stored verification rather than a fresh provider call. Other absent issues remain pending; external remediation not executed. Timestamp guards are not a complete transaction across all evidence sources.
+- Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-AUDIT-REMEDIATION updated; no original task closure claimed.
+
 ## 2026-12-14 IST — Next implementation phase: Business Growth Audit & Remediation (acceptance pending)
 
 - Audit engine requires explicit verified Google Places evidence, excludes null ratings from low-rating counts, and distinguishes local Google reply records from provider-confirmed replies (4ee4106).
