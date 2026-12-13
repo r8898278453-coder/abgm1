@@ -240,6 +240,28 @@ async function runPhase3AcceptanceTests() {
   assert.strictEqual((await getPostById(multiChannelPost.id))?.status, 'unknown');
   console.log('  ✅ Multi-channel pause and confirmed receipt preservation regression passed.');
 
+  // Autonomous draft dispatch must honor its guard without requiring scheduled status.
+  const guardedDraft = await createContentPost({
+    company_id: testCompanyId, caption: 'Autonomous draft guard regression',
+    platforms: ['unsupported_test_provider'], status: 'draft',
+  });
+  let draftGuardChecks = 0;
+  const guardedDraftResult = await executePublishingJob(guardedDraft, {
+    dispatchGuard: async () => ++draftGuardChecks === 1,
+  });
+  assert.strictEqual(draftGuardChecks, 2);
+  assert.strictEqual(guardedDraftResult.overallStatus, 'SKIPPED_NOT_ELIGIBLE');
+  assert.strictEqual((await getPostById(guardedDraft.id))?.status, 'draft');
+  assert.strictEqual((await getPublishingRecordsByPostId(guardedDraft.id)).length, 0);
+
+  const rejectedGuardResult = await executePublishingJob(guardedDraft, {
+    dispatchGuard: async () => { throw new Error('Test eligibility lookup unavailable'); },
+  });
+  assert.strictEqual(rejectedGuardResult.overallStatus, 'SKIPPED_NOT_ELIGIBLE');
+  assert.strictEqual((await getPostById(guardedDraft.id))?.status, 'draft');
+  assert.strictEqual((await getPublishingRecordsByPostId(guardedDraft.id)).length, 0);
+  console.log('  ✅ Autonomous draft guard and eligibility lookup failure regression passed.');
+
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
   // =========================================================================
