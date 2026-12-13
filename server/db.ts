@@ -2838,7 +2838,17 @@ export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?:
   try {
     const db = await getDbPool();
     if (db) {
-      await db.query(
+      const connection = await db.getConnection();
+      try {
+        await connection.beginTransaction();
+        if (newPost.campaign_id) {
+          const [campaigns]: any = await connection.query(
+            'SELECT id FROM internal_campaigns WHERE id = ? AND company_id = ? FOR UPDATE',
+            [newPost.campaign_id, newPost.company_id]
+          );
+          if (!Array.isArray(campaigns) || campaigns.length !== 1) throw new Error('CAMPAIGN_BINDING_INVALID');
+        }
+        const [result]: any = await connection.query(
         `INSERT INTO content_posts (id, company_id, campaign_id, title, type, platforms, channel, headline, caption, cta, image_url, video_url, status, scheduled_date, scheduled_time, time_slot, hashtags, reel_script)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -2861,14 +2871,26 @@ export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?:
           JSON.stringify(newPost.hashtags || []),
           newPost.reel_script ? JSON.stringify(newPost.reel_script) : null,
         ]
-      );
-      return newPost;
+        );
+        if (result.affectedRows !== 1) throw new Error('CONTENT_INSERT_NOT_CONFIRMED');
+        await connection.commit();
+        return newPost;
+      } catch (err) {
+        try { await connection.rollback(); } catch {}
+        throw err;
+      } finally {
+        connection.release();
+      }
     }
   } catch (err: any) {
     handleDbError('createContentPost', err);
+    throw err;
   }
 
   assertNotProductionFallback('createContentPost');
+  if (newPost.campaign_id && !inMemoryInternalCampaigns.some(c => c.id === newPost.campaign_id && c.company_id === newPost.company_id)) {
+    throw new Error('CAMPAIGN_BINDING_INVALID');
+  }
   inMemoryContentPosts.unshift(newPost);
   return newPost;
 }
@@ -3462,14 +3484,32 @@ export async function deleteInternalCampaign(id: string, companyId?: string): Pr
   try {
     const db = await getDbPool();
     if (db) {
-      const [result]: any = await db.query(
-        'DELETE FROM internal_campaigns WHERE id = ? AND company_id = ? AND NOT EXISTS (SELECT 1 FROM content_posts WHERE campaign_id = ? AND company_id = ?)',
-        [id, companyId, id, companyId]
-      );
-      if (result.affectedRows > 0) return true;
-      const [rows]: any = await db.query('SELECT id FROM internal_campaigns WHERE id = ? AND company_id = ? LIMIT 1', [id, companyId]);
-      if (Array.isArray(rows) && rows.length) throw new Error('CAMPAIGN_HAS_LINKED_CONTENT');
-      return false;
+      const connection = await db.getConnection();
+      try {
+        await connection.beginTransaction();
+        // Both creation and deletion lock the same parent row first.
+        const [campaigns]: any = await connection.query(
+          'SELECT id FROM internal_campaigns WHERE id = ? AND company_id = ? FOR UPDATE', [id, companyId]
+        );
+        if (!Array.isArray(campaigns) || campaigns.length === 0) {
+          await connection.rollback();
+          return false;
+        }
+        const [linked]: any = await connection.query(
+          'SELECT id FROM content_posts WHERE campaign_id = ? AND company_id = ? LIMIT 1 FOR UPDATE', [id, companyId]
+        );
+        if (!Array.isArray(linked)) throw new Error('CAMPAIGN_LINK_CHECK_UNCONFIRMED');
+        if (linked.length) throw new Error('CAMPAIGN_HAS_LINKED_CONTENT');
+        const [result]: any = await connection.query('DELETE FROM internal_campaigns WHERE id = ? AND company_id = ?', [id, companyId]);
+        if (result.affectedRows !== 1) throw new Error('CAMPAIGN_DELETE_NOT_CONFIRMED');
+        await connection.commit();
+        return true;
+      } catch (err) {
+        try { await connection.rollback(); } catch {}
+        throw err;
+      } finally {
+        connection.release();
+      }
     }
   } catch (err: any) {
     handleDbError('deleteInternalCampaign', err);
