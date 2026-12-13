@@ -1148,6 +1148,7 @@ export default function App() {
 
                   {renderedTab === 'campaigns' && (
                     <CampaignsView
+                      key={`campaigns:${activeCompanyId}:${workspaceLoadGeneration.current}`}
                       campaigns={campaigns}
                       posts={contentPosts}
                       companyId={activeCompanyId || undefined}
