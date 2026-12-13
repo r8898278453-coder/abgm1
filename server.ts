@@ -104,7 +104,7 @@ import {
   getPendingJobsCount,
   getDbPool,
 } from './server/db';
-import { runSchedulerTick } from './server/scheduler';
+import { runSchedulerTick, resolveScheduledTimestamp } from './server/scheduler';
 import { tickJobQueue } from './server/jobQueueService';
 import {
   verifySchema,
@@ -3766,8 +3766,13 @@ app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), a
         return;
       }
     }
-    const date = scheduled_date || scheduledDate || new Date().toISOString().split('T')[0];
+    const date = scheduled_date || scheduledDate || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     const slot = time_slot || timeSlot || '10:00 AM';
+    const selectedTime = scheduled_time || scheduledTime || slot;
+    if (resolveScheduledTimestamp(date, selectedTime, slot) === null) {
+      res.status(400).json({ success: false, error: 'Invalid scheduled date or time. Use a valid date and time (India time unless an explicit offset is supplied).' });
+      return;
+    }
     const newPost = await createContentPost({
       company_id: resolved.companyId,
       campaign_id: campaignId,
@@ -3782,7 +3787,7 @@ app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), a
       video_url: video_url || videoUrl || undefined,
       status: status || 'scheduled',
       scheduled_date: date,
-      scheduled_time: scheduled_time || scheduledTime || slot,
+      scheduled_time: selectedTime,
       time_slot: slot,
       hashtags: Array.isArray(hashtags) ? hashtags : [],
       reel_script: reel_script || reelScript || undefined,
@@ -3838,6 +3843,10 @@ app.patch(['/api/content-posts/:id/status', '/api/posts/:id/status'], async (req
     const editableStatuses = ['draft', 'pending_approval', 'scheduled'];
     if (!editableStatuses.includes(status) || !editableStatuses.includes(post.status)) {
       res.status(409).json({ success: false, error: 'Only draft, approval and scheduling states may be edited. Provider outcomes require reconciliation.' });
+      return;
+    }
+    if (status === 'scheduled' && resolveScheduledTimestamp(post.scheduled_date, post.scheduled_time, post.time_slot) === null) {
+      res.status(400).json({ success: false, error: 'Post has no valid schedule. Set a valid date and time before scheduling.' });
       return;
     }
     if (!await updateContentPostStatus(id, status, realCompanyId, post.status)) {
