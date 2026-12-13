@@ -23,6 +23,8 @@ import { ContentPost } from '../types';
 import {
   createContentPostApi,
   updatePostStatusApi,
+  updateContentDraftApi,
+  type ContentDraftFields,
   deleteContentPostApi,
   publishContentPostApi,
   reconcileContentPostApi,
@@ -51,6 +53,17 @@ export function buildCalendarDrafts(now = new Date()): Array<Partial<ContentPost
   ];
 }
 
+// Normalize existing local clock labels for an HTML time input.
+export function draftEditorTime(slot: string): string {
+  const match = slot?.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!match) return '';
+  let hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (minute > 59 || (match[3] ? hour < 1 || hour > 12 : hour > 23)) return '';
+  if (match[3]) hour = hour % 12 + (match[3].toUpperCase() === 'PM' ? 12 : 0);
+  return String(hour).padStart(2, '0') + ':' + match[2];
+}
+
 export const CalendarView: React.FC<CalendarViewProps> = ({
   posts,
   companyId,
@@ -67,6 +80,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [isPublishingId, setIsPublishingId] = useState<string | null>(null);
   const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
   const [selectedPreviewPost, setSelectedPreviewPost] = useState<ContentPost | null>(null);
+  const [editingDraft, setEditingDraft] = useState<{ id: string; expectedStatus: 'draft' | 'pending_approval'; fields: ContentDraftFields } | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const draftEditInFlight = React.useRef(false);
 
   useEffect(() => {
     setLocalPosts(posts || []);
@@ -74,6 +90,42 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   const schedulingInFlight = React.useRef(false);
   const [schedulingPostId, setSchedulingPostId] = useState<string | null>(null);
+
+  const openDraftEditor = (post: ContentPost) => {
+    if (!companyId || (post.status !== 'draft' && post.status !== 'pending_approval')) return;
+    setEditingDraft({ id: post.id, expectedStatus: post.status,
+      fields: { title: post.title, caption: post.caption, scheduledDate: post.scheduledDate, timeSlot: draftEditorTime(post.timeSlot) } });
+    setActionError(null);
+  };
+
+  const handleSaveDraft = async () => {
+    if (!companyId || !editingDraft || draftEditInFlight.current) return;
+    const original = localPosts.find(p => p.id === editingDraft.id);
+    if (!original || original.status !== editingDraft.expectedStatus) {
+      setActionError('Draft state changed; refresh before editing.');
+      return;
+    }
+    draftEditInFlight.current = true;
+    setSavingDraft(true);
+    setActionError(null);
+    try {
+      const fields = await updateContentDraftApi(original.id, companyId, editingDraft.expectedStatus, editingDraft.fields);
+      if (!fields) {
+        setActionError('Draft save not confirmed. Refresh before retrying.');
+        return;
+      }
+      const updated = { ...original, ...fields };
+      setLocalPosts(prev => prev.map(p => p.id === original.id ? updated : p));
+      onAddNewPost?.(updated);
+      setEditingDraft(null);
+      setPlanSuccessToast('Draft corrections saved. Review and schedule when ready.');
+    } catch {
+      setActionError('Draft save could not be confirmed.');
+    } finally {
+      draftEditInFlight.current = false;
+      setSavingDraft(false);
+    }
+  };
 
   const handleScheduleDraft = async (postId: string, target: 'scheduled' | 'draft') => {
     const post = localPosts.find(p => p.id === postId);
@@ -445,12 +497,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         <span>{isPublishingId === post.id ? (post.status === 'unknown' ? 'Checking...' : 'Publishing...') : post.status === 'unknown' ? 'Verify Status' : post.status === 'failed' ? 'Retry Publish' : 'Publish Now'}</span>
                       </button>
                     )}
-                    <button
-                      onClick={() => onNavigate('content')}
-                      className="text-[11px] text-indigo-600 hover:text-indigo-800 font-bold"
-                    >
-                      Edit →
-                    </button>
+                    {(post.status === 'draft' || post.status === 'pending_approval') && (
+                      <button type="button"
+                        disabled={!companyId || Boolean(schedulingPostId || isPublishingId || isDeletingId || savingDraft)}
+                        onClick={() => openDraftEditor(post)}
+                        className="text-[11px] text-indigo-600 hover:text-indigo-800 font-bold disabled:opacity-50">
+                        Edit Draft
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -462,6 +516,42 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       {filteredPosts.length === 0 && (
         <div className="bg-white border border-slate-200 rounded-2xl p-6 text-sm text-slate-600">
           No saved posts match this channel. Create a creative or save template drafts for review.
+        </div>
+      )}
+
+      {editingDraft && (
+        <div role="dialog" aria-modal="true" aria-label="Edit saved draft" className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <form className="bg-white rounded-2xl max-w-xl w-full p-5 space-y-4" onSubmit={e => { e.preventDefault(); void handleSaveDraft(); }}>
+            <h2 className="font-bold text-slate-900">Edit saved draft</h2>
+            <p className="text-xs text-slate-600">Times are India time (IST). Saving does not publish or approve this draft.</p>
+            {actionError && <p role="alert" className="text-sm text-rose-700">{actionError}</p>}
+            <label className="block text-sm font-semibold">Title
+              <input required maxLength={255} disabled={savingDraft} value={editingDraft.fields.title}
+                onChange={e => setEditingDraft(prev => prev && ({ ...prev, fields: { ...prev.fields, title: e.target.value } }))}
+                className="block w-full border rounded-lg p-2 mt-1" />
+            </label>
+            <label className="block text-sm font-semibold">Caption
+              <textarea required minLength={3} maxLength={5000} rows={4} disabled={savingDraft} value={editingDraft.fields.caption}
+                onChange={e => setEditingDraft(prev => prev && ({ ...prev, fields: { ...prev.fields, caption: e.target.value } }))}
+                className="block w-full border rounded-lg p-2 mt-1" />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-sm font-semibold">Date
+                <input required type="date" disabled={savingDraft} value={editingDraft.fields.scheduledDate}
+                  onChange={e => setEditingDraft(prev => prev && ({ ...prev, fields: { ...prev.fields, scheduledDate: e.target.value } }))}
+                  className="block w-full border rounded-lg p-2 mt-1" />
+              </label>
+              <label className="block text-sm font-semibold">Time (IST)
+                <input required type="time" disabled={savingDraft} value={editingDraft.fields.timeSlot}
+                  onChange={e => setEditingDraft(prev => prev && ({ ...prev, fields: { ...prev.fields, timeSlot: e.target.value } }))}
+                  className="block w-full border rounded-lg p-2 mt-1" />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={savingDraft} onClick={() => setEditingDraft(null)} className="border rounded-lg px-4 py-2 text-sm">Cancel</button>
+              <button type="submit" disabled={savingDraft} className="bg-indigo-600 text-white rounded-lg px-4 py-2 text-sm font-bold disabled:opacity-50">{savingDraft ? 'Saving…' : 'Save Draft'}</button>
+            </div>
+          </form>
         </div>
       )}
 
