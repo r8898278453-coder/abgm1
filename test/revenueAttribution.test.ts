@@ -356,13 +356,13 @@ assert(repeated.revenueBySource.Google.revenue === 130000, 'Explicit lead bindin
 assert(repeated.revenueBySource.Unknown.revenue === 25000, 'Unlinked receipt remains unattributed');
 const ambiguous = calculateRevenueAttribution({
   companyId: 'comp_tenant_a',
-  leads: [...testLeads, { ...testLeads[1], phone: testLeads[0].phone }],
+  leads: testLeads.map(lead => lead.id === 'lead_2' ? { ...lead, phone: testLeads[0].phone } : lead),
   invoices: [testInvoices[0]],
 });
 assert(ambiguous.customers === 0 && ambiguous.revenueBySource.Unknown.revenue === 65000, 'Shared contact is ambiguous');
 const explicit = calculateRevenueAttribution({
   companyId: 'comp_tenant_a',
-  leads: [...testLeads, { ...testLeads[1], phone: testLeads[0].phone }],
+  leads: testLeads.map(lead => lead.id === 'lead_2' ? { ...lead, phone: testLeads[0].phone } : lead),
   invoices: [{ ...testInvoices[0], lead_id: 'lead_1' }],
 });
 assert(explicit.customers === 1 && explicit.revenueBySource.Google.revenue === 65000, 'Explicit lead takes priority');
