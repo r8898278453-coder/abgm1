@@ -14,7 +14,7 @@ import {
   normalizeSource,
   isProviderVerifiedPayment,
 } from '../server/revenueAttribution';
-import { generateEvidenceBasedAudit } from '../server/auditEngine';
+import { generateEvidenceBasedAudit, mergeAuditLifecycle } from '../server/auditEngine';
 import {
   createCompany,
   createUser,
@@ -137,6 +137,38 @@ async function runPhase5AcceptanceTests() {
   assert.ok(verifiedAudit.some(item => item.id === 'aud_gmb_verified_audit_regression' && item.resolved));
   assert.ok(!verifiedAudit.some(item => item.id === 'aud_reviews_unreplied_audit_regression'));
   console.log('  ✅ Audit evidence provenance regression checks passed.');
+
+  // A request persists across scans; only positive evidence closes a prior issue.
+  const auditTenant = 'lifecycle_regression';
+  const firstAuditTime = '2026-12-14T00:00:00Z';
+  const nextAuditTime = '2026-12-14T00:01:00Z';
+  const finalAuditTime = '2026-12-14T00:02:00Z';
+  const setupIssueId = 'aud_gmb_unlinked_' + auditTenant;
+  const reviewIssueId = 'aud_reviews_unreplied_' + auditTenant;
+  const currentAudit = generateEvidenceBasedAudit({
+    companyId: auditTenant,
+    reviews: [{ source: 'google', rating: 4, replied: false }],
+    overrideTimestamp: firstAuditTime,
+  });
+  const requestedAudit = mergeAuditLifecycle(auditTenant, currentAudit, [], firstAuditTime,
+    { auditId: setupIssueId, actorId: 'audit_test_user' });
+  assert.equal(requestedAudit.find(i => i.id === setupIssueId)?.requestedBy, 'audit_test_user');
+  const repeatedAudit = mergeAuditLifecycle(auditTenant, currentAudit, requestedAudit, nextAuditTime);
+  assert.equal(repeatedAudit.find(i => i.id === setupIssueId)?.requestedAt, firstAuditTime);
+  const positiveAudit = generateEvidenceBasedAudit({
+    companyId: auditTenant, googlePlacesVerified: true, overrideTimestamp: finalAuditTime,
+  });
+  const verifiedLifecycle = mergeAuditLifecycle(auditTenant, positiveAudit, repeatedAudit, finalAuditTime);
+  assert.equal(verifiedLifecycle.find(i => i.id === setupIssueId)?.resolved, true);
+  assert.equal(verifiedLifecycle.find(i => i.id === setupIssueId)?.resolvedAt, finalAuditTime);
+  assert.equal(verifiedLifecycle.find(i => i.id === reviewIssueId)?.status, 'REVERIFYING');
+  assert.equal(verifiedLifecycle.find(i => i.id === reviewIssueId)?.resolved, false);
+  const reopenedAudit = mergeAuditLifecycle(auditTenant, currentAudit, verifiedLifecycle, finalAuditTime);
+  assert.equal(reopenedAudit.find(i => i.id === setupIssueId)?.resolved, false);
+  assert.equal(reopenedAudit.find(i => i.id === setupIssueId)?.resolvedAt, null);
+  assert.equal(reopenedAudit.find(i => i.id === setupIssueId)?.lifecycleHistory?.length, 3);
+  console.log('  ✅ Audit lifecycle regression checks passed.');
+
 
 
   // 1.4 Revenue Attribution & ROI
