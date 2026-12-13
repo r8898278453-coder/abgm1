@@ -5995,9 +5995,26 @@ app.post('/api/companies/:id/invoices', validateBody(createInvoiceSchema), async
       return;
     }
 
+    const { plan, amount, gst_amount, total_amount, customer_name, customer_email, customer_phone, status,
+      payment_id, order_id, payment_link_id } = req.body;
+    if (status !== 'Pending' || payment_id || order_id || payment_link_id) {
+      res.status(400).json({ success: false, error: 'Manual invoices must be pending and cannot claim provider payment identifiers.' });
+      return;
+    }
+    const basePaise = Math.round(amount * 100);
+    const taxPaise = Math.round((gst_amount ?? 0) * 100);
+    const totalPaise = basePaise + taxPaise;
+    if (!Number.isSafeInteger(basePaise) || basePaise <= 0 || !Number.isSafeInteger(taxPaise) || taxPaise < 0 ||
+        totalPaise > 9999999999 || Math.abs(amount * 100 - basePaise) > 0.000001 ||
+        Math.abs((gst_amount ?? 0) * 100 - taxPaise) > 0.000001 ||
+        (total_amount !== undefined && Math.abs(total_amount * 100 - totalPaise) > 0.000001)) {
+      res.status(400).json({ success: false, error: 'Invoice amounts must be consistent INR amounts with at most two decimal places.' });
+      return;
+    }
     const invoice = await createInvoice({
-      ...req.body,
-      company_id: companyId,
+      company_id: companyId, plan, amount: basePaise / 100, gst_amount: taxPaise / 100,
+      total_amount: totalPaise / 100, customer_name, customer_email, customer_phone,
+      status: 'Pending', payment_method: 'Manual (unverified)',
     });
 
     res.status(201).json({
@@ -6059,89 +6076,29 @@ app.post('/api/companies/:id/subscription/upgrade', validateBody(upgradeSubscrip
 app.get('/api/invoices/:id/download', async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const invoiceId = req.params.id;
-    const invoice = await getInvoiceById(invoiceId);
-    if (!invoice) {
-      res.status(404).json({ success: false, error: 'Invoice not found' });
-      return;
-    }
-
-    const company = await getCompanyById(invoice.company_id);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this invoice' });
-      return;
-    }
-
-    // Structured GST tax invoice model
-    const baseAmount = Number(invoice.amount);
-    const gstAmount = Number(invoice.gst_amount);
-    const totalAmount = Number(invoice.total_amount);
-    const cgstAmount = +(gstAmount / 2).toFixed(2);
-    const sgstAmount = +(gstAmount / 2).toFixed(2);
-
-    const taxInvoiceData = {
-      invoiceNumber: invoice.id,
-      invoiceDate: invoice.date,
-      status: invoice.status,
+    if (!user) return res.status(401).json({ success: false, error: 'Authentication required' });
+    const invoice = await getInvoiceById(req.params.id);
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found' });
+    const access = await verifyCompanyWorkspaceAccess(user, invoice.company_id);
+    if (!access.authorized) return res.status(access.status).json({ success: false, error: access.error });
+    const verified = isProviderVerifiedPayment(invoice);
+    // A ledger snapshot is not a GST tax invoice. Seller identity and tax allocation
+    // cannot be inferred from the workspace, payer or generic provider payment.
+    res.json({ success: true, invoice: {
+      invoiceNumber: invoice.id, invoiceDate: invoice.date,
+      documentType: verified ? 'VERIFIED_PAYMENT_RECEIPT' : 'UNVERIFIED_LEDGER_RECORD',
+      status: verified ? 'Paid' : 'Unverified',
       paymentMethod: invoice.payment_method,
-      paymentId: invoice.payment_id || 'N/A',
-      orderId: invoice.order_id || 'N/A',
-      hsnSacCode: invoice.hsn_code || '998314',
+      paymentId: verified ? invoice.payment_id : null,
+      orderId: verified ? invoice.order_id || null : null,
       serviceDescription: invoice.plan,
-      seller: {
-        legalName: 'Aaditech Solution Private Limited',
-        brandName: 'Aaditech BGA Growth Suite',
-        gstin: '27AAGCA0000A1Z5',
-        pan: 'AAGCA0000A',
-        address: '210, Anant Laxmi Chambers, B-Cabin, Dada Patil Marg, Thane (W), Maharashtra 400602',
-        state: 'Maharashtra (27)',
-        email: 'billing@aaditechs.in',
-        phone: '+91 22 4963 8603',
-        website: 'https://bga.aaditechs.in',
-      },
-      buyer: {
-        companyName: company?.legal_name || company?.name || invoice.customer_name || 'Client Business',
-        customerName: invoice.customer_name || user.full_name || 'Business Owner',
-        email: invoice.customer_email || user.email || 'N/A',
-        phone: invoice.customer_phone || company?.phone || 'N/A',
-        city: company?.city || 'Thane - Mumbai MMR',
-        state: 'Maharashtra (27)',
-      },
-      lineItems: [
-        {
-          itemNo: 1,
-          description: `${invoice.plan} - AI Autonomous Marketing & SEO Growth Engine`,
-          sacCode: invoice.hsn_code || '998314',
-          taxableValue: baseAmount,
-          cgstRate: '9%',
-          cgstAmount,
-          sgstRate: '9%',
-          sgstAmount,
-          total: totalAmount,
-        },
-      ],
-      summary: {
-        taxableAmount: baseAmount,
-        cgst: cgstAmount,
-        sgst: sgstAmount,
-        igst: 0.0,
-        totalTax: gstAmount,
-        grandTotal: totalAmount,
-        amountInWords: `INR ${totalAmount.toFixed(2)} Only`,
-      },
-    };
-
-    res.json({
-      success: true,
-      invoice: taxInvoiceData,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+      buyer: { customerName: invoice.customer_name || null, email: invoice.customer_email || null, phone: invoice.customer_phone || null },
+      summary: { recordedAmount: Number(invoice.amount), recordedTax: Number(invoice.gst_amount),
+        grandTotal: Number(invoice.total_amount), currency: 'INR' },
+      taxInvoiceVerified: false,
+    } });
+  } catch {
+    res.status(503).json({ success: false, error: 'Ledger record could not be confirmed.' });
   }
 });
 
