@@ -282,6 +282,52 @@ async function runPhase3AcceptanceTests() {
   assert.strictEqual((await getPublishingRecordsByPostId(partialPost.id)).length, 2);
   console.log('  ✅ Partial publication cannot be reported as full success.');
 
+  // Google Local Posts: exercise the real adapter with an isolated mocked provider response.
+  await saveCompanyIntegration(testCompanyId, 'google_gmb_oauth', {
+    status: 'connected',
+    credentials: { accountId: 'accounts/12345', locationId: 'locations/67890', oauthToken: 'test-access-token' },
+  });
+  const originalGoogleFetch = globalThis.fetch;
+  let googleCalls = 0;
+  let googleState = 'LIVE';
+  try {
+    globalThis.fetch = async (input, init) => {
+      googleCalls++;
+      assert.strictEqual(String(input), 'https://mybusiness.googleapis.com/v4/accounts/12345/locations/67890/localPosts');
+      assert.strictEqual(init?.method, 'POST');
+      assert.strictEqual(new Headers(init?.headers).get('Authorization'), 'Bearer test-access-token');
+      assert.strictEqual(JSON.parse(String(init?.body)).topicType, 'STANDARD');
+      return new Response(JSON.stringify({
+        name: 'accounts/12345/locations/67890/localPosts/test-post-' + googleCalls,
+        state: googleState,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    for (const state of ['LIVE', 'PROCESSING', 'REJECTED']) {
+      googleState = state;
+      const googlePost = await createContentPost({
+        company_id: testCompanyId, caption: 'Google local post regression',
+        platforms: ['google'], status: 'draft',
+      });
+      const result = await executePublishingJob(googlePost);
+      const expected = state === 'LIVE' ? 'PUBLISHED' : state === 'REJECTED' ? 'FAILED' : 'UNKNOWN';
+      assert.strictEqual(result.overallStatus, expected);
+      const records = await getPublishingRecordsByPostId(googlePost.id);
+      assert.strictEqual(records.length, 1);
+      assert.strictEqual(records[0].status, expected);
+      assert.ok(records[0].provider_post_id?.startsWith('accounts/12345/locations/67890/localPosts/'));
+      if (state === 'PROCESSING') {
+        const callsBefore = googleCalls;
+        const repeated = await executePublishingJob(googlePost, { force: true });
+        assert.strictEqual(repeated.overallStatus, 'UNKNOWN');
+        assert.strictEqual(googleCalls, callsBefore, 'Processing local posts must not be created twice');
+      }
+    }
+    assert.strictEqual(googleCalls, 3);
+  } finally {
+    globalThis.fetch = originalGoogleFetch;
+  }
+  console.log('  ✅ Google local post response and duplicate prevention regression passed.');
+
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
   // =========================================================================
