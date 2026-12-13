@@ -3004,6 +3004,38 @@ export async function updateContentPostStatus(
   return true;
 }
 
+/** Edit only unpublished review drafts without provider execution history. */
+export async function updateContentDraft(
+  postId: string,
+  companyId: string,
+  expectedStatus: 'draft' | 'pending_approval',
+  fields: { title: string; caption: string; scheduled_date: string; scheduled_time: string; time_slot: string }
+): Promise<boolean> {
+  if (!companyId || !['draft', 'pending_approval'].includes(expectedStatus)) return false;
+  try {
+    const db = await getDbPool();
+    if (db) {
+      const [result]: any = await db.query(
+        "UPDATE content_posts SET title = ?, caption = ?, scheduled_date = ?, scheduled_time = ?, time_slot = ? WHERE id = ? AND company_id = ? AND status = ? AND NOT EXISTS (SELECT 1 FROM publishing_records WHERE post_id = ?)",
+        [fields.title, fields.caption, fields.scheduled_date, fields.scheduled_time, fields.time_slot, postId, companyId, expectedStatus, postId]
+      );
+      return result.affectedRows === 1;
+    }
+  } catch (err: any) {
+    handleDbError('updateContentDraft', err);
+    throw err;
+  }
+  assertNotProductionFallback('updateContentDraft');
+  const post = inMemoryContentPosts.find(p => p.id === postId && p.company_id === companyId && p.status === expectedStatus);
+  if (!post || inMemoryPublishingRecords.some(record => record.post_id === postId)) return false;
+  post.title = fields.title;
+  post.caption = fields.caption;
+  post.scheduled_date = fields.scheduled_date;
+  post.scheduled_time = fields.scheduled_time;
+  post.time_slot = fields.time_slot;
+  return true;
+}
+
 export async function deleteContentPost(postId: string, companyId?: string): Promise<boolean> {
   if (!companyId) return false;
   // Provider outcomes and their audit history must survive content management.
