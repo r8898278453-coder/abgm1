@@ -13,6 +13,7 @@ import {
   createContentPost,
   deleteContentPost,
   createPublishingRecord,
+  updatePublishingRecord,
   getPublishingRecordsByPostId,
   getPostById,
   updateContentPostStatus,
@@ -163,6 +164,27 @@ async function runPhase3AcceptanceTests() {
   assert.strictEqual(await deleteContentPost(editablePost.id, testCompanyId), true);
   assert.strictEqual(await getPostById(editablePost.id), null);
   console.log('  ✅ Content deletion state and ownership regression passed.');
+
+  // Publishing record persistence must acknowledge a real record.
+  assert.strictEqual(await updatePublishingRecord('missing_' + testCompanyId, { attempt_count: 2 }), false);
+  const receiptPost = await createContentPost({
+    company_id: testCompanyId, caption: 'Receipt verification regression',
+    platforms: ['unsupported_test_provider'], status: 'draft',
+  });
+  const receiptRecord = await createPublishingRecord({
+    post_id: receiptPost.id, company_id: testCompanyId,
+    platform: 'unsupported_test_provider', status: 'RETRYING',
+    attempt_count: 1, max_attempts: 3,
+    idempotency_key: 'pub_' + receiptPost.id + '_unsupported_test_provider',
+  });
+  assert.strictEqual(await updatePublishingRecord(receiptRecord.id, {
+    status: 'PUBLISHED', provider_post_id: 'test_receipt_123',
+  }), true);
+  const receiptResult = await executePublishingJob(receiptPost);
+  assert.strictEqual(receiptResult.overallStatus, 'PUBLISHED');
+  assert.strictEqual(receiptResult.platformResults[0]?.providerPostId, 'test_receipt_123');
+  assert.strictEqual((await getPublishingRecordsByPostId(receiptPost.id)).length, 1);
+  console.log('  ✅ Publishing record acknowledgment and persisted receipt regression passed.');
 
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
