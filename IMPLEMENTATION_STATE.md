@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Audit tenant and observation-time boundaries (acceptance pending)
+
+- Application commit 09d498f rejects conflicting tenant aliases in rank and verified rating observations, excludes explicitly foreign review/lead/post records from issue generation, and refuses positive rank/rating closure evidence later than the scan timestamp.
+- Regression commit 47d16ab adds 11 assertions covering future observations, conflicting aliases, mixed local/foreign records and foreign scheduled posts.
+- Executed 29/29 isolated assertions (18 existing comparable-observation checks and 11 new checks) against functions and test cases extracted from the committed TypeScript with type annotations removed; no full imported suite or build executed.
+- Legacy records without tenant fields remain accepted in the general review/lead/post audit input, which assumes repository-scoped reads. The observation-time cutoff is conservative; an observation arriving after scan start may need a subsequent scan. No database, browser or live provider acceptance claimed.
+- Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-AUDIT-REMEDIATION and GAP-P0-TRUTH updated; no original task closure claimed.
+
 ## 2026-12-14 IST — Comparable SEO and rating resolution (acceptance pending)
 
 - Audit engine now uses tenant-scoped LIVE/VERIFIED ranking observations from recognized providers, matching keyword, target place, provider, grid index and coordinates. Duplicate comparable valid nodes are excluded. Perimeter issues exclude center node 4. Newer top-three observations for every tracked baseline node are required before closure; missing or changed scope does not verify a fix (ca807a9).
