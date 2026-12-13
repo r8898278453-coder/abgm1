@@ -595,9 +595,36 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     }
   };
 
+  const schedulingInFlight = React.useRef(false);
+  const [schedulingPostId, setSchedulingPostId] = useState<string | null>(null);
+
+  const handleScheduleDraft = async (postId: string, target: 'scheduled' | 'draft') => {
+    const post = localPosts.find(p => p.id === postId);
+    if (!companyId || !post || schedulingInFlight.current || isPublishingId || isDeletingId) return;
+    if (target === 'scheduled' ? !['draft', 'pending_approval'].includes(post.status) : post.status !== 'scheduled') return;
+    schedulingInFlight.current = true;
+    setSchedulingPostId(postId);
+    setPostActionError(null);
+    try {
+      const confirmed = await updatePostStatusApi(postId, target, companyId, post.status);
+      if (!confirmed) {
+        setPostActionError('Schedule change not confirmed. Refresh the workspace before retrying.');
+        return;
+      }
+      setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status: target } : p));
+      onPublishPost?.(postId, target);
+      setScheduleSuccessToast(target === 'scheduled' ? 'Post scheduled for its saved date and time.' : 'Post returned to draft.');
+    } catch {
+      setPostActionError('Schedule change could not be confirmed.');
+    } finally {
+      schedulingInFlight.current = false;
+      setSchedulingPostId(null);
+    }
+  };
+
   const handlePublishPost = async (postId: string) => {
     const post = localPosts.find(p => p.id === postId);
-    if (!companyId || !post || isPublishingId || post.status === 'publishing' || post.status === 'published') return;
+    if (!companyId || !post || isPublishingId || schedulingInFlight.current || !['scheduled', 'failed', 'unknown'].includes(post.status)) return;
     const reconcile = post.status === 'unknown';
     setIsPublishingId(postId);
     setPostActionError(null);
@@ -936,14 +963,22 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
 
                     <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
                       <span className="text-[10px] text-slate-400 font-mono">ID: {post.id}</span>
-                      {(post.status === 'scheduled' || post.status === 'unknown') && (
+                      {(['draft', 'pending_approval', 'scheduled'].includes(post.status)) && (
+                      <button type="button"
+                        disabled={Boolean(schedulingPostId || isPublishingId || isDeletingId) || !companyId}
+                        onClick={() => { void handleScheduleDraft(post.id, post.status === 'scheduled' ? 'draft' : 'scheduled'); }}
+                        className="px-2.5 py-1 border border-indigo-200 text-indigo-700 rounded-lg text-xs font-bold disabled:opacity-50">
+                        {schedulingPostId === post.id ? 'Saving…' : post.status === 'scheduled' ? 'Return to Draft' : 'Approve & Schedule'}
+                      </button>
+                    )}
+                    {(['scheduled', 'failed', 'unknown'].includes(post.status)) && (
                         <button
                           onClick={() => handlePublishPost(post.id)}
-                          disabled={Boolean(isPublishingId) || !companyId}
+                          disabled={Boolean(isPublishingId || schedulingPostId) || !companyId}
                           className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 disabled:opacity-50"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>{isPublishingId === post.id ? (post.status === 'unknown' ? 'Checking...' : 'Publishing...') : post.status === 'unknown' ? 'Verify Status' : 'Publish Now'}</span>
+                          <span>{isPublishingId === post.id ? (post.status === 'unknown' ? 'Checking...' : 'Publishing...') : post.status === 'unknown' ? 'Verify Status' : post.status === 'failed' ? 'Retry Publish' : 'Publish Now'}</span>
                         </button>
                       )}
                     </div>
