@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Audit and remediation
+
+- Require verified integration and review evidence; exclude missing ratings (4ee4106).
+- Canonical fresh audit reads, atomic audit persistence, current-issue remediation requests and confirmed workspace UI synchronization (214bae4, ff7f925, 1049aa5, 71e22c1).
+- Evidence regression cases committed (603644e); 15 isolated checks passed, full acceptance pending. Requests do not execute external remediation automatically.
+
 ## [Unreleased] — 2026-12-14 IST — Content save retry checkpoint
 
 - Add tenant-scoped keyed content saves, conflict detection and session-local reuse of keys after unconfirmed responses (1528c1f, 295378d, 858dfeb, 640bad5, f8ebcab).
