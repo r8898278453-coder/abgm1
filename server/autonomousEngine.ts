@@ -696,6 +696,8 @@ export async function executeAutonomousAction(
 
       const providerReviewId = targetReview.provenance_status === 'GOOGLE_VERIFIED' ? targetReview.external_review_id : null;
       if (oauthToken && accountId && locationId && providerReviewId) {
+        const latestCompany = await getCompanyById(action.company_id);
+        if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive()) throw new Error('REVIEW_DISPATCH_PAUSED');
         try {
           const gmbUrl = `https://mybusiness.googleapis.com/v4/${encodeURIComponent(accountId)}/${encodeURIComponent(locationId)}/reviews/${encodeURIComponent(providerReviewId)}/reply`;
           const gmbRes = await fetch(gmbUrl, {
@@ -711,7 +713,6 @@ export async function executeAutonomousAction(
             replyStatus = 'GOOGLE_PUBLISHED';
             liveGoogleSync = true;
           } else {
-            const errData = await gmbRes.json().catch(() => ({}));
             googleError = `Google API returned HTTP ${gmbRes.status}`;
             throw new Error('GOOGLE_REPLY_NOT_CONFIRMED');
           }
@@ -739,13 +740,16 @@ export async function executeAutonomousAction(
           : 'Review reply committed to CRM database as LOCAL_ONLY (GBP OAuth not configured or unverified).',
       };
 
-      await updateAutonomousAction(actionId, {
+      const saved = await updateAutonomousAction(actionId, {
         execution_state: 'executed',
         verification_state: 'verified',
         provider_response: providerResp,
         executed_at: nowIso,
         error: null,
-      });
+      }, { ...action, execution_state: 'executing' });
+      if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
+        throw new Error('REVIEW_ACTION_STATE_NOT_CONFIRMED');
+      }
 
       if (action.recommendation_id) {
         await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
