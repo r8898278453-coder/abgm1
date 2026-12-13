@@ -2967,29 +2967,41 @@ export async function getAllScheduledPosts(): Promise<DbContentPost[]> {
   return inMemoryContentPosts.filter((p) => p.status === 'scheduled');
 }
 
-export async function updateContentPostStatus(postId: string, status: DbContentPost['status'], companyId?: string): Promise<boolean> {
-  let dbSuccess = false;
+export async function updateContentPostStatus(
+  postId: string,
+  status: DbContentPost['status'],
+  companyId?: string,
+  expectedStatus?: DbContentPost['status']
+): Promise<boolean> {
+  if (expectedStatus !== undefined && !companyId) return false;
   try {
     const db = await getDbPool();
     if (db) {
+      let where = 'id = ?';
+      const params: any[] = [status, postId];
       if (companyId) {
-        await db.query('UPDATE content_posts SET status = ? WHERE id = ? AND company_id = ?', [status, postId, companyId]);
-      } else {
-        await db.query('UPDATE content_posts SET status = ? WHERE id = ?', [status, postId]);
+        where += ' AND company_id = ?';
+        params.push(companyId);
       }
-      return true;
+      if (expectedStatus !== undefined) {
+        where += ' AND status = ?';
+        params.push(expectedStatus);
+      }
+      const [result]: any = await db.query(
+        'UPDATE content_posts SET status = ? WHERE ' + where, params
+      );
+      return result.affectedRows > 0;
     }
   } catch (err: any) {
     handleDbError('updateContentPostStatus', err);
+    if (expectedStatus !== undefined) throw err;
   }
 
   assertNotProductionFallback('updateContentPostStatus');
   const existing = inMemoryContentPosts.find((p) => p.id === postId && (!companyId || p.company_id === companyId));
-  if (existing) {
-    existing.status = status;
-    return true;
-  }
-  return dbSuccess;
+  if (!existing || (expectedStatus !== undefined && existing.status !== expectedStatus)) return false;
+  existing.status = status;
+  return true;
 }
 
 export async function deleteContentPost(postId: string, companyId?: string): Promise<boolean> {
