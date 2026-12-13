@@ -425,6 +425,7 @@ const inMemoryAutonomousActions: DbAutonomousAction[] = [];
 const inMemoryAutonomousAuditLogs: DbAutonomousAuditLog[] = [];
 const inMemoryInternalCampaigns: DbInternalCampaign[] = [];
 const inMemoryExternalAdCampaigns: DbExternalAdCampaign[] = [];
+const inMemoryAdSyncWatermarks = new Map<string, { fetchedAt: string; count: number }>();
 const inMemoryCustomDomains: DbCustomDomain[] = [];
 const inMemoryWebsiteConfigs: DbWebsiteConfig[] = [];
 const inMemoryInvoices: DbInvoice[] = [];
@@ -1340,6 +1341,14 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           UNIQUE KEY idx_ext_camp_prov_id (company_id, provider, external_campaign_id),
           INDEX idx_ext_camp_company (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS external_ad_sync_watermarks (
+          company_id VARCHAR(64) NOT NULL, provider VARCHAR(64) NOT NULL,
+          fetched_at VARCHAR(64) NOT NULL, campaign_count INT UNSIGNED NOT NULL,
+          PRIMARY KEY (company_id, provider)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
 
       // 23. Autonomous Recommendations Table
@@ -3416,6 +3425,10 @@ export async function commitExternalAdCampaignSnapshot(
   campaigns: Omit<DbExternalAdCampaign, 'id' | 'created_at' | 'updated_at'>[]
 ): Promise<DbExternalAdCampaign[]> {
   const stamp = Date.parse(fetchedAt);
+  const watermarkKey = JSON.stringify([companyId, provider]);
+  const checkWatermark = (previousStamp?: string) => {
+    if (previousStamp && (!Number.isFinite(Date.parse(previousStamp)) || Date.parse(previousStamp) >= stamp)) throw new Error('STALE_AD_SNAPSHOT');
+  };
   if (!companyId || !provider || !Number.isFinite(stamp) || new Date(stamp).toISOString() !== fetchedAt ||
       campaigns.some(c => c.company_id !== companyId || c.provider !== provider ||
         c.fetched_at !== fetchedAt || !c.external_campaign_id) ||
@@ -3443,6 +3456,8 @@ export async function commitExternalAdCampaignSnapshot(
       const [previous]: any = await connection.query(
         'SELECT * FROM external_ad_campaigns WHERE company_id = ? AND provider = ? FOR UPDATE', [companyId, provider]);
       checkFresh(previous);
+      const [watermarks]: any = await connection.query('SELECT fetched_at FROM external_ad_sync_watermarks WHERE company_id = ? AND provider = ? FOR UPDATE', [companyId, provider]);
+      checkWatermark(watermarks[0]?.fetched_at);
       const result: DbExternalAdCampaign[] = [];
       for (const c of campaigns) {
         const old = previous.find((row: DbExternalAdCampaign) => row.external_campaign_id === c.external_campaign_id);
@@ -3469,6 +3484,10 @@ export async function commitExternalAdCampaignSnapshot(
             (saved.revenue === null ? null : Number(saved.revenue)) !== row.revenue) throw new Error('AD_SNAPSHOT_WRITE_NOT_CONFIRMED');
         result.push({ ...row, id: saved.id, internal_campaign_id: saved.internal_campaign_id || null });
       }
+      await connection.query(
+        `INSERT INTO external_ad_sync_watermarks (company_id, provider, fetched_at, campaign_count) VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE fetched_at = VALUES(fetched_at), campaign_count = VALUES(campaign_count)`,
+        [companyId, provider, fetchedAt, campaigns.length]);
       await connection.commit();
       return result;
     } catch (err) {
@@ -3481,13 +3500,50 @@ export async function commitExternalAdCampaignSnapshot(
   assertNotProductionFallback('commitExternalAdCampaignSnapshot');
   const previous = inMemoryExternalAdCampaigns.filter(c => c.company_id === companyId && c.provider === provider);
   checkFresh(previous);
+  checkWatermark(inMemoryAdSyncWatermarks.get(watermarkKey)?.fetchedAt);
   const result = campaigns.map(c => toRecord(c, previous.find(row => row.external_campaign_id === c.external_campaign_id)));
   for (const row of result) {
     const index = inMemoryExternalAdCampaigns.findIndex(c => c.company_id === companyId && c.provider === provider && c.external_campaign_id === row.external_campaign_id);
     if (index === -1) inMemoryExternalAdCampaigns.push(row);
     else inMemoryExternalAdCampaigns[index] = row;
   }
+  inMemoryAdSyncWatermarks.set(watermarkKey, { fetchedAt, count: result.length });
   return result.map(row => ({ ...row }));
+}
+
+/**
+ * Current snapshot only; historical rows are preserved for audit/linkage.
+ * A single SQL statement reads the watermark and matching rows consistently.
+ */
+export async function getCurrentExternalAdCampaigns(companyId: string, provider: string): Promise<DbExternalAdCampaign[]> {
+  if (!companyId || !provider) throw new Error('AD_SCOPE_REQUIRED');
+  const db = await getDbPool();
+  if (db) {
+    const [rows]: any = await db.query(
+      `SELECT c.*, w.campaign_count AS snapshot_count, w.fetched_at AS snapshot_at
+       FROM external_ad_sync_watermarks w
+       LEFT JOIN external_ad_campaigns c ON c.company_id = w.company_id AND c.provider = w.provider AND c.fetched_at = w.fetched_at
+       WHERE w.company_id = ? AND w.provider = ? ORDER BY c.id`, [companyId, provider]);
+    if (!Array.isArray(rows)) throw new Error('INVALID_AD_SNAPSHOT_READ');
+    if (!rows.length) return [];
+    const count = Number(rows[0].snapshot_count);
+    const current = rows.filter((r: any) => r.id != null);
+    if (!Number.isSafeInteger(count) || count < 0 || current.length !== count ||
+        current.some((r: any) => r.company_id !== companyId || r.provider !== provider || r.fetched_at !== rows[0].snapshot_at)) throw new Error('AD_SNAPSHOT_COUNT_MISMATCH');
+    return current.map((r: any) => {
+      const { snapshot_count, snapshot_at, ...row } = r;
+      for (const key of ['spend', 'impressions', 'clicks', 'conversions', 'revenue', 'roas']) {
+        row[key] = row[key] == null ? null : Number(row[key]);
+      }
+      return row as DbExternalAdCampaign;
+    });
+  }
+  assertNotProductionFallback('getCurrentExternalAdCampaigns');
+  const watermark = inMemoryAdSyncWatermarks.get(JSON.stringify([companyId, provider]));
+  if (!watermark) return [];
+  const rows = inMemoryExternalAdCampaigns.filter(c => c.company_id === companyId && c.provider === provider && c.fetched_at === watermark.fetchedAt);
+  if (rows.length !== watermark.count) throw new Error('AD_SNAPSHOT_COUNT_MISMATCH');
+  return rows.map(row => ({ ...row }));
 }
 
 export async function upsertExternalAdCampaign(
