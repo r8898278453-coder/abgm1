@@ -29,7 +29,6 @@ import { PublicInfoModal, PublicInfoTab } from './components/PublicInfoModal';
 import { Sparkles, Building2, Loader2, AlertTriangle, ArrowRight } from 'lucide-react';
 
 import {
-  getStoredUser,
   clearStoredSession,
   fetchUserCompanies,
   fetchCompanyData,
@@ -97,7 +96,8 @@ export function queueCompanySettingsSave(
 
 export default function App() {
   // Authentication & Multi-Company States
-  const [user, setUser] = useState<AuthUser | null>(() => getStoredUser());
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [isVerifyingSession, setIsVerifyingSession] = useState(true);
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [activeCompanyId, setActiveCompanyId] = useState<string | null>(() => getStoredActiveCompanyId());
   const [isCreateCompanyOpen, setIsCreateCompanyOpen] = useState<boolean>(false);
@@ -174,18 +174,24 @@ export default function App() {
     return companyId ? `localpulse_app_state_${companyId}` : 'localpulse_app_state_guest';
   }, []);
 
-  // Verify auth session on mount
+  // A cached profile is not proof of an authenticated session.
   useEffect(() => {
+    let cancelled = false;
     checkAuthSession().then((verifiedUser) => {
-      if (verifiedUser) {
-        setUser(verifiedUser);
-        if (verifiedUser.role) setUserRole(verifiedUser.role);
-      }
+      if (cancelled) return;
+      setUser(verifiedUser);
+      if (verifiedUser?.role) setUserRole(verifiedUser.role);
+    }).catch(() => {
+      if (!cancelled) setUser(null);
+    }).finally(() => {
+      if (!cancelled) setIsVerifyingSession(false);
     });
+    return () => { cancelled = true; };
   }, []);
 
   // Fetch companies when user is logged in
   useEffect(() => {
+    if (isVerifyingSession) return;
     if (!user) {
       setIsLoadingCompanyData(false);
       return;
@@ -231,7 +237,7 @@ export default function App() {
       })
       .finally(() => { if (!cancelled) setLoadingCompanies(false); });
     return () => { cancelled = true; };
-  }, [user]);
+  }, [user, isVerifyingSession]);
 
   // A workspace is writable only after its current server load is confirmed.
   const loadCompanyData = async (comp: CompanyRecord) => {
@@ -533,6 +539,27 @@ export default function App() {
     isLiveMode, business, knowledgeDocs, knowledgeFaqs, approvalSettings, isHolidayPaused,
   ]);
 
+  // Browser exits cannot guarantee an asynchronous write. Warn while a dirty
+  // snapshot exists and attempt a normal authenticated flush when the tab hides.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirtySettingsRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && dirtySettingsRef.current) {
+        void flushWorkspaceSettings();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
   // Factory reset to clean slate for real business onboarding
   const handleFactoryReset = () => {
     setBusiness(freshBlankBusiness);
@@ -808,9 +835,16 @@ export default function App() {
     new URLSearchParams(window.location.search).has('token')
   );
 
-  // Render AuthScreen Barrier if not signed in or actively performing password reset
+  // Never render workspace controls until the server has verified the session.
+  if (isVerifyingSession) {
+    return (
+      <div role="status" aria-live="polite" className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-700">
+        Verifying session…
+      </div>
+    );
+  }
   if (!user || isResetPasswordUrl) {
-    return <AuthScreen onAuthenticated={(u) => setUser(u)} />;
+    return <AuthScreen onAuthenticated={(u) => { setUser(u); setUserRole(u.role || 'owner'); }} />;
   }
 
   return (
