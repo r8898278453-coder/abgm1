@@ -294,18 +294,27 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       if (!current()) return;
       if (!success) throw new Error('Status not confirmed');
       setInternalCampaigns(prev => prev.map(c => c.id === camp.id ? { ...c, status: newStatus } : c));
-      setFeedbackToast({ type: 'success', message: 'Campaign status updated to ' + newStatus });
+      setFeedbackToast({ type: 'success', message: newStatus === 'paused'
+        ? 'Campaign paused. New linked publishing attempts are deferred.'
+        : 'Campaign activated. Linked scheduled posts may become eligible for publishing.' });
     });
   };
 
   const handleDeleteCampaign = async (campId: string, name: string) => {
     if (!internalCampaigns.some(c => c.id === campId && c.companyId === companyId)) return;
+    if (posts.some(p => (p.companyId || p.company_id) === companyId && (p.campaignId || p.campaign_id) === campId)) {
+      setFeedbackToast({ type: 'error', message: 'Campaign has linked content. Pause it to preserve the content history.' });
+      return;
+    }
     await runCampaignMutation(async current => {
       if (typeof window !== 'undefined' && typeof window.confirm === 'function' &&
           !window.confirm('Delete internal campaign "' + name + '"?')) return;
       const success = await deleteInternalCampaignApi(campId, companyId);
       if (!current()) return;
-      if (!success) throw new Error('Delete not confirmed');
+      if (!success) {
+        setFeedbackToast({ type: 'error', message: 'Campaign deletion not confirmed. Refresh Posts; campaigns with linked content must be preserved.' });
+        return;
+      }
       setInternalCampaigns(prev => prev.filter(c => c.id !== campId));
       setFeedbackToast({ type: 'success', message: 'Internal campaign removed.' });
     });
@@ -609,7 +618,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           <div className="space-y-2 text-[11px] bg-indigo-50/80 rounded-xl px-3 py-2 border border-indigo-100">
                             <div className="flex items-center justify-between">
                               <span className="font-semibold text-indigo-950">{linkedPosts.length} Content {linkedPosts.length === 1 ? 'Post' : 'Posts'} Linked</span>
-                              <span className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">Bound Execution</span>
+                              <span className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">{camp.status === 'active' ? 'Bound Execution' : 'Dispatch Deferred'}</span>
                             </div>
                             {linkedPosts.map(post => (
                               <div key={post.id} className="flex items-center justify-between gap-2 border-t border-indigo-100 pt-2">
