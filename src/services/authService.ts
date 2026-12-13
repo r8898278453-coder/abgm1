@@ -448,10 +448,11 @@ export async function deleteContentPostApi(postId: string, companyId?: string): 
 // ---------------- INTERNAL & EXTERNAL CAMPAIGN SERVICES ---------------- //
 
 export async function getInternalCampaignsApi(companyId?: string): Promise<InternalCampaign[]> {
-  try {
-    const url = companyId ? `/api/campaigns/internal?company_id=${encodeURIComponent(companyId)}` : '/api/campaigns/internal';
-    const res = await apiRequest<{ success: boolean; campaigns: any[] }>(url);
-    if (res.success && Array.isArray(res.campaigns)) {
+  if (!companyId) throw new Error('Select a company first.');
+  const url = `/api/campaigns/internal?company_id=${encodeURIComponent(companyId)}`;
+  {
+    const res = await apiRequest<{ success: boolean; companyId: string; campaigns: any[] }>(url);
+    if (res.success === true && res.companyId === companyId && Array.isArray(res.campaigns) && res.campaigns.every(c => c.company_id === companyId)) {
       return res.campaigns.map((c) => ({
         id: c.id,
         companyId: c.company_id,
@@ -467,14 +468,12 @@ export async function getInternalCampaignsApi(companyId?: string): Promise<Inter
         updatedAt: c.updated_at,
       }));
     }
-    return [];
-  } catch (err) {
-    console.warn('Failed to fetch internal campaigns:', err);
-    return [];
+    throw new Error('Internal campaign scope not confirmed.');
   }
 }
 
 export async function createInternalCampaignApi(campaign: Partial<InternalCampaign> & { company_id?: string }): Promise<InternalCampaign | null> {
+  if (!(campaign.companyId || campaign.company_id)) return null;
   try {
     const res = await apiRequest<{ success: boolean; campaign: any }>('/api/campaigns/internal', {
       method: 'POST',
@@ -490,7 +489,7 @@ export async function createInternalCampaignApi(campaign: Partial<InternalCampai
         external_campaign_id: campaign.externalCampaignId,
       }),
     });
-    if (res.success && res.campaign) {
+    if (res.success === true && res.campaign?.id && res.campaign.company_id === (campaign.companyId || campaign.company_id)) {
       const c = res.campaign;
       return {
         id: c.id,
@@ -519,6 +518,7 @@ export async function updateInternalCampaignApi(
   updates: Partial<InternalCampaign>,
   companyId?: string
 ): Promise<boolean> {
+  if (!companyId) return false;
   try {
     const payload: any = { company_id: companyId };
     if (updates.name !== undefined) payload.name = updates.name;
@@ -530,11 +530,11 @@ export async function updateInternalCampaignApi(
     if (updates.channels !== undefined) payload.channels = updates.channels;
     if (updates.externalCampaignId !== undefined) payload.external_campaign_id = updates.externalCampaignId;
 
-    const res = await apiRequest<{ success: boolean }>(`/api/campaigns/internal/${encodeURIComponent(id)}`, {
+    const res = await apiRequest<{ success: boolean; companyId: string; campaignId: string; externalCampaignId?: string | null }>(`/api/campaigns/internal/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
-    return Boolean(res.success);
+    return res.success === true && res.companyId === companyId && res.campaignId === id;
   } catch (err) {
     console.warn('Failed to update internal campaign:', err);
     return false;
@@ -542,12 +542,13 @@ export async function updateInternalCampaignApi(
 }
 
 export async function deleteInternalCampaignApi(id: string, companyId?: string): Promise<boolean> {
+  if (!companyId) return false;
   try {
     const url = companyId
       ? `/api/campaigns/internal/${encodeURIComponent(id)}?company_id=${encodeURIComponent(companyId)}`
       : `/api/campaigns/internal/${encodeURIComponent(id)}`;
-    const res = await apiRequest<{ success: boolean }>(url, { method: 'DELETE' });
-    return Boolean(res.success);
+    const res = await apiRequest<{ success: boolean; companyId: string; campaignId: string; externalCampaignId?: string | null }>(url, { method: 'DELETE' });
+    return res.success === true && res.companyId === companyId && res.campaignId === id;
   } catch (err) {
     console.warn('Failed to delete internal campaign:', err);
     return false;
@@ -606,12 +607,13 @@ export async function linkInternalToExternalCampaignApi(
   externalCampaignId: string | null,
   companyId?: string
 ): Promise<boolean> {
+  if (!companyId) return false;
   try {
-    const res = await apiRequest<{ success: boolean }>(`/api/campaigns/internal/${encodeURIComponent(internalId)}/link-external`, {
+    const res = await apiRequest<{ success: boolean; companyId: string; campaignId: string; externalCampaignId?: string | null }>(`/api/campaigns/internal/${encodeURIComponent(internalId)}/link-external`, {
       method: 'POST',
       body: JSON.stringify({ external_campaign_id: externalCampaignId, company_id: companyId }),
     });
-    return Boolean(res.success);
+    return res.success === true && res.companyId === companyId && res.campaignId === internalId && res.externalCampaignId === externalCampaignId;
   } catch (err) {
     console.warn('Failed to link internal to external campaign:', err);
     return false;
