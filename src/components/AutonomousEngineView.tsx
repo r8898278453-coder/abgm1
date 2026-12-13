@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Cpu,
   Zap,
@@ -38,7 +38,7 @@ interface AutonomousEngineViewProps {
   setIsAutopilotOn: (on: boolean) => void;
   isEmergencyPaused: boolean;
   setIsEmergencyPaused: (paused: boolean) => void;
-  onApproveAction: (actionId: string) => void;
+  onApproveAction: (actionId: string) => void | Promise<void>;
   approvalSettings?: ApprovalRules;
   onUpdateApprovalSettings?: (settings: ApprovalRules) => void;
   companyId?: string;
@@ -69,6 +69,9 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   const [recommendations, setRecommendations] = useState<AutonomousRecommendation[]>([]);
   const [auditLogs, setAuditLogs] = useState<AutonomousAuditLog[]>([]);
   const [isRunningCycle, setIsRunningCycle] = useState(false);
+  const actionInFlight = useRef(new Set<string>());
+  const [busyActionIds, setBusyActionIds] = useState<string[]>([]);
+  const isMounted = useRef(true);
   const [isTogglingAutopilot, setIsTogglingAutopilot] = useState(false);
   const [isTogglingEmergency, setIsTogglingEmergency] = useState(false);
   const [activeTab, setActiveTab] = useState<'actions' | 'recommendations' | 'audit'>('actions');
@@ -78,7 +81,8 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
 
   const fetchAutonomousData = async () => {
     try {
-      const compParam = companyId ? `?companyId=${encodeURIComponent(companyId)}` : '';
+      if (!companyId) return;
+      const compParam = `?companyId=${encodeURIComponent(companyId)}`;
       const [actionsData, recsData, logsData, statusData] = await Promise.all([
         apiRequest<{ success: boolean; actions: AutonomousAction[] }>(`/api/autonomous/actions${compParam}`).catch(() => null),
         apiRequest<{ success: boolean; recommendations: AutonomousRecommendation[] }>(`/api/autonomous/recommendations${compParam}`).catch(() => null),
@@ -86,16 +90,17 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         apiRequest<{ success: boolean; autopilotEnabled: boolean; globalEmergencyStop: boolean }>(`/api/autonomous/status${compParam}`).catch(() => null),
       ]);
 
-      if (actionsData?.actions) {
+      if (!isMounted.current) return;
+      if (actionsData?.success && Array.isArray(actionsData.actions)) {
         setActions(actionsData.actions);
       }
-      if (recsData?.recommendations) {
+      if (recsData?.success && Array.isArray(recsData.recommendations)) {
         setRecommendations(recsData.recommendations);
       }
-      if (logsData?.logs) {
+      if (logsData?.success && Array.isArray(logsData.logs)) {
         setAuditLogs(logsData.logs);
       }
-      if (statusData) {
+      if (statusData?.success) {
         if (typeof statusData.autopilotEnabled === 'boolean') {
           setIsAutopilotOn(statusData.autopilotEnabled);
         }
@@ -109,10 +114,13 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   };
 
   useEffect(() => {
-    fetchAutonomousData();
+    isMounted.current = true;
+    void fetchAutonomousData();
+    return () => { isMounted.current = false; };
   }, [companyId]);
 
   const handleToggleAutopilot = async () => {
+    if (!companyId || !isMounted.current) return;
     setIsTogglingAutopilot(true);
     const targetState = !isAutopilotOn;
     try {
@@ -123,6 +131,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
           autopilotEnabled: targetState,
         }),
       });
+      if (!isMounted.current) return;
       if (data.success) {
         setIsAutopilotOn(targetState);
         setStatusNotice({
@@ -147,6 +156,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   };
 
   const handleToggleEmergencyStop = async () => {
+    if (!companyId || !isMounted.current) return;
     setIsTogglingEmergency(true);
     const targetState = !isEmergencyPaused;
     try {
@@ -157,6 +167,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
           emergencyStop: targetState,
         }),
       });
+      if (!isMounted.current) return;
       if (data.success) {
         setIsEmergencyPaused(targetState);
         setStatusNotice({
@@ -192,6 +203,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   };
 
   const handleRunCycle = async () => {
+    if (!companyId || !isMounted.current) return;
     setIsRunningCycle(true);
     try {
       const data = await apiRequest<{ success: boolean; result?: any; error?: string }>('/api/autonomous/run-cycle', {
@@ -201,6 +213,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
           approvalPolicy: approvalSettings,
         }),
       });
+      if (!isMounted.current) return;
       if (data.success && data.result) {
         setStatusNotice({
           type: 'success',
@@ -221,52 +234,72 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
     }
   };
 
+  const beginAction = (actionId: string) => {
+    if (!companyId || !isMounted.current || actionInFlight.current.has(actionId)) return false;
+    const action = actions.find(a => a.id === actionId);
+    if (!action || action.company_id !== companyId || action.approval_status !== 'pending_approval') return false;
+    actionInFlight.current.add(actionId);
+    setBusyActionIds(prev => [...prev, actionId]);
+    return true;
+  };
+
+  const finishAction = (actionId: string) => {
+    actionInFlight.current.delete(actionId);
+    if (isMounted.current) setBusyActionIds(prev => prev.filter(id => id !== actionId));
+  };
+
   const handleApproveAndExecute = async (actionId: string) => {
+    if (isEmergencyPaused || !beginAction(actionId)) return;
     try {
-      // Step 1: Approve
-      await apiRequest(`/api/autonomous/actions/${encodeURIComponent(actionId)}/approve`, {
-        method: 'POST',
-      });
-
-      // Step 2: Execute through 8-Stage Gate
-      const execData = await apiRequest<{ success: boolean; result?: any; error?: string }>(
-        `/api/autonomous/actions/${encodeURIComponent(actionId)}/execute`,
-        {
-          method: 'POST',
-        }
+      const approval = await apiRequest<{ success: boolean; action?: AutonomousAction; error?: string }>(
+        `/api/autonomous/actions/${encodeURIComponent(actionId)}/approve`, { method: 'POST' }
       );
-
-      if (execData.success && execData.result?.status === 'EXECUTED') {
-        setStatusNotice({
-          type: 'success',
-          message: `Verified & Executed: ${execData.result.message}`,
-        });
-        onApproveAction(actionId);
-      } else {
-        setStatusNotice({
-          type: 'error',
-          message: execData.result?.message || execData.error || 'Execution blocked by guardrails.',
-        });
+      if (!isMounted.current) return;
+      if (!approval.success || approval.action?.id !== actionId ||
+          approval.action?.company_id !== companyId || approval.action?.approval_status !== 'approved') {
+        throw new Error(approval.error || 'Server did not confirm action approval.');
       }
-      await fetchAutonomousData();
+      // Record the confirmed approval immediately, including when execution fails.
+      const approvedAction = approval.action;
+      setActions(prev => prev.map(a => a.id === actionId ? approvedAction : a));
+
+      const execData = await apiRequest<{ success: boolean; result?: any; error?: string }>(
+        `/api/autonomous/actions/${encodeURIComponent(actionId)}/execute`, { method: 'POST' }
+      );
+      if (!isMounted.current) return;
+      if (execData.success && execData.result?.status === 'EXECUTED') {
+        setStatusNotice({ type: 'success', message: `Executed: ${execData.result.message || 'Server confirmed execution.'}` });
+        await onApproveAction(actionId);
+      } else {
+        setStatusNotice({ type: 'error', message: execData.result?.message || execData.error || 'Execution blocked by guardrails.' });
+      }
     } catch (err: any) {
-      setStatusNotice({ type: 'error', message: err?.message || 'Error approving action.' });
+      if (isMounted.current) setStatusNotice({ type: 'error', message: err?.message || 'Error approving action.' });
     } finally {
-      setTimeout(() => setStatusNotice(null), 6000);
+      if (isMounted.current) await fetchAutonomousData();
+      finishAction(actionId);
     }
   };
 
   const handleRejectAction = async (actionId: string) => {
+    if (!beginAction(actionId)) return;
     try {
-      await apiRequest(`/api/autonomous/actions/${encodeURIComponent(actionId)}/reject`, {
-        method: 'POST',
-      });
+      const result = await apiRequest<{ success: boolean; action?: AutonomousAction; error?: string }>(
+        `/api/autonomous/actions/${encodeURIComponent(actionId)}/reject`, { method: 'POST' }
+      );
+      if (!isMounted.current) return;
+      if (!result.success || result.action?.id !== actionId ||
+          result.action?.company_id !== companyId || result.action?.approval_status !== 'rejected') {
+        throw new Error(result.error || 'Server did not confirm action rejection.');
+      }
+      const rejectedAction = result.action;
+      setActions(prev => prev.map(a => a.id === actionId ? rejectedAction : a));
       setStatusNotice({ type: 'info', message: 'Action rejected by user.' });
-      await fetchAutonomousData();
     } catch (err: any) {
-      setStatusNotice({ type: 'error', message: err?.message || 'Error rejecting action.' });
+      if (isMounted.current) setStatusNotice({ type: 'error', message: err?.message || 'Error rejecting action.' });
     } finally {
-      setTimeout(() => setStatusNotice(null), 5000);
+      if (isMounted.current) await fetchAutonomousData();
+      finishAction(actionId);
     }
   };
 
@@ -288,7 +321,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={handleRunCycle}
-            disabled={isRunningCycle || isEmergencyPaused}
+            disabled={!companyId || isRunningCycle || isEmergencyPaused}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isRunningCycle
                 ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
@@ -301,7 +334,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
 
           <button
             onClick={handleToggleAutopilot}
-            disabled={isTogglingAutopilot}
+            disabled={!companyId || isTogglingAutopilot}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isAutopilotOn
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
@@ -314,7 +347,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
 
           <button
             onClick={handleToggleEmergencyStop}
-            disabled={isTogglingEmergency}
+            disabled={!companyId || isTogglingEmergency}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isEmergencyPaused
                 ? 'bg-rose-600 text-white border-rose-600'
@@ -577,12 +610,14 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                         <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                           <button
                             onClick={() => handleRejectAction(act.id)}
+                            disabled={!companyId || busyActionIds.includes(act.id)}
                             className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold px-3 py-1.5 rounded-xl transition text-xs flex items-center gap-1"
                           >
                             <XCircle className="w-3.5 h-3.5 text-slate-500" /> Reject
                           </button>
                           <button
                             onClick={() => handleApproveAndExecute(act.id)}
+                            disabled={!companyId || isEmergencyPaused || busyActionIds.includes(act.id)}
                             className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-1.5 rounded-xl transition shadow-xs text-xs flex items-center gap-1"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Execute
