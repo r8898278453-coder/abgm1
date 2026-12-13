@@ -1309,19 +1309,21 @@ async function main() {
 
   await runTest('Ad spend requires tenant credentials, INR evidence and comparable reporting windows', async () => {
     const source = readFileSync(new URL('../server/adCampaignService.ts', import.meta.url), 'utf8');
-    const start = source.indexOf('export function readAdMetric');
+    const start = source.indexOf('export function sanitizeAdMetricEvidence');
     const end = source.indexOf('// Registry of supported', start);
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end)
       .replaceAll('export ', '').replace(' implements AdProviderAdapter', '')
       .replace('(value: unknown, integer = false): number | null', '(value, integer = false)')
       .replace('(companyId: string): Promise<AdProviderSyncResult>', '(companyId)')
-      .replaceAll(': any', '').replaceAll(': DbExternalAdCampaign[]', '')
+      .replaceAll(': any[]', '').replaceAll(': any', '').replaceAll(': DbExternalAdCampaign[]', '')
+      .replace('(raw: unknown): string | null', '(raw)').replace('raw as any', 'raw')
+      .replace('const clean: Record<string, unknown>', 'const clean').replaceAll('new Set<string>()', 'new Set()')
       .replaceAll(': number | null', '').replaceAll(': string | null', '')
       .replaceAll(": 'ACTIVE' | 'UNAVAILABLE'", '').replaceAll(": 'VERIFIED' | 'UNAVAILABLE'", '');
     const make = new Function('env',
-      'const {getCompanyIntegration,upsertExternalAdCampaign,fetch}=env; const console={warn:()=>{},error:()=>{}};\n' +
-      code + '\nreturn {MetaAdsAdapter,readAdMetric};');
+      'const {getCompanyIntegration,upsertExternalAdCampaign,fetch,AbortSignal}=env; const console={warn:()=>{},error:()=>{}};\n' +
+      code + '\nreturn {MetaAdsAdapter,readAdMetric,sanitizeAdMetricEvidence};');
     const row = { spend: '100.50', account_currency: 'INR', date_start: '2026-10-01', date_stop: '2026-10-31',
       impressions: '1000', clicks: '20', actions: [{ action_type: 'purchase', value: '2' }],
       action_values: [{ action_type: 'purchase', value: '300' }] };
@@ -1331,6 +1333,7 @@ async function main() {
       const adapter = make({
         getCompanyIntegration: async () => opts.missing ? null : { credentials: { accessToken: 'fixture', adAccountId: '123' } },
         upsertExternalAdCampaign: async (v: any) => { saved.push(v); return { ...v, id: 'ext' + saved.length }; },
+        AbortSignal,
         fetch: async (url: string) => {
           calls.push(url);
           if (url.includes('/campaigns?')) return { ok: true, json: async () => ({
@@ -1364,6 +1367,62 @@ async function main() {
     assert.equal(t.readAdMetric('1.5', true), null);
     assert.equal(t.readAdMetric('0'), 0);
     assert.equal(t.readAdMetric(Infinity), null);
+    // New cursor pagination regression: ignore untrusted next URL and never store its credentials.
+    const calls: Array<{ url: string; options: any }> = [];
+    const saved: any[] = [];
+    const page = (ids: string[], cursor?: string) => ({ data: ids.map(id => ({ id, status: 'ACTIVE' })),
+      ...(cursor ? { paging: { next: 'https://evil.example/?access_token=fixture-secret', cursors: { after: cursor } } } : {}) });
+    const runPages = async (pages: any[], insightPayload: any = { data: [row] }) => {
+      calls.length = 0;
+      saved.length = 0;
+      let index = 0;
+      const adapter = make({
+        getCompanyIntegration: async () => ({ credentials: { accessToken: 'fixture-secret', adAccountId: '123' } }),
+        upsertExternalAdCampaign: async (v: any) => { saved.push(v); return { ...v, id: 'ext' + saved.length }; },
+        AbortSignal,
+        fetch: async (url: string, options: any) => {
+          calls.push({ url, options });
+          if (url.includes('/campaigns?')) {
+            const next = pages[index++];
+            if (!next || next.fail) return { ok: false };
+            return { ok: true, json: async () => next };
+          }
+          return { ok: true, json: async () => insightPayload };
+        },
+      });
+      return new adapter.MetaAdsAdapter().syncCampaigns('c1');
+    };
+    const complete = await runPages([page(['11'], 'a&x=1'), page(['22'])]);
+    assert.equal(complete.status, 'SUCCESS');
+    assert.equal(complete.campaignsCount, 2);
+    assert.deepEqual(saved.map(v => v.external_campaign_id), ['11', '22']);
+    assert.ok(calls[1].url.includes('after=a%26x%3D1'));
+    assert.ok(calls.every(c => c.url.startsWith('https://graph.facebook.com/') && !c.url.includes('fixture-secret') &&
+      c.options.headers.Authorization === 'Bearer fixture-secret' && c.options.redirect === 'error' && c.options.signal));
+    for (const pages of [
+      [{ data: [{ id: '11' }], paging: { next: 'next' } }],
+      [page(['11'], 'a'), page(['22'], 'a')],
+      [page(['11'], 'a'), page(['11'])],
+      [page(['11'], 'a'), { fail: true }],
+      [{ data: [], error: { message: 'bad' } }],
+      [page(['../x'])],
+      [page(['11'], 'a'.repeat(4097))],
+      Array.from({ length: 50 }, (_, n) => page([String(n + 1)], 'cursor' + n)),
+      [page(Array.from({ length: 1001 }, (_, n) => String(n + 1)))],
+    ]) {
+      assert.equal((await runPages(pages)).status, 'PROVIDER_ERROR');
+      assert.equal(saved.length, 0);
+    }
+    assert.equal((await runPages([page([])])).campaignsCount, 0);
+    assert.equal((await runPages([page(['11'])], { data: [row], paging: { next: 'https://graph.facebook.com/?access_token=fixture-secret' } })).status, 'PROVIDER_ERROR');
+    assert.equal(saved[0].spend, null);
+    assert.ok(!saved[0].raw_metrics_json.includes('fixture-secret'));
+    assert.equal(JSON.parse(saved[0].raw_metrics_json).paging.next, true);
+    const cleaned = t.sanitizeAdMetricEvidence({ data: [{ ...row, access_token: 'fixture-secret' }],
+      paging: { next: 'https://example.com/?access_token=fixture-secret' } });
+    assert.ok(!cleaned.includes('fixture-secret'));
+    assert.equal(JSON.parse(cleaned).data[0].spend, row.spend);
+    assert.equal(JSON.parse(cleaned).paging.next, true);
     const ui = readFileSync(new URL('../src/components/CampaignsView.tsx', import.meta.url), 'utf8');
     const sumStart = ui.indexOf('export function summarizeReportedAdCampaigns(');
     const sumEnd = ui.indexOf('export const CampaignsView', sumStart);
