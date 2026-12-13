@@ -3793,10 +3793,18 @@ app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), a
       time_slot: slot,
       hashtags: Array.isArray(hashtags) ? hashtags : [],
       reel_script: reel_script || reelScript || undefined,
-    });
+    }, req.body.requestKey);
 
     res.status(201).json({ success: true, post: newPost });
   } catch (err: any) {
+    if (err?.message === 'CONTENT_REQUEST_CONFLICT') {
+      res.status(409).json({ success: false, error: 'This save request conflicts with an existing record. Refresh Posts before retrying.' });
+      return;
+    }
+    if (err?.message === 'CONTENT_REQUEST_KEY_INVALID') {
+      res.status(400).json({ success: false, error: 'Invalid save request identity.' });
+      return;
+    }
     if (err?.message === 'CAMPAIGN_BINDING_INVALID') {
       res.status(409).json({ success: false, error: 'Campaign no longer exists in this workspace. Refresh before saving.' });
       return;
