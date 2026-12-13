@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Campaign lifecycle checkpoint
+
+- Defer new linked publishing attempts unless the tenant-owned campaign is active; retain read-only reconciliation (d078c88).
+- Preserve campaigns with linked content, report deletion conflict and explain pause behavior (e4d5388, c4e6661, a2a714c).
+- Added lifecycle regression cases (fe6660d). Fourteen isolated checks passed; full acceptance remains pending.
+
 ## [Unreleased] — 2026-12-14 IST — Campaign-linked draft checkpoint
 
 - Create real campaign-linked content drafts from Campaigns View with confirmed workspace and campaign identity, user-entered creative and IST schedule; remove hard-coded campaign defaults (c749c87).
