@@ -24,7 +24,7 @@ export { isPostAlreadyPublished };
 // In-flight publishing locks to prevent concurrent executions for the same post (Idempotency Mutex)
 const activePublishingLocks = new Set<string>();
 
-export type ProviderStatus = 'PUBLISHED' | 'FAILED' | 'UNKNOWN' | 'NOT_CONFIGURED';
+export type ProviderStatus = 'PUBLISHED' | 'FAILED' | 'UNKNOWN' | 'NOT_CONFIGURED' | 'SKIPPED_NOT_ELIGIBLE';
 export type ErrorCategory = 'PERMANENT' | 'RETRYABLE' | 'TIMEOUT_UNKNOWN';
 
 export interface ProviderDispatchResult {
@@ -160,7 +160,8 @@ async function dispatchPlatformWithRetry(
   platform: string,
   post: DbContentPost,
   companyId: string,
-  idempotencyKey: string
+  idempotencyKey: string,
+  canDispatch: () => Promise<boolean>
 ): Promise<ProviderDispatchResult> {
   // Never replay a dispatch with an uncertain outcome, including after a process restart.
   const existingRec = await getLatestPublishingRecord(post.id, platform);
@@ -215,6 +216,7 @@ async function dispatchPlatformWithRetry(
   let lastErrorMessage = '';
   let providerPostId: string | null = null;
   let providerSuccess = false;
+  let paused = false;
 
   while (currentAttempt <= MAX_DEFAULT_RETRIES) {
     currentAttempt++;
@@ -229,6 +231,11 @@ async function dispatchPlatformWithRetry(
           break; // Do not retry permanent missing configuration
         }
 
+        if (!await canDispatch()) {
+          paused = true;
+          lastErrorMessage = 'Publishing eligibility changed before provider dispatch.';
+          break;
+        }
         const fbRes = await publishToFacebookPage({
           pageId: metaCreds.pageId,
           accessToken: metaCreds.accessToken,
@@ -258,6 +265,11 @@ async function dispatchPlatformWithRetry(
           break;
         }
 
+        if (!await canDispatch()) {
+          paused = true;
+          lastErrorMessage = 'Publishing eligibility changed before provider dispatch.';
+          break;
+        }
         const igRes = await publishToInstagram({
           instagramId: metaCreds.instagramId,
           accessToken: metaCreds.accessToken,
@@ -297,6 +309,11 @@ async function dispatchPlatformWithRetry(
           break;
         }
 
+        if (!await canDispatch()) {
+          paused = true;
+          lastErrorMessage = 'Publishing eligibility changed before provider dispatch.';
+          break;
+        }
         const waRes = await sendWhatsAppCloudMessage(waCreds, {
           to: recipientPhone,
           message: `📢 *${post.title}*\n\n${post.headline ? '*' + post.headline + '*\n\n' : ''}${post.caption}\n\n${post.cta ? '👉 ' + post.cta : ''}`,
@@ -320,6 +337,11 @@ async function dispatchPlatformWithRetry(
         }
       } else if (platform === 'telegram') {
         const text = `🚀 <b>[AUTONOMOUS PUBLISHED POST]</b>\n\n<b>Title:</b> ${post.title}\n${post.headline ? '<b>Headline:</b> ' + post.headline + '\n' : ''}\n<b>Caption:</b>\n${post.caption}\n\n<b>Channels:</b> ${(post.platforms || []).join(', ')}`;
+        if (!await canDispatch()) {
+          paused = true;
+          lastErrorMessage = 'Publishing eligibility changed before provider dispatch.';
+          break;
+        }
         const tgRes = await sendTelegramAlert(text);
         if (tgRes.success && typeof tgRes.messageId === 'string' && tgRes.messageId.trim()) {
           providerSuccess = true;
@@ -401,7 +423,7 @@ async function dispatchPlatformWithRetry(
   return {
     platform,
     success: false,
-    status: finalStatus,
+    status: paused ? 'SKIPPED_NOT_ELIGIBLE' : finalStatus,
     errorType: lastErrorType,
     errorMessage: lastErrorMessage,
     attemptsMade: currentAttempt,
@@ -526,15 +548,24 @@ export async function executePublishingJob(
 
     const platformResults: ProviderDispatchResult[] = [];
 
-    // Execute provider adapter dispatches
+    // Revalidate before each channel; stop remaining dispatches when autopilot is paused.
+    let pausedDuringDispatch = false;
     for (const platform of targetPlatforms) {
+      if (pausedDuringDispatch || !await scheduledEligible()) {
+        pausedDuringDispatch = true;
+        platformResults.push({ platform, success: false, status: 'SKIPPED_NOT_ELIGIBLE',
+          attemptsMade: 0, errorMessage: 'Publishing eligibility changed; channel not dispatched.' });
+        continue;
+      }
       const result = await dispatchPlatformWithRetry(
         platform,
         post,
         companyId,
-        `${idempotencyKey}_${platform}`
+        `${idempotencyKey}_${platform}`,
+        scheduledEligible
       );
       platformResults.push(result);
+      if (result.status === 'SKIPPED_NOT_ELIGIBLE') pausedDuringDispatch = true;
     }
 
     // Determine final state based on provider results
@@ -545,12 +576,12 @@ export async function executePublishingJob(
     let finalStatus: 'published' | 'failed' | 'unknown' = 'failed';
     let overallJobStatus: 'PUBLISHED' | 'FAILED' | 'UNKNOWN' = 'FAILED';
 
-    if (anySuccess) {
-      finalStatus = 'published';
-      overallJobStatus = 'PUBLISHED';
-    } else if (anyUnknown) {
+    if (anyUnknown || pausedDuringDispatch) {
       finalStatus = 'unknown';
       overallJobStatus = 'UNKNOWN';
+    } else if (anySuccess) {
+      finalStatus = 'published';
+      overallJobStatus = 'PUBLISHED';
     } else if (allFailed) {
       finalStatus = 'failed';
       overallJobStatus = 'FAILED';
@@ -569,7 +600,9 @@ export async function executePublishingJob(
     const successPlatforms = platformResults.filter((r) => r.status === 'PUBLISHED').map((r) => r.platform);
     const failedPlatforms = platformResults.filter((r) => r.status !== 'PUBLISHED').map((r) => `${r.platform}: ${r.errorMessage || r.status}`);
 
-    const message = anySuccess
+    const message = overallJobStatus === 'UNKNOWN'
+      ? `Publishing not fully confirmed. Confirmed channels: ${successPlatforms.join(', ') || 'none'}. Pending or failed channels: ${failedPlatforms.join('; ')}. Reconciliation required.`
+      : anySuccess
       ? `Successfully published to: ${successPlatforms.join(', ')}.` + (failedPlatforms.length > 0 ? ` Non-critical provider notices: ${failedPlatforms.join('; ')}` : '')
       : `Publishing failed for all requested channels: ${failedPlatforms.join('; ')}. Post status set to ${finalStatus.toUpperCase()}.`;
 
