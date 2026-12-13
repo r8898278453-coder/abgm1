@@ -61,6 +61,7 @@ import {
   getInvoicesByCompany,
   getInvoiceById,
   createInvoice,
+  recordCapturedRazorpayReceipt,
   getSubscriptionByCompany,
   upsertSubscription,
   getCustomDomainsByCompany,
@@ -154,7 +155,6 @@ import {
   verifyRazorpayPaymentSignature,
   isWebhookEventProcessed,
   markWebhookEventProcessed,
-  mapRazorpayEventToSubscriptionState,
   activateSubscriptionIdempotent,
   isProductionEnvironment,
 } from './server/billingService';
@@ -5948,147 +5948,159 @@ app.post('/api/razorpay/create-payment-link', async (req, res) => {
 // Razorpay Webhook Inbound Handler (Real HMAC-SHA256 Signature Verification, Idempotency & Ledger Ingestion)
 app.post('/api/razorpay/webhook', async (req, res) => {
   try {
-    const signature = req.headers['x-razorpay-signature'] as string;
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
-
-    // Use raw body for strict cryptographic HMAC validation
-    const rawPayload = (req as any).rawBody
-      ? (req as any).rawBody
-      : typeof req.body === 'string'
-      ? req.body
-      : JSON.stringify(req.body);
-
-    // 1. Mandatory webhook signature verification & missing secret rejection in production
+    const rawPayload = (req as any).rawBody;
+    const signature = req.headers['x-razorpay-signature'];
+    if (!Buffer.isBuffer(rawPayload) || typeof signature !== 'string') {
+      res.status(400).json({ error: 'Original signed webhook body is required.' });
+      return;
+    }
     const sigCheck = verifyRazorpayWebhookSignature({
-      rawBody: rawPayload,
-      signature,
-      secret: webhookSecret,
-      isProduction: isProductionEnvironment(),
+      rawBody: rawPayload, signature, secret: process.env.RAZORPAY_WEBHOOK_SECRET,
+      isProduction: true,
     });
-
     if (!sigCheck.isValid) {
-      console.warn(`[Razorpay Webhook] Rejected webhook: ${sigCheck.error}`);
       res.status(400).json({ error: sigCheck.error, code: sigCheck.code });
       return;
     }
-
-    const event = req.body.event;
-    const payload = req.body.payload;
-
-    // 2. Webhook Event Idempotency (Requirement 3)
-    const eventId =
-      (req.headers['x-razorpay-event-id'] as string) ||
-      req.body?.event_id ||
-      (payload?.payment?.entity?.id ? `${payload.payment.entity.id}_${event}` : undefined) ||
-      (payload?.subscription?.entity?.id ? `${payload.subscription.entity.id}_${event}` : undefined) ||
-      (payload?.order?.entity?.id ? `${payload.order.entity.id}_${event}` : undefined);
-
-    if (eventId && (await isWebhookEventProcessed(eventId))) {
-      console.log(`[Razorpay Webhook] Idempotent duplicate event ignored: ${eventId}`);
-      res.status(200).json({ status: 'ok', duplicate: true, eventId, eventHandled: event });
+    const { event, payload } = JSON.parse(rawPayload.toString('utf8'));
+    if (typeof event !== 'string' || !payload || typeof payload !== 'object') {
+      res.status(400).json({ error: 'Invalid webhook payload.' });
+      return;
+    }
+    const capture = ['payment.captured', 'order.paid', 'payment_link.paid', 'subscription.charged'].includes(event);
+    const lifecycle = ['subscription.activated', 'subscription.resumed', 'subscription.pending',
+      'subscription.halted', 'subscription.cancelled', 'subscription.completed', 'subscription.expired'].includes(event);
+    if (!capture && !lifecycle) {
+      res.json({ status: 'ignored', eventHandled: event });
       return;
     }
 
-    console.log(`[Razorpay Webhook] Ingested webhook event: ${event}`);
-
-    // Ingest and reconcile payments, payment links, orders, and subscriptions
-    if (
-      event === 'payment.captured' ||
-      event === 'order.paid' ||
-      event === 'payment_link.paid' ||
-      event === 'subscription.charged'
-    ) {
-      const payment = payload?.payment?.entity || payload?.order?.entity || {};
-      const amountPaise = Number(payment.amount || 0);
-      const amountRupees = amountPaise > 0 ? +(amountPaise / 100).toFixed(2) : 799.0;
-      const gstAmount = +(amountRupees * 0.18).toFixed(2);
-      const totalAmount = +(amountRupees + gstAmount).toFixed(2);
-
-      const notes = payment.notes || {};
-      const companyId = notes.companyId || notes.company_id || 'comp_aaditech_main';
-      const leadId = notes.leadId || notes.lead_id;
-      const planName = notes.planName || notes.plan_name || 'Growth Tier (Monthly)';
-      const payerName = payment.contact_name || payment.name || notes.customerName || 'Aaditech Client';
-      const payerPhone = payment.contact || notes.customerPhone || '';
-      const payerEmail = payment.email || notes.customerEmail || '';
-
-      // 1. Sync Invoice to Ledger (with duplicate prevention built-in)
-      const invoice = await createInvoice({
-        company_id: companyId,
-        plan: planName,
-        amount: amountRupees,
-        gst_amount: gstAmount,
-        total_amount: totalAmount,
-        payment_method: payment.method ? `Razorpay (${payment.method.toUpperCase()})` : 'UPI / Razorpay',
-        payment_id: payment.id || `pay_${Date.now().toString(36)}`,
-        order_id: payment.order_id || payload?.order?.entity?.id,
-        payment_link_id: payment.payment_link_id || payload?.payment_link?.entity?.id,
-        customer_name: payerName,
-        customer_email: payerEmail,
-        customer_phone: payerPhone,
-        status: 'Paid',
-        hsn_code: '998314',
+    const payment = payload.payment?.entity;
+    const link = payload.payment_link?.entity;
+    const order = payload.order?.entity;
+    const subscriptionEntity = payload.subscription?.entity;
+    const notes = [payment?.notes, link?.notes, order?.notes, subscriptionEntity?.notes];
+    const companyIds = [...new Set(notes.flatMap(n => [n?.companyId, n?.company_id]).filter(v => v !== undefined && v !== null && v !== ''))];
+    if (companyIds.length !== 1 || typeof companyIds[0] !== 'string' || !companyIds[0].trim()) {
+      res.status(422).json({ error: 'Payment event has no unambiguous company binding.' });
+      return;
+    }
+    const companyId = companyIds[0];
+    if (!await getCompanyById(companyId)) {
+      res.status(422).json({ error: 'Payment workspace does not exist.' });
+      return;
+    }
+    const integration = await getCompanyIntegration(companyId, 'razorpay_gateway');
+    const keyId = integration?.credentials?.keyId;
+    const keySecret = integration?.credentials?.keySecret;
+    if (typeof keyId !== 'string' || !keyId.startsWith('rzp_live_') || typeof keySecret !== 'string' || !keySecret.trim()) {
+      res.status(422).json({ error: 'Live merchant credentials required for reconciliation.' });
+      return;
+    }
+    // Hash only signed content; do not trust an unsigned event-ID header as the identity.
+    const eventId = 'rzp:' + crypto.createHash('sha256').update(rawPayload).digest('hex');
+    if (await isWebhookEventProcessed(eventId)) {
+      res.json({ status: 'ok', duplicate: true, eventHandled: event });
+      return;
+    }
+    const fetchProvider = async (resource: string, id: string) => {
+      const response = await fetch('https://api.razorpay.com/v1/' + resource + '/' + encodeURIComponent(id), {
+        headers: { Authorization: 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64') },
+        signal: AbortSignal.timeout(8000),
       });
+      if (!response.ok) throw new Error('MERCHANT_RECONCILIATION_UNAVAILABLE');
+      return await response.json();
+    };
 
-      // 2. Update Lead to Won if leadId present
-      if (leadId) {
-        await updateLeadStatus(leadId, 'won').catch(() => {});
+    let confirmedSubscription: any = null;
+    let storedSubscription: Awaited<ReturnType<typeof getSubscriptionByCompany>> = null;
+    if (lifecycle || event === 'subscription.charged') {
+      storedSubscription = await getSubscriptionByCompany(companyId);
+      const subId = subscriptionEntity?.id;
+      if (typeof subId !== 'string' || !/^sub_[A-Za-z0-9]+$/.test(subId) ||
+          storedSubscription?.razorpay_subscription_id !== subId) {
+        res.status(422).json({ error: 'Subscription is not linked to this workspace.' });
+        return;
       }
+      confirmedSubscription = await fetchProvider('subscriptions', subId);
+      if (confirmedSubscription.id !== subId) throw new Error('SUBSCRIPTION_ID_MISMATCH');
+    }
 
-      // 3. Update subscription status idempotently (Requirement 5 & 11)
-      let planKey = 'growth';
-      const lowerPlan = planName.toLowerCase();
-      if (lowerPlan.includes('starter')) planKey = 'starter';
-      else if (lowerPlan.includes('pro')) planKey = 'pro';
-      else if (lowerPlan.includes('agency')) planKey = 'agency';
-
-      const targetStatus = mapRazorpayEventToSubscriptionState(event, payment.status) || 'active';
-
-      await activateSubscriptionIdempotent({
-        companyId,
-        planId: planKey,
-        planName,
-        status: targetStatus,
-        amount: amountRupees,
-        billingCycle: 'monthly',
-      }).catch(() => {});
-
-      // 4. Record event as processed for idempotency
-      if (eventId) {
-        await markWebhookEventProcessed(eventId, event, companyId);
+    if (capture) {
+      if (typeof payment?.id !== 'string' || !/^pay_[A-Za-z0-9]+$/.test(payment.id) ||
+          !Number.isSafeInteger(payment.amount) || payment.amount <= 0 || payment.currency !== 'INR') {
+        res.status(422).json({ error: 'Payment identity, INR amount or currency is missing or invalid.' });
+        return;
       }
-
-      // 5. Dispatch Telegram Notification
-      sendTelegramPushAlert(
-        `🎉 *WEBHOOK: RAZORPAY PAYMENT CAPTURED!*\n\n💰 *Amount:* ₹${amountRupees} + ₹${gstAmount} GST (Total: ₹${totalAmount})\n💳 *Payment ID:* \`${payment?.id || 'N/A'}\`\n📞 *Contact:* ${payerPhone || 'N/A'} / ${payerEmail || 'N/A'}\n📌 *Plan:* ${planName}\n🧾 *Invoice:* \`${invoice.id}\`\n⚡ *Event:* \`${event}\``
-      ).catch(() => {});
-    } else {
-      // Map lifecycle states: trial, active, past_due, payment_failed, cancelled, expired (Requirement 11)
-      const subEntity = payload?.subscription?.entity || payload?.payment?.entity || {};
-      const notes = subEntity.notes || {};
-      const companyId = notes.companyId || notes.company_id || 'comp_aaditech_main';
-      const mappedState = mapRazorpayEventToSubscriptionState(event, subEntity.status);
-
-      if (mappedState) {
-        await activateSubscriptionIdempotent({
-          companyId,
-          planId: 'growth',
-          planName: 'Growth Tier',
-          status: mappedState,
-          amount: 799.0,
-          razorpaySubscriptionId: subEntity.id,
-        }).catch(() => {});
+      const confirmed = await fetchProvider('payments', payment.id);
+      if (confirmed.id !== payment.id || confirmed.status !== 'captured' ||
+          confirmed.amount !== payment.amount || confirmed.currency !== 'INR' ||
+          (payment.order_id && confirmed.order_id !== payment.order_id)) {
+        res.status(422).json({ error: 'Provider did not confirm the captured payment.' });
+        return;
       }
-
-      if (eventId) {
-        await markWebhookEventProcessed(eventId, event, companyId);
+      let linkedLeadId: string | undefined;
+      let paymentLinkId: string | undefined;
+      if (event === 'payment_link.paid') {
+        if (typeof link?.id !== 'string' || !/^plink_[A-Za-z0-9]+$/.test(link.id)) {
+          res.status(422).json({ error: 'Payment link identity is missing.' });
+          return;
+        }
+        const verifiedLink = await fetchProvider('payment_links', link.id);
+        if (verifiedLink.id !== link.id || verifiedLink.status !== 'paid' ||
+            verifiedLink.currency !== 'INR' || verifiedLink.amount !== confirmed.amount ||
+            verifiedLink.amount_paid !== confirmed.amount ||
+            verifiedLink.notes?.companyId !== companyId ||
+            !Array.isArray(verifiedLink.payments) ||
+            !verifiedLink.payments.some((p: any) => p.payment_id === confirmed.id && p.amount === confirmed.amount)) {
+          res.status(422).json({ error: 'Payment link ownership or full settlement was not confirmed.' });
+          return;
+        }
+        paymentLinkId = link.id;
+        const leadId = verifiedLink.notes?.leadId;
+        if (leadId) {
+          if (typeof leadId !== 'string') throw new Error('INVALID_LEAD_BINDING');
+          const lead = await getLeadById(leadId);
+          if (!lead || lead.company_id !== companyId) {
+            res.status(422).json({ error: 'Payment link lead does not belong to this workspace.' });
+            return;
+          }
+          linkedLeadId = leadId;
+        }
+      }
+      await recordCapturedRazorpayReceipt({
+        companyId, paymentId: confirmed.id, amountPaise: confirmed.amount,
+        orderId: confirmed.order_id || undefined, paymentLinkId,
+      });
+      if (linkedLeadId && !await updateLeadStatus(linkedLeadId, 'won', companyId)) {
+        throw new Error('LEAD_RECONCILIATION_FAILED');
       }
     }
 
-    res.status(200).json({ status: 'ok', eventHandled: event });
+    // Ordinary CRM/order payments never activate or change a subscription.
+    if (confirmedSubscription && storedSubscription) {
+      const statuses: Record<string, 'active' | 'past_due' | 'cancelled' | 'expired'> = {
+        active: 'active', pending: 'past_due', halted: 'past_due',
+        cancelled: 'cancelled', completed: 'expired', expired: 'expired',
+      };
+      const status = Object.prototype.hasOwnProperty.call(statuses, confirmedSubscription.status)
+        ? statuses[confirmedSubscription.status] : undefined;
+      if (!status) throw new Error('SUBSCRIPTION_STATUS_UNCONFIRMED');
+      const start = confirmedSubscription.current_start;
+      const end = confirmedSubscription.current_end;
+      const period = Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end > start
+        ? { current_period_start: new Date(start * 1000).toISOString(), current_period_end: new Date(end * 1000).toISOString() } : {};
+      const saved = await upsertSubscription({ ...storedSubscription, ...period, status });
+      if (saved.company_id !== companyId || saved.razorpay_subscription_id !== confirmedSubscription.id || saved.status !== status) {
+        throw new Error('SUBSCRIPTION_WRITE_NOT_CONFIRMED');
+      }
+    }
+
+    await markWebhookEventProcessed(eventId, event, companyId);
+    res.json({ status: 'ok', eventHandled: event });
   } catch (err: any) {
-    console.warn('[Razorpay Webhook] Error:', err?.message);
-    res.status(200).json({ status: 'handled', error: err?.message });
+    console.warn('[Razorpay Webhook] Reconciliation failed:', err?.message);
+    res.status(503).json({ error: 'Payment reconciliation not confirmed. Retry required.' });
   }
 });
 
