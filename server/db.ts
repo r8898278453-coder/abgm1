@@ -3709,9 +3709,11 @@ export async function getInvoiceById(invoiceId: string): Promise<DbInvoice | nul
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
         };
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getInvoiceById', err);
+    throw err;
   }
 
   assertNotProductionFallback('getInvoiceById');
@@ -3739,9 +3741,11 @@ export async function getInvoiceByPaymentId(paymentId: string, companyId?: strin
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
         };
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getInvoiceByPaymentId', err);
+    throw err;
   }
 
   assertNotProductionFallback('getInvoiceByPaymentId');
@@ -3771,9 +3775,11 @@ export async function getInvoiceByOrderId(orderId: string, companyId?: string): 
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
         };
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getInvoiceByOrderId', err);
+    throw err;
   }
 
   assertNotProductionFallback('getInvoiceByOrderId');
@@ -3802,7 +3808,9 @@ export async function recordCapturedRazorpayReceipt(input: {
     status: 'Paid', created_at: new Date().toISOString(),
   };
   const confirm = (row: any): DbInvoice => {
-    if (!row || row.company_id !== input.companyId || row.payment_id !== input.paymentId ||
+    if (!row || row.id !== id || row.payment_method !== receipt.payment_method ||
+        Number(row.gst_amount) !== 0 || Math.round(Number(row.amount) * 100) !== input.amountPaise ||
+        row.company_id !== input.companyId || row.payment_id !== input.paymentId ||
         Math.round(Number(row.total_amount) * 100) !== input.amountPaise ||
         row.status !== 'Paid') throw new Error('PAYMENT_LEDGER_CONFLICT');
     return { ...row, amount: Number(row.amount), gst_amount: Number(row.gst_amount), total_amount: Number(row.total_amount) };
