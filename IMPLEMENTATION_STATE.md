@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Campaign-linked draft creation (acceptance pending)
+
+- Campaigns View now creates actual campaign-linked review drafts through the canonical content creation API, with user-entered title/caption, platform, date and IST time. Confirmed post, company, campaign and draft state are checked before updating shared workspace state. Linked post display is scoped to the current company. Removed hard-coded campaign name, objective and budget defaults (c749c87).
+- Added permanent regression cases in phase8SourceTruthAndFailClosed (8a91ce8).
+- Executed 12/12 isolated checks against the extracted committed creation handler using mocked API/state dependencies: confirmed save, unconfirmed or mismatched response, workspace/campaign ownership, invalid input, concurrent request, stale response and network error.
+- Full TypeScript/build, imported regression suite, live MySQL relational persistence and browser acceptance remain pending. Creation saves a draft only, not an external ad or provider publication. Single channel per linked draft; concurrency guard is client-local, not durable request idempotency.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-P1-CAMP-BIND and GAP-P2-E2E-SYNC evidence updated; no original task closure or new scope claimed.
+
 ## 2026-12-14 IST — Authoritative saved post refresh (acceptance pending)
 
 - Central application reload of persisted posts, scoped to the current workspace, with request generation and content revision checks to discard stale responses; confirmed empty lists are authoritative. Parent rejects incoming saved posts without matching company identity (a8c31e2).
