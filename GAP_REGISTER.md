@@ -1,5 +1,18 @@
 # Gap Register
 
+## Current verification checkpoint — 2026-12-14 IST
+
+The historic evidence grades below describe earlier validation, not validation of the current HEAD. Original 93-task baseline carried forward: 69 validated, 24 remaining (10 in progress / 13 planned / 1 blocked). No new closure claimed.
+
+| Existing gap | Current code evidence | Current acceptance status |
+|---|---|---|
+| GAP-002 | a2b49c2, 1553fe3, 2da624d, 5e4f73f | Implemented corrections; targeted handler tests passed; schema/DB/browser suite pending |
+| GAP-P1-CAMP-BIND | 1553fe3, 2da624d, 9ff5e26 | Campaign identity retained and tenant checked; real MySQL and browser acceptance pending |
+| GAP-P0-PUB / GAP-PHASE3-REAL-EXEC | 01125a6, 53c1314, e603d64, 4dd1573 | Google text posting/reconciliation and replay guard committed; live provider verification pending |
+| GAP-P2-E2E-SYNC | 586229b, b80a520, d8845a6, 21ba3e1 | Status verification UI/API integrated; full build and browser acceptance pending |
+
+See IMPLEMENTATION_STATE.md for evidence and limitations. No new original tasks added.
+
 | Gap ID | Feature Area | Description | Status | Evidence Level | Priority | Phase |
 |---|---|---|---|---|---|---|
 | GAP-001 | Content Studio | Remotion Reel Video Rendering Engine & Job Pool | REAL | E5 (Verified) | P1 | Phase 1 |
