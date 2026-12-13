@@ -141,7 +141,7 @@ import {
   calculateGrowthIntelligenceScore,
   toGrowthScorePayload,
 } from './server/growthScoreEngine';
-import { generateEvidenceBasedAudit } from './server/auditEngine';
+import { generateEvidenceBasedAudit, mergeAuditLifecycle } from './server/auditEngine';
 import {
   buildStructuredEvidence,
   buildEvidenceGroundedPrompt,
@@ -2477,7 +2477,11 @@ app.get('/api/companies/:id/audit', async (req, res) => {
     const { id } = req.params;
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
-    res.json(auditResponse(id, await readCurrentCompanyAudit(id)));
+    const observedAt = new Date().toISOString();
+    const fresh = await readCurrentCompanyAudit(id);
+    const payload = await getCompanyDataPayload(id);
+    const items = mergeAuditLifecycle(id, fresh, Array.isArray(payload?.audit_items) ? payload.audit_items : [], observedAt);
+    res.json(auditResponse(id, items));
   } catch { res.status(503).json({ success: false, error: 'Audit evidence could not be confirmed.' }); }
 });
 
@@ -2488,10 +2492,15 @@ app.post('/api/companies/:id/audit/scan', async (req, res) => {
     const { id } = req.params;
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const observedAt = new Date().toISOString();
     const items = await readCurrentCompanyAudit(id);
-    const saved = await mutateCompanyDataPayload(id, current => ({ ...current, audit_items: items }));
-    if (!saved) throw new Error('AUDIT_SAVE_UNCONFIRMED');
-    res.json(auditResponse(id, items));
+    const saved = await mutateCompanyDataPayload(id, current => {
+      const previous = Array.isArray(current.audit_items) ? current.audit_items : [];
+      if (previous.some(item => Date.parse(item?.timestamp) > Date.parse(observedAt))) return null;
+      return { ...current, audit_items: mergeAuditLifecycle(id, items, previous, observedAt) };
+    });
+    if (!saved) { res.status(409).json({ success: false, error: 'Audit changed during scan. Run a fresh audit.' }); return; }
+    res.json(auditResponse(id, saved.audit_items));
   } catch { res.status(503).json({ success: false, error: 'Audit scan or persistence could not be confirmed.' }); }
 });
 
@@ -2503,15 +2512,19 @@ app.post('/api/companies/:id/audit/:auditId/resolve', async (req, res) => {
     const { id, auditId } = req.params;
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const observedAt = new Date().toISOString();
     const items = await readCurrentCompanyAudit(id);
     const issue = items.find(item => item.id === auditId && !item.resolved);
     if (!issue) { res.status(409).json({ success: false, error: 'Issue is no longer current. Run a fresh audit.' }); return; }
-    const updatedEntry = { ...issue, status: 'MANUAL_ACTION_REQUIRED', resolved: false,
-      remediationExecuted: false, requestedAt: new Date().toISOString(), requestedBy: user.email || user.id };
-    const updatedItems = items.map(item => item.id === auditId ? updatedEntry : item);
-    const saved = await mutateCompanyDataPayload(id, current => ({ ...current, audit_items: updatedItems }));
-    if (!saved) throw new Error('AUDIT_SAVE_UNCONFIRMED');
-    res.json({ ...auditResponse(id, items), auditItems: updatedItems, auditId,
+    const saved = await mutateCompanyDataPayload(id, current => {
+      const previous = Array.isArray(current.audit_items) ? current.audit_items : [];
+      if (previous.some(item => Date.parse(item?.timestamp) > Date.parse(observedAt))) return null;
+      return { ...current, audit_items: mergeAuditLifecycle(id, items, previous, observedAt, { auditId, actorId: user.id }) };
+    });
+    if (!saved) { res.status(409).json({ success: false, error: 'Audit changed during request. Run a fresh audit.' }); return; }
+    const updatedEntry = saved.audit_items.find(item => item.id === auditId);
+    if (!updatedEntry || updatedEntry.status !== 'MANUAL_ACTION_REQUIRED') throw new Error('AUDIT_SAVE_UNCONFIRMED');
+    res.json({ ...auditResponse(id, saved.audit_items), auditId,
       status: updatedEntry.status, remediationExecuted: false, auditItem: updatedEntry,
       message: 'Action requested. Complete the recommended work and run a fresh audit to verify the outcome.' });
   } catch { res.status(503).json({ success: false, error: 'Audit remediation request could not be confirmed.' }); }
