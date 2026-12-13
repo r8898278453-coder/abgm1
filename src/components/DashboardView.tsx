@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { fetchRevenueAttributionApi, type RevenueAttributionResult } from '../services/authService';
 import {
   TrendingUp,
   MapPin,
@@ -18,6 +19,7 @@ import { DataStatusBadge } from './DataStatusBadge';
 
 interface DashboardViewProps {
   business: BusinessProfile;
+  companyId?: string;
   growthScore?: GrowthScore;
   auditItems?: AuditItem[];
   reviews?: ReviewItem[];
@@ -32,6 +34,7 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   business,
+  companyId,
   growthScore = freshBlankGrowthScore,
   auditItems = [],
   reviews = [],
@@ -41,6 +44,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onQuickApproveReviews = () => {},
   onPublishPost = (_postId: string) => {},
 }) => {
+  const [revenueResult, setRevenueResult] = useState<RevenueAttributionResult | null>(null);
+  const [revenueLoading, setRevenueLoading] = useState(false);
+  const [revenueRefresh, setRevenueRefresh] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setRevenueResult(null);
+    setRevenueLoading(Boolean(companyId));
+    if (companyId) {
+      void fetchRevenueAttributionApi(companyId).then(data => {
+        if (!current) return;
+        setRevenueResult(data?.companyId === companyId ? data : null);
+      }).catch(() => {
+        if (current) setRevenueResult(null);
+      }).finally(() => {
+        if (current) setRevenueLoading(false);
+      });
+    }
+    return () => { current = false; };
+  }, [companyId, leads, revenueRefresh]);
+  const revenue = revenueResult?.companyId === companyId ? revenueResult : null;
   const safeReviews = reviews || [];
   const safePosts = posts || [];
   const safeAudit = auditItems || [];
@@ -55,7 +78,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const newLeads = safeLeads.filter((l) => l.stage === 'new').length;
   const contactedLeads = safeLeads.filter((l) => l.stage === 'contacted').length;
   const qualifiedLeads = safeLeads.filter((l) => l.stage === 'qualified').length;
-  const quoteLeads = safeLeads.filter((l) => l.stage === 'proposal' || (l as any).stage === 'quote').length;
+  const quoteLeads = safeLeads.filter((l) => ['quotation', 'proposal', 'quote'].includes(l.stage)).length;
   const wonLeads = safeLeads.filter((l) => l.stage === 'won').length;
 
   const totalReviews = safeReviews.length;
@@ -505,6 +528,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
+          <section className="rounded-2xl border border-slate-200 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-slate-800">Captured payments & CRM conversion</h4>
+              <button type="button" disabled={!companyId || revenueLoading} onClick={() => setRevenueRefresh(n => n + 1)} className="text-xs font-semibold text-indigo-600 disabled:opacity-50">Refresh</button>
+            </div>
+            {revenueLoading ? <p role="status" className="text-xs text-slate-500">Checking payment records…</p> : !revenue ? (
+              <p role="status" className="text-xs text-slate-500">Revenue and ROI unavailable. Payment records could not be confirmed.</p>
+            ) : (
+              <dl className="grid grid-cols-2 gap-3 text-xs">
+                <div><dt className="text-slate-500">Captured receipts</dt><dd className="font-bold">₹{revenue.totalRevenue.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</dd></div>
+                <div><dt className="text-slate-500">Matched paying leads</dt><dd className="font-bold">{revenue.customers} / {revenue.totalLeads}</dd></div>
+                <div><dt className="text-slate-500">Paid lead conversion</dt><dd className="font-bold">{revenue.totalLeads ? revenue.conversionRate + '%' : 'Unavailable'}</dd></div>
+                <div><dt className="text-slate-500">Marketing ROI</dt><dd className="font-bold">{typeof revenue.overallRoi === 'number' ? revenue.overallRoi + '%' : revenue.overallRoi}</dd></div>
+              </dl>
+            )}
+            <p className="text-[10px] text-slate-500">Captured receipts are not net profit. Planned budgets are not measured spending.</p>
+          </section>
           {/* Latest Hot Lead Bento Block */}
           {safeLeads[0] ? (
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs">
