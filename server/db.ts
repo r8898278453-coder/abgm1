@@ -422,6 +422,7 @@ const inMemoryCompetitorObservations: DbCompetitorObservation[] = [];
 const inMemoryPublishingRecords: DbPublishingRecord[] = [];
 const inMemoryAutonomousRecommendations: DbAutonomousRecommendation[] = [];
 const inMemoryAutonomousActions: DbAutonomousAction[] = [];
+const inMemoryWhatsAppDeliveryReceipts = new Map<string, WhatsAppDeliveryReceipt>();
 const inMemoryAutonomousAuditLogs: DbAutonomousAuditLog[] = [];
 const inMemoryInternalCampaigns: DbInternalCampaign[] = [];
 const inMemoryExternalAdCampaigns: DbExternalAdCampaign[] = [];
@@ -1348,6 +1349,20 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           company_id VARCHAR(64) NOT NULL, provider VARCHAR(64) NOT NULL,
           fetched_at VARCHAR(64) NOT NULL, campaign_count INT UNSIGNED NOT NULL,
           PRIMARY KEY (company_id, provider)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS whatsapp_delivery_receipts (
+          id CHAR(64) NOT NULL PRIMARY KEY,
+          company_id VARCHAR(64) NOT NULL,
+          sender_id VARCHAR(64) NOT NULL,
+          message_id VARCHAR(512) NOT NULL,
+          recipient_id VARCHAR(32) NOT NULL,
+          delivery_status VARCHAR(16) NOT NULL,
+          status_rank TINYINT UNSIGNED NOT NULL,
+          provider_timestamp BIGINT UNSIGNED NOT NULL,
+          INDEX idx_wa_receipt_company (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
 
@@ -5341,7 +5356,7 @@ export async function getAutonomousActionsByCompany(
         'SELECT * FROM autonomous_actions WHERE company_id = ? ORDER BY created_at DESC LIMIT ?',
         [companyId, limit]
       );
-      return rows.map((r: any) => ({
+      return Promise.all(rows.map((r: any) => withWhatsAppDeliveryReceipt({
           id: r.id,
           company_id: r.company_id,
           recommendation_id: r.recommendation_id,
@@ -5355,7 +5370,7 @@ export async function getAutonomousActionsByCompany(
           error: r.error,
           executed_at: r.executed_at,
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-        }));
+        })));
     }
   } catch (err: any) {
     handleDbError('getAutonomousActionsByCompany', err);
@@ -5363,9 +5378,9 @@ export async function getAutonomousActionsByCompany(
   }
 
   assertNotProductionFallback('getAutonomousActionsByCompany');
-  return inMemoryAutonomousActions
+  return Promise.all(inMemoryAutonomousActions
     .filter((a) => a.company_id === companyId)
-    .slice(0, limit);
+    .slice(0, limit).map(withWhatsAppDeliveryReceipt));
 }
 
 export async function getAutonomousActionById(id: string): Promise<DbAutonomousAction | null> {
@@ -5375,7 +5390,7 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
       const [rows]: any = await db.query('SELECT * FROM autonomous_actions WHERE id = ? LIMIT 1', [id]);
       if (rows && rows.length > 0) {
         const r = rows[0];
-        return {
+        return withWhatsAppDeliveryReceipt({
           id: r.id,
           company_id: r.company_id,
           recommendation_id: r.recommendation_id,
@@ -5389,7 +5404,7 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
           error: r.error,
           executed_at: r.executed_at,
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-        };
+        });
       }
       return null;
     }
@@ -5399,7 +5414,8 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
   }
 
   assertNotProductionFallback('getAutonomousActionById');
-  return inMemoryAutonomousActions.find((a) => a.id === id) || null;
+  const action = inMemoryAutonomousActions.find((a) => a.id === id);
+  return action ? withWhatsAppDeliveryReceipt(action) : null;
 }
 
 export async function updateAutonomousAction(
@@ -5466,6 +5482,80 @@ export async function updateAutonomousAction(
 }
 
 // Status events can arrive out of order. Delivery/read evidence never regresses.
+interface WhatsAppDeliveryIdentity {
+  companyId: string; senderId: string; messageId: string; recipientId: string;
+}
+interface WhatsAppDeliveryReceipt {
+  deliveryStatus: string; deliveryStatusAt: number;
+}
+function whatsAppDeliveryKey(input: WhatsAppDeliveryIdentity): string {
+  if (typeof input.companyId !== 'string' || !input.companyId || input.companyId.length > 64 ||
+      typeof input.senderId !== 'string' || !/^[0-9]{1,64}$/.test(input.senderId) ||
+      typeof input.messageId !== 'string' || !input.messageId.trim() || input.messageId.length > 512 ||
+      typeof input.recipientId !== 'string' || !/^[1-9][0-9]{7,14}$/.test(input.recipientId)) {
+    throw new Error('INVALID_WHATSAPP_DELIVERY_IDENTITY');
+  }
+  return crypto.createHash('sha256').update(JSON.stringify([
+    input.companyId, input.senderId, input.messageId, input.recipientId,
+  ])).digest('hex');
+}
+
+// Save signed provider status before action lookup. A callback may precede the
+// provider acceptance write or arrive when that write cannot yet be read.
+export async function persistWhatsAppDeliveryReceipt(input: WhatsAppDeliveryIdentity & {
+  status: string; timestamp: number;
+}): Promise<void> {
+  const key = whatsAppDeliveryKey(input);
+  const ranks: Record<string, number> = { SENT: 1, FAILED: 2, DELIVERED: 3, READ: 4 };
+  const status = input.status.toUpperCase();
+  if (!Object.prototype.hasOwnProperty.call(ranks, status) || !Number.isSafeInteger(input.timestamp) || input.timestamp <= 0) {
+    throw new Error('INVALID_WHATSAPP_STATUS');
+  }
+  const db = await getDbPool();
+  if (db) {
+    // MySQL evaluates assignments left-to-right: update rank last.
+    await db.query(`
+      INSERT INTO whatsapp_delivery_receipts
+        (id, company_id, sender_id, message_id, recipient_id, delivery_status, status_rank, provider_timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        delivery_status = IF(VALUES(status_rank) > status_rank, VALUES(delivery_status), delivery_status),
+        provider_timestamp = IF(VALUES(status_rank) > status_rank, VALUES(provider_timestamp), provider_timestamp),
+        status_rank = GREATEST(status_rank, VALUES(status_rank))`,
+      [key, input.companyId, input.senderId, input.messageId, input.recipientId, status, ranks[status], input.timestamp]);
+    return;
+  }
+  assertNotProductionFallback('persistWhatsAppDeliveryReceipt');
+  const previous = inMemoryWhatsAppDeliveryReceipts.get(key);
+  const next = mergeWhatsAppDelivery(previous || {}, status, input.timestamp);
+  if (next) {
+    if (!previous && inMemoryWhatsAppDeliveryReceipts.size >= 10000) throw new Error('WHATSAPP_RECEIPT_MEMORY_FULL');
+    inMemoryWhatsAppDeliveryReceipts.set(key, next);
+  }
+}
+
+export async function withWhatsAppDeliveryReceipt(action: DbAutonomousAction): Promise<DbAutonomousAction> {
+  const p = action.provider_response;
+  if (action.action_type !== 'send_whatsapp' || action.execution_state !== 'executed' ||
+      p?.provider !== 'meta_whatsapp_cloud_api' || !p.senderId || !p.recipientId || !p.messageId) return action;
+  const input = { companyId: action.company_id, senderId: p.senderId, messageId: p.messageId, recipientId: p.recipientId };
+  const key = whatsAppDeliveryKey(input);
+  const db = await getDbPool();
+  let receipt: WhatsAppDeliveryReceipt | undefined;
+  if (db) {
+    const [rows]: any = await db.query(
+      'SELECT delivery_status, provider_timestamp FROM whatsapp_delivery_receipts WHERE id = ? AND company_id = ? AND sender_id = ? AND message_id = ? AND recipient_id = ? LIMIT 1',
+      [key, input.companyId, input.senderId, input.messageId, input.recipientId]);
+    if (rows.length) receipt = { deliveryStatus: rows[0].delivery_status, deliveryStatusAt: Number(rows[0].provider_timestamp) };
+  } else {
+    assertNotProductionFallback('withWhatsAppDeliveryReceipt');
+    receipt = inMemoryWhatsAppDeliveryReceipts.get(key);
+  }
+  if (!receipt) return action;
+  const next = mergeWhatsAppDelivery(p, receipt.deliveryStatus, receipt.deliveryStatusAt);
+  return next ? { ...action, provider_response: next } : action;
+}
+
 export function mergeWhatsAppDelivery(previous: any, status: string, timestamp: number): any | null {
   const ranks: Record<string, number> = { UNCONFIRMED: 0, SENT: 1, FAILED: 2, DELIVERED: 3, READ: 4 };
   const next = status.toUpperCase();
