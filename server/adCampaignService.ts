@@ -20,6 +20,30 @@ export interface AdProviderAdapter {
   syncCampaigns(companyId: string): Promise<AdProviderSyncResult>;
 }
 
+// Keep only metric evidence, never raw paging URLs or arbitrary response fields.
+export function sanitizeAdMetricEvidence(raw: unknown): string | null {
+  try {
+    const evidence = typeof raw === 'string' ? JSON.parse(raw) : raw as any;
+    if (!evidence || !Array.isArray(evidence.data)) return null;
+    const data = evidence.data.map((row: any) => {
+      const clean: Record<string, unknown> = {};
+      for (const key of ['account_currency', 'date_start', 'date_stop', 'spend', 'impressions', 'clicks']) {
+        if (typeof row?.[key] === 'string' || typeof row?.[key] === 'number') clean[key] = row[key];
+      }
+      for (const key of ['actions', 'action_values']) {
+        if (Array.isArray(row?.[key])) clean[key] = row[key]
+          .filter((item: any) => typeof item?.action_type === 'string' &&
+            (typeof item.value === 'string' || typeof item.value === 'number'))
+          .map((item: any) => ({ action_type: item.action_type, value: item.value }));
+      }
+      return clean;
+    });
+    return JSON.stringify({ data, ...(evidence.paging?.next ? { paging: { next: true } } : {}) });
+  } catch {
+    return null;
+  }
+}
+
 // Reject malformed provider numbers rather than accepting partial parseFloat values.
 export function readAdMetric(value: unknown, integer = false): number | null {
   if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value))) return null;
@@ -123,7 +147,7 @@ export class MetaAdsAdapter implements AdProviderAdapter {
           if (insResponse.ok) {
             const insData: any = await insResponse.json();
             // Paging links may contain bearer tokens. Retain only the actual metric rows and a completeness flag.
-            rawJsonPayload = JSON.stringify({ data: insData.data, ...(insData.paging?.next ? { paging: { next: true } } : {}) });
+            rawJsonPayload = sanitizeAdMetricEvidence(insData);
             const insights = !insData.error && Array.isArray(insData.data) && insData.data.length === 1 && !insData.paging?.next ? insData.data[0] : null;
             if (!insights) incomplete = true;
 
@@ -247,5 +271,6 @@ export async function syncExternalAdCampaigns(
 export async function getCompanyExternalAdCampaigns(
   companyId: string
 ): Promise<DbExternalAdCampaign[]> {
-  return await getExternalAdCampaigns(companyId);
+  const rows = await getExternalAdCampaigns(companyId);
+  return rows.map(row => ({ ...row, raw_metrics_json: sanitizeAdMetricEvidence(row.raw_metrics_json) }));
 }
