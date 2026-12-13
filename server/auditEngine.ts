@@ -42,6 +42,7 @@ export interface AuditEngineInputs {
   leads?: (LeadItem | any)[] | null;
   campaigns?: any[] | null;
   customDomainVerified?: boolean;
+  googlePlacesVerified?: boolean;
   overrideTimestamp?: string;
 }
 
@@ -57,7 +58,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   const auditItems: AuditItemWithEvidence[] = [];
 
   const profile = inputs.businessProfile;
-  const isGoogleConnected = Boolean(profile?.connectedAccounts?.googleBusiness);
+  const isGoogleConnected = inputs.googlePlacesVerified === true;
 
   // 1. Google Profile Presence & Verification
   if (!isGoogleConnected) {
@@ -67,7 +68,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
       title: 'Google Business Profile Disconnected',
       category: 'google',
       severity: 'critical',
-      evidence: 'connectedAccounts.googleBusiness is false',
+      evidence: 'No verified Google Places integration evidence supplied',
       source: 'Business Profile Configuration',
       timestamp,
       recommendation: 'Connect Google Places ID in Integrations to sync place details, hours, and customer reviews.',
@@ -84,7 +85,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
       title: 'Google Business Profile Connected',
       category: 'google',
       severity: 'good',
-      evidence: 'Verified Google Places ID configured',
+      evidence: 'Verified Google Places integration and place ID recorded',
       source: 'Google Places API',
       timestamp,
       recommendation: 'Maintain accurate operational hours and verified location metadata.',
@@ -99,8 +100,15 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   // 2. Reviews & Reputation Engagement
   const reviews = inputs.reviews || [];
   if (reviews.length > 0) {
-    const unreplied = reviews.filter((r) => !r.replied && (!r.replyText || r.replyText.trim().length === 0));
-    const lowRatingReviews = reviews.filter((r) => r.rating <= 3);
+    const unreplied = reviews.filter(r => {
+      const source = String(r.source || '').toLowerCase();
+      const status = r.reply_status || r.replyStatus;
+      if (source === 'google' || source === 'google_verified' || r.provenance_status === 'GOOGLE_VERIFIED') {
+        return !r.replied || !['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
+      }
+      return !r.replied || status === 'FAILED';
+    });
+    const lowRatingReviews = reviews.filter(r => typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating >= 1 && r.rating <= 3);
 
     if (unreplied.length > 0) {
       auditItems.push({
@@ -109,15 +117,15 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
         title: 'Unanswered Customer Reviews in Queue',
         category: 'reviews',
         severity: unreplied.length >= 3 ? 'critical' : 'important',
-        evidence: `${unreplied.length} of ${reviews.length} reviews marked replied = false`,
+        evidence: `${unreplied.length} of ${reviews.length} reviews without a confirmed reply for their source`,
         source: 'MySQL Reviews Database',
         timestamp,
         recommendation: 'Respond to pending customer reviews to boost local consumer trust and Google engagement algorithm signals.',
         impact: 'Unanswered reviews reduce conversion rates and customer satisfaction scores.',
         actionText: 'Reply to Reviews',
         resolved: false,
-        status: 'OPEN',
-        remediationType: 'automated',
+        status: 'MANUAL_ACTION_REQUIRED',
+        remediationType: 'manual',
       });
     }
 
