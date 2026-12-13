@@ -57,6 +57,7 @@ interface ContentStudioViewProps {
   business: BusinessProfile;
   posts: ContentPost[];
   companyId?: string;
+  onRefreshPosts?: () => Promise<boolean>;
   onAddNewPost: (post: ContentPost) => void;
   onPublishPost?: (postId: string, status?: ContentPost['status']) => void;
   onDeletePost?: (postId: string) => void;
@@ -69,6 +70,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   posts,
   companyId,
   onAddNewPost,
+  onRefreshPosts,
   onPublishPost,
   onDeletePost,
   onNavigate,
@@ -598,6 +600,24 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   const schedulingInFlight = React.useRef(false);
   const [schedulingPostId, setSchedulingPostId] = useState<string | null>(null);
 
+  const [refreshingPosts, setRefreshingPosts] = useState(false);
+  const refreshPostsInFlight = React.useRef(false);
+  const handleRefreshPosts = async () => {
+    if (!companyId || !onRefreshPosts || refreshPostsInFlight.current || isSavingPost || isPublishingId || isDeletingId || schedulingPostId) return;
+    refreshPostsInFlight.current = true;
+    setRefreshingPosts(true);
+    try {
+      const ok = await onRefreshPosts();
+      setPostActionError(ok ? null : 'Post refresh not confirmed. Try again.');
+      if (ok) setScheduleSuccessToast('Saved post records refreshed.');
+    } catch {
+      setPostActionError('Post refresh could not be confirmed.');
+    } finally {
+      refreshPostsInFlight.current = false;
+      setRefreshingPosts(false);
+    }
+  };
+
   const handleScheduleDraft = async (postId: string, target: 'scheduled' | 'draft') => {
     const post = localPosts.find(p => p.id === postId);
     if (!companyId || !post || schedulingInFlight.current || isPublishingId || isDeletingId) return;
@@ -633,7 +653,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         ? await reconcileContentPostApi(postId, companyId)
         : await publishContentPostApi(postId, companyId);
       const outcome = resp.result?.overallStatus;
-      const status = outcome === 'PUBLISHED' && resp.success ? 'published'
+      const status = (outcome === 'PUBLISHED' && resp.success) || (outcome === 'SKIPPED_ALREADY_PUBLISHED' && resp.result?.finalPostStatus === 'published') ? 'published'
         : outcome === 'FAILED' ? 'failed'
         : outcome === 'UNKNOWN' ? 'unknown' : null;
       if (status) {
@@ -820,7 +840,15 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex items-center gap-2 text-xs flex-wrap">
+              {onRefreshPosts && (
+            <button type="button" onClick={() => { void handleRefreshPosts(); }}
+              disabled={!companyId || refreshingPosts || Boolean(isSavingPost || isPublishingId || isDeletingId || schedulingPostId)}
+              className="flex items-center gap-1.5 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">
+              <RefreshCw className={`w-4 h-4 ${refreshingPosts ? 'animate-spin' : ''}`} />
+              {refreshingPosts ? 'Refreshing…' : 'Refresh Posts'}
+            </button>
+          )}
               <button
                 onClick={() => onNavigate('calendar')}
                 className="px-3.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl font-bold border border-slate-200 transition flex items-center gap-1.5"
