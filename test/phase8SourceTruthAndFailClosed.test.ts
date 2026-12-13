@@ -872,6 +872,85 @@ async function main() {
     assert.ok(!source.includes('Backup restored successfully!'));
   });
 
+  await runTest('CRM payment links require authenticated tenant scope and confirmed provider responses', async () => {
+    const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const start = source.indexOf("app.post('/api/razorpay/create-payment-link'");
+    const end = source.indexOf('\n});', start) + 4;
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replaceAll('err: any', 'err');
+    const make = new Function('env',
+      'const {app,getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getLeadById,getCompanyIntegration,fetch,Buffer,AbortSignal,URL}=env;\n' + code);
+    const setup = (overrides: Record<string, any> = {}) => {
+      let handler!: (req: any, res: any) => Promise<void>;
+      let calls = 0;
+      let body: any;
+      make({
+        app: { post: (_path: string, fn: typeof handler) => { handler = fn; } },
+        getAuthUserFromRequest: async () => ({ id: 'u' }),
+        verifyCompanyWorkspaceAccess: async () => ({ authorized: true }),
+        getLeadById: async () => ({ company_id: 'c' }),
+        getCompanyIntegration: async () => ({ credentials: { keyId: 'rzp_live_fixture', keySecret: 'fixture' } }),
+        fetch: async (_url: string, options: any) => {
+          calls++;
+          body = JSON.parse(options.body);
+          return { ok: true, json: async () => ({ id: 'plink_fixture', short_url: 'https://rzp.io/i/fixture', amount: 10000, currency: 'INR' }) };
+        },
+        Buffer, AbortSignal, URL, ...overrides,
+      });
+      return {
+        run: async (input: any = { amount: 100, companyId: 'c', leadId: 'l' }) => {
+          let status = 200;
+          let result: any;
+          const res = { status: (n: number) => { status = n; return res; }, json: (v: any) => { result = v; } };
+          await handler({ body: input }, res);
+          return { status, result };
+        },
+        calls: () => calls, body: () => body,
+      };
+    };
+    let t = setup({ getAuthUserFromRequest: async () => null });
+    assert.equal((await t.run()).status, 401);
+    assert.equal(t.calls(), 0);
+    t = setup({ verifyCompanyWorkspaceAccess: async () => ({ authorized: false, status: 403 }) });
+    assert.equal((await t.run()).status, 403);
+    assert.equal(t.calls(), 0);
+    t = setup({ getLeadById: async () => ({ company_id: 'foreign' }) });
+    assert.equal((await t.run()).status, 404);
+    assert.equal(t.calls(), 0);
+    t = setup();
+    for (const amount of [0, NaN, Infinity, -2, 1.001, '100']) {
+      assert.equal((await t.run({ amount, companyId: 'c' })).status, 400);
+    }
+    assert.equal(t.calls(), 0);
+    t = setup({ getCompanyIntegration: async () => null });
+    assert.equal((await t.run()).status, 400);
+    assert.equal(t.calls(), 0);
+    t = setup({ getCompanyIntegration: async () => ({ credentials: { keyId: 'rzp_test_fixture', keySecret: 'fixture' } }) });
+    assert.equal((await t.run()).status, 400);
+    assert.equal(t.calls(), 0);
+    t = setup();
+    const confirmed = await t.run();
+    assert.equal(confirmed.result.success, true);
+    assert.equal(confirmed.result.companyId, 'c');
+    assert.equal(t.body().amount, 10000);
+    assert.deepEqual(t.body().notify, { sms: false, email: false });
+    assert.equal(t.body().reminder_enable, false);
+    for (const patch of [{ short_url: 'https://evil.example/x' }, { amount: 999 }, { id: '' }, { currency: 'USD' }]) {
+      t = setup({ fetch: async () => ({ ok: true, json: async () => ({ id: 'plink', short_url: 'https://rzp.io/i/x', amount: 10000, currency: 'INR', ...patch }) }) });
+      assert.equal((await t.run()).status, 502);
+    }
+    t = setup({ fetch: async () => { throw new Error('timeout'); } });
+    assert.equal((await t.run()).status, 502);
+    assert.ok(!code.includes('simulatedLink'));
+    assert.ok(source.includes('Lead is not in the selected workspace.'));
+    const ui = readFileSync(new URL('../src/components/LeadsCrmView.tsx', import.meta.url), 'utf8');
+    assert.ok(ui.includes("res.method === 'razorpay_live' && res.companyId === companyId"));
+    assert.ok(!ui.includes('window.open(' + '\x60https://wa.me'));
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    assert.ok(app.includes('workspaceLoadGeneration.current === leadCallbackGeneration'));
+    assert.ok(app.includes('updateLeadStageApi(leadId, stage, companyId)'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
