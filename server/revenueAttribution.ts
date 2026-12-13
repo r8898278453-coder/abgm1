@@ -41,7 +41,7 @@ export interface SourceRevenueMetrics {
   quotesDeals: number;
   won: number;
   lost: number;
-  customers: number;
+  customers: number; // distinct CRM leads with matched captured payments
   conversionRate: number; // percentage (0.00 - 100.00)
   revenue: number; // verified paid revenue in currency
   spend: number | null; // actual verified marketing cost/spend, or null if missing
@@ -57,7 +57,7 @@ export interface RevenueAttributionSummary {
   quotesDeals: number;
   wonLeads: number;
   lostLeads: number;
-  customers: number;
+  customers: number; // distinct CRM leads with matched captured payments
   conversionRate: number; // percentage (0.00 - 100.00)
   totalRevenue: number; // verified paid revenue only
   unverifiedRevenueIgnored: number; // simulated/unverified revenue safely excluded
@@ -252,7 +252,11 @@ export function calculateRevenueAttribution(
   const { companyId, leads = [], invoices = [], costBySource = {}, totalCost = null } = options;
 
   // 1. Strict Tenant Isolation: Filter only records matching this companyId
-  const isolatedLeads = leads.filter((l) => l.company_id === companyId);
+  const scopedLeads = leads.filter(l => l.company_id === companyId && typeof l.id === 'string' && l.id.trim());
+  const leadIdCounts = new Map<string, number>();
+  for (const lead of scopedLeads) leadIdCounts.set(lead.id, (leadIdCounts.get(lead.id) || 0) + 1);
+  // Duplicate identities are ambiguous, not independent funnel records.
+  const isolatedLeads = scopedLeads.filter(l => leadIdCounts.get(l.id) === 1);
   const isolatedInvoices = invoices.filter((i) => i.company_id === companyId);
 
   // Initialize per-source buckets
@@ -263,7 +267,7 @@ export function calculateRevenueAttribution(
     quotesDeals: number;
     won: number;
     lost: number;
-    customers: number;
+    customers: number; // distinct CRM leads with matched captured payments
     revenue: number;
     spend: number | null;
   }> = {
@@ -279,8 +283,34 @@ export function calculateRevenueAttribution(
     Unknown: { leads: 0, qualifiedLeads: 0, opportunities: 0, quotesDeals: 0, won: 0, lost: 0, customers: 0, revenue: 0, spend: null },
   };
 
-  // Helper map to associate lead phone/email/id with their normalized source
+  // Keep identifier namespaces separate and retain ambiguity instead of last-write wins.
   const leadSourceMap = new Map<string, SupportedSource>();
+  const contactLeads = new Map<string, Set<string>>();
+  const contactKeys = (phone?: string | null, email?: string | null): string[] => {
+    const keys: string[] = [];
+    const digits = phone?.replace(/[^0-9]/g, '');
+    const address = email?.trim().toLowerCase();
+    if (digits && digits.length >= 7 && digits.length <= 15) keys.push('phone:' + digits);
+    if (address && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) keys.push('email:' + address);
+    return keys;
+  };
+  const indexContact = (key: string, id: string) => {
+    const ids = contactLeads.get(key) || new Set<string>();
+    ids.add(id);
+    contactLeads.set(key, ids);
+  };
+  const resolveLeadId = (invoice: DbInvoice): string | undefined => {
+    // An explicit reference must resolve; do not guess a replacement if it does not.
+    if (invoice.lead_id) return leadSourceMap.has(invoice.lead_id) ? invoice.lead_id : undefined;
+    // A deal ID is not a lead ID. No deal-to-lead mapping exists in this input.
+    if (invoice.deal_id) return undefined;
+    const candidates = new Set<string>();
+    for (const key of contactKeys(invoice.customer_phone, invoice.customer_email)) {
+      const matches = contactLeads.get(key);
+      if (matches) for (const id of matches) candidates.add(id);
+    }
+    return candidates.size === 1 ? candidates.values().next().value : undefined;
+  };
 
   // 2. Process Leads through Lifecycle: SOURCE -> LEAD -> QUALIFIED -> OPPORTUNITY -> QUOTE/DEAL -> WON/LOST
   let totalLeadsCount = 0;
@@ -298,9 +328,8 @@ export function calculateRevenueAttribution(
     bucket.leads++;
 
     // Index lead for subsequent payment attribution
-    if (lead.id) leadSourceMap.set(lead.id, src);
-    if (lead.phone) leadSourceMap.set(lead.phone.replace(/[^0-9]/g, ''), src);
-    if (lead.email) leadSourceMap.set(lead.email.toLowerCase().trim(), src);
+    leadSourceMap.set(lead.id, src);
+    for (const key of contactKeys(lead.phone, lead.email)) indexContact(key, lead.id);
 
     const stage = (lead.stage || 'new').toLowerCase();
 
@@ -355,7 +384,7 @@ export function calculateRevenueAttribution(
 
     if (!isVerified) {
       unverifiedInvoicesCount++;
-      unverifiedRevenueTotal += amount;
+      if (Number.isFinite(amount) && amount > 0) unverifiedRevenueTotal += amount;
       continue;
     }
 
@@ -364,48 +393,23 @@ export function calculateRevenueAttribution(
     verifiedInvoicesCount++;
     verifiedRevenueTotal += amount;
 
-    // Track unique paying customer identifier
-    const customerKey =
-      invoice.customer_phone?.replace(/[^0-9]/g, '') ||
-      invoice.customer_email?.toLowerCase().trim() ||
-      invoice.customer_name ||
-      invoice.id;
-
-    payingCustomerIdentifiers.add(customerKey);
-
-    // Attribute payment to source
-    // Priority 1: Explicit direct relationship: lead -> opportunity -> deal -> payment
-    let matchedSource: SupportedSource = 'Unknown';
-
-    if (invoice.lead_id && leadSourceMap.has(invoice.lead_id)) {
-      matchedSource = leadSourceMap.get(invoice.lead_id)!;
-    } else if (invoice.deal_id && leadSourceMap.has(invoice.deal_id)) {
-      matchedSource = leadSourceMap.get(invoice.deal_id)!;
-    } else {
-      // Priority 2: Exact phone or email match against CRM lead index
-      const cleanPhone = invoice.customer_phone?.replace(/[^0-9]/g, '');
-      const cleanEmail = invoice.customer_email?.toLowerCase().trim();
-
-      if (cleanPhone && leadSourceMap.has(cleanPhone)) {
-        matchedSource = leadSourceMap.get(cleanPhone)!;
-      } else if (cleanEmail && leadSourceMap.has(cleanEmail)) {
-        matchedSource = leadSourceMap.get(cleanEmail)!;
-
-      } else {
-        // If payment cannot be deterministically matched to a source: strictly 'Unknown'
-        matchedSource = 'Unknown';
-      }
-    }
-
+    // Captured money counts even without a resolved CRM customer. Conversion
+    // counts only distinct matched lead identities, never receipt IDs or names.
+    const leadId = resolveLeadId(invoice);
+    const matchedSource = leadId ? leadSourceMap.get(leadId)! : 'Unknown';
     sourceBuckets[matchedSource].revenue += amount;
-    sourcePayingCustomers[matchedSource].add(customerKey);
+    if (leadId) {
+      payingCustomerIdentifiers.add(leadId);
+      sourcePayingCustomers[matchedSource].add(leadId);
+    }
   }
 
   // Count distinct paying customers per source
   for (const src of SUPPORTED_SOURCES) {
     sourceBuckets[src].customers = sourcePayingCustomers[src].size;
-    if (costBySource[src] !== undefined && costBySource[src] !== null) {
-      sourceBuckets[src].spend = Number(costBySource[src]);
+    const cost = costBySource[src];
+    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+      sourceBuckets[src].spend = cost;
     }
   }
 
@@ -415,11 +419,12 @@ export function calculateRevenueAttribution(
 
   // 4. Calculate ROI per source & Overall (Strict Anti-Fabrication: If cost data is missing -> 'UNAVAILABLE')
   let computedTotalSpend: number | null = null;
-  if (totalCost !== undefined && totalCost !== null) {
-    computedTotalSpend = Number(totalCost);
-  } else {
-    const spends = Object.values(costBySource).filter((s): s is number => typeof s === 'number' && s !== null);
-    if (spends.length > 0) {
+  if (typeof totalCost === 'number' && Number.isFinite(totalCost) && totalCost >= 0) {
+    computedTotalSpend = totalCost;
+  } else if (totalCost == null) {
+    // An incomplete source-cost breakdown cannot establish total marketing cost.
+    const spends = SUPPORTED_SOURCES.map(src => sourceBuckets[src].spend);
+    if (spends.every((cost): cost is number => cost !== null)) {
       computedTotalSpend = spends.reduce((a, b) => a + b, 0);
     }
   }
