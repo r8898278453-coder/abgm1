@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { DbLead, DbInvoice } from './db';
 
 /**
@@ -206,50 +207,15 @@ export function normalizeSource(rawSource?: string | null): SupportedSource {
  * Revenue must be linked to verified payment records.
  */
 export function isProviderVerifiedPayment(invoice: DbInvoice): boolean {
-  if (!invoice) return false;
-
-  // 1. Must be marked 'Paid'
-  if (invoice.status !== 'Paid') {
-    return false;
-  }
-
-  // 2. Must have a valid, non-empty payment_id
-  const paymentId = invoice.payment_id?.trim();
-  if (!paymentId) {
-    return false;
-  }
-
-  // 3. Reject simulated, test, or mock payment identifiers
-  const lowerPaymentId = paymentId.toLowerCase();
-  if (
-    lowerPaymentId.startsWith('sim_') ||
-    lowerPaymentId.startsWith('mock_') ||
-    lowerPaymentId.startsWith('fake_') ||
-    lowerPaymentId.startsWith('test_unverified_') ||
-    lowerPaymentId.startsWith('client_mock_') ||
-    lowerPaymentId.includes('simulated')
-  ) {
-    return false;
-  }
-
-  // 4. Validate payment method indicates genuine provider processing
-  const method = (invoice.payment_method || '').toLowerCase();
-  if (
-    method.includes('unverified') ||
-    method.includes('simulated') ||
-    method.includes('client claim') ||
-    method.includes('mock')
-  ) {
-    return false;
-  }
-
-  // 5. Must have positive numeric amount
-  const amount = Number(invoice.amount || invoice.total_amount || 0);
-  if (isNaN(amount) || amount <= 0) {
-    return false;
-  }
-
-  return true;
+  // Legacy/client-created paid rows have no durable evidence of provider capture.
+  if (!invoice || invoice.status !== 'Paid' || !invoice.company_id ||
+      invoice.payment_method !== 'Razorpay (verified capture)' ||
+      typeof invoice.payment_id !== 'string' || !/^pay_[A-Za-z0-9]+$/.test(invoice.payment_id)) return false;
+  const expectedId = 'RZP-' + crypto.createHash('sha256').update(invoice.payment_id).digest('hex').slice(0, 60);
+  const amount = Number(invoice.total_amount);
+  return invoice.id === expectedId && Number.isFinite(amount) && amount > 0 &&
+    Number.isSafeInteger(Math.round(amount * 100)) && Math.abs(amount * 100 - Math.round(amount * 100)) < 0.000001 &&
+    Number(invoice.amount) === amount && Number(invoice.gst_amount) === 0;
 }
 
 /**
@@ -265,7 +231,7 @@ export function isLeadQualified(stage: string): boolean {
  */
 export function isLeadOpportunity(stage: string): boolean {
   const s = (stage || '').toLowerCase();
-  return ['opportunity', 'contacted', 'quotation', 'won'].includes(s);
+  return ['opportunity', 'quotation', 'won'].includes(s);
 }
 
 /**
@@ -286,8 +252,8 @@ export function calculateRevenueAttribution(
   const { companyId, leads = [], invoices = [], costBySource = {}, totalCost = null } = options;
 
   // 1. Strict Tenant Isolation: Filter only records matching this companyId
-  const isolatedLeads = leads.filter((l) => !l.company_id || l.company_id === companyId);
-  const isolatedInvoices = invoices.filter((i) => !i.company_id || i.company_id === companyId);
+  const isolatedLeads = leads.filter((l) => l.company_id === companyId);
+  const isolatedInvoices = invoices.filter((i) => i.company_id === companyId);
 
   // Initialize per-source buckets
   const sourceBuckets: Record<SupportedSource, {
@@ -382,6 +348,7 @@ export function calculateRevenueAttribution(
     Unknown: new Set(),
   };
 
+  const countedPaymentIds = new Set<string>();
   for (const invoice of isolatedInvoices) {
     const isVerified = isProviderVerifiedPayment(invoice);
     const amount = Number(invoice.amount || invoice.total_amount || 0);
@@ -392,6 +359,8 @@ export function calculateRevenueAttribution(
       continue;
     }
 
+    if (countedPaymentIds.has(invoice.payment_id!)) continue;
+    countedPaymentIds.add(invoice.payment_id!);
     verifiedInvoicesCount++;
     verifiedRevenueTotal += amount;
 
@@ -421,10 +390,7 @@ export function calculateRevenueAttribution(
         matchedSource = leadSourceMap.get(cleanPhone)!;
       } else if (cleanEmail && leadSourceMap.has(cleanEmail)) {
         matchedSource = leadSourceMap.get(cleanEmail)!;
-      } else if (invoice.plan && invoice.plan.toLowerCase().includes('google')) {
-        matchedSource = 'Google';
-      } else if (invoice.payment_method && invoice.payment_method.toLowerCase().includes('whatsapp')) {
-        matchedSource = 'WhatsApp';
+
       } else {
         // If payment cannot be deterministically matched to a source: strictly 'Unknown'
         matchedSource = 'Unknown';
