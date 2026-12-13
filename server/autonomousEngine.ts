@@ -28,39 +28,39 @@ import { getCompanyExternalAdCampaigns } from './adCampaignService';
 import { sendWhatsAppCloudMessage, resolveWhatsAppCredentials } from './metaWhatsAppService';
 import { executePublishingJob } from './publishingEngine';
 
-// Global emergency stop state (Persisted to disk to survive server restarts)
+// Global emergency stop state, persisted atomically on the shared application filesystem.
 const EMERGENCY_STOP_FILE = path.join(process.cwd(), 'uploads', '.emergency_stop.json');
 let globalEmergencyStop = false;
-
-try {
-  if (fs.existsSync(EMERGENCY_STOP_FILE)) {
-    const raw = fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    globalEmergencyStop = Boolean(parsed?.globalEmergencyStop);
-  }
-} catch {}
 
 // Per-company action execution rate limiter (max 10 actions per minute per company)
 const companyActionTimestamps = new Map<string, number[]>();
 
 export function setGlobalEmergencyStop(stopped: boolean): boolean {
-  globalEmergencyStop = stopped;
+  const temporaryFile = EMERGENCY_STOP_FILE + '.' + process.pid + '.' + Date.now() + '.tmp';
+  // Fail closed if persisting either an emergency stop or a resume fails.
   try {
-    const dir = path.dirname(EMERGENCY_STOP_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(EMERGENCY_STOP_FILE, JSON.stringify({ globalEmergencyStop: stopped, updatedAt: new Date().toISOString() }));
-  } catch {}
-  return globalEmergencyStop;
+    fs.mkdirSync(path.dirname(EMERGENCY_STOP_FILE), { recursive: true });
+    fs.writeFileSync(temporaryFile, JSON.stringify({ globalEmergencyStop: stopped, updatedAt: new Date().toISOString() }), { flag: 'wx' });
+    fs.renameSync(temporaryFile, EMERGENCY_STOP_FILE);
+    globalEmergencyStop = stopped;
+    return stopped;
+  } catch (err) {
+    globalEmergencyStop = true;
+    try { fs.unlinkSync(temporaryFile); } catch {}
+    throw Object.assign(new Error('Emergency stop persistence failed; execution remains paused in this process.'), { status: 503 });
+  }
 }
 
 export function isGlobalEmergencyStopActive(): boolean {
   try {
-    if (fs.existsSync(EMERGENCY_STOP_FILE)) {
-      const raw = fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      globalEmergencyStop = Boolean(parsed?.globalEmergencyStop);
-    }
-  } catch {}
+    const raw = fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.globalEmergencyStop !== 'boolean') throw new Error('Invalid emergency stop state');
+    globalEmergencyStop = parsed.globalEmergencyStop;
+  } catch (err: any) {
+    // Missing file is normal for a fresh installation. Corruption or unreadable state is not.
+    if (err?.code !== 'ENOENT') globalEmergencyStop = true;
+  }
   return globalEmergencyStop;
 }
 
@@ -121,7 +121,7 @@ export async function runAutonomousCycle(
   }
 
   // Check Kill Switch
-  if (globalEmergencyStop || !company.autopilot_enabled) {
+  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled) {
     return {
       companyId,
       lifecycleStage: 'OBSERVE_DETECT_ANALYZE_RECOMMEND',
