@@ -63,6 +63,7 @@ export const CANONICAL_REQUIRED_TABLES = [
   'publishing_records',
   'internal_campaigns',
   'external_ad_campaigns',
+  'external_ad_sync_watermarks',
   'autonomous_recommendations',
   'autonomous_audit_logs',
   'system_settings',
@@ -90,6 +91,7 @@ export const CANONICAL_EXPECTED_INDEXES: Record<string, string[]> = {
   publishing_records: ['PRIMARY', 'idx_pub_post_plat', 'idx_pub_company', 'idx_pub_idempotency', 'idx_pub_status'],
   internal_campaigns: ['PRIMARY', 'idx_int_camp_company'],
   external_ad_campaigns: ['PRIMARY', 'idx_ext_camp_prov_id', 'idx_ext_camp_company'],
+  external_ad_sync_watermarks: ['PRIMARY'],
   autonomous_recommendations: ['PRIMARY', 'idx_ar_company', 'idx_ar_status'],
   autonomous_audit_logs: ['PRIMARY', 'idx_aal_company', 'idx_aal_timestamp'],
   schema_migrations: ['PRIMARY', 'migration_name'],
@@ -104,6 +106,7 @@ export const CANONICAL_EXPECTED_CONSTRAINTS: Record<string, string[]> = {
   companies: ['PRIMARY', 'public_form_token'],
   company_integrations: ['PRIMARY', 'idx_company_provider'],
   external_ad_campaigns: ['PRIMARY', 'idx_ext_camp_prov_id'],
+  external_ad_sync_watermarks: ['PRIMARY'],
   custom_domains: ['PRIMARY', 'domain', 'uq_custom_domain_host'],
   subscriptions: ['PRIMARY', 'idx_company_sub'],
   schema_migrations: ['PRIMARY', 'migration_name'],
@@ -125,6 +128,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '009_review_source_index': '0a137f9551fba961eedaae7b360b1f9c3f563f36b84dd176d1967a0b14f5ea61',
   '010_custom_domain_global_identity': '3867301d4b0f54834401faac5e8f2672aaae319123595443a5ef3d089f7bc3d55',
   '011_invoice_verified_lead_binding': crypto.createHash('sha256').update('011_invoice_verified_lead_binding:invoices.lead_id:varchar64:nullable:v1').digest('hex'),
+  '012_external_ad_sync_watermarks': crypto.createHash('sha256').update('012_external_ad_sync_watermarks:company-provider-primary:fetched-at:count:v1').digest('hex'),
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -801,6 +805,21 @@ export const MIGRATIONS: MigrationDefinition[] = [
                  Number(rows[0].CHARACTER_MAXIMUM_LENGTH) < 64 || rows[0].IS_NULLABLE !== 'YES') {
         throw new Error('INVOICE_LEAD_BINDING_COLUMN_INVALID');
       }
+    },
+  },
+  {
+    name: '012_external_ad_sync_watermarks',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['012_external_ad_sync_watermarks'],
+    up: async (db) => {
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS external_ad_sync_watermarks (
+          company_id VARCHAR(64) NOT NULL,
+          provider VARCHAR(64) NOT NULL,
+          fetched_at VARCHAR(64) NOT NULL,
+          campaign_count INT UNSIGNED NOT NULL,
+          PRIMARY KEY (company_id, provider)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
     },
   },
 ];
