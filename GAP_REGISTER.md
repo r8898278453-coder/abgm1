@@ -1,5 +1,13 @@
 # Gap Register
 
+## Campaign transaction evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-P1-CAMP-BIND | 360a4ee, 548df57, 87aa4ad: parent-row transactional locking and persistence-boundary campaign identity validation | 10/10 isolated checks passed; real MySQL concurrency, build and browser validation pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No new original task or closure claimed.
+
 ## Campaign lifecycle evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
