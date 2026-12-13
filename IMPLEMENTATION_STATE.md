@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Authoritative saved post refresh (acceptance pending)
+
+- Central application reload of persisted posts, scoped to the current workspace, with request generation and content revision checks to discard stale responses; confirmed empty lists are authoritative. Parent rejects incoming saved posts without matching company identity (a8c31e2).
+- Calendar, Content Studio and Campaigns now expose manual Refresh Posts actions, with busy-state handling and honest success/failure feedback (2e49516, d2e4ea5, 6a62409). Dashboard and content views recognize an already-published terminal outcome without requiring a new dispatch.
+- Permanent refresh and workspace-identity regressions added to phase8SourceTruthAndFailClosed (2e6dc03); updated existing test fixtures and source extraction boundaries.
+- Executed 11/11 targeted checks on extracted committed handlers: seven refresh outcomes and four saved-record workspace identity checks, with mocked API/state dependencies. Full permanent suite, browser, build and MySQL acceptance not verified. Refresh is manual, not automatic provider reconciliation or polling.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). No original task closure claimed. Existing GAP-P2-E2E-SYNC evidence updated.
+
 ## 2026-12-14 IST — Saved draft editing checkpoint (acceptance pending)
 
 - Existing Calendar Edit shortcut now opens a saved-draft editor for title, caption, date and India wall-clock time; confirmed saves update local and shared workspace state (9604591). Scheduled posts must first be returned to draft. Editing does not approve or publish content.
