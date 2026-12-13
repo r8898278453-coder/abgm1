@@ -206,6 +206,49 @@ async function runPhase5AcceptanceTests() {
   assert.equal(wrongSubjectAudit.find(i => i.id === reviewIssueId)?.resolved, false);
   console.log('  ✅ Audit positive resolution and tracked subject regression checks passed.');
 
+  // Ranking and rating remediation needs newer, comparable verified observations.
+  const rankBaseline = { company_id: auditTenant, target_place_id: 'place_1', keyword: 'local service',
+    grid_index: 0, latitude: 19.2, longitude: 72.9, provider: 'DataForSEO Local SERP API',
+    status: 'LIVE', position: 6, timestamp: firstAuditTime };
+  const ratingBaseline = { id: 'rating_1', company_id: auditTenant, source: 'google',
+    provenance_status: 'GOOGLE_VERIFIED', retrieved_at: firstAuditTime, rating: 2, replied: false };
+  const baselineInput = { companyId: auditTenant, rankObservations: [rankBaseline], reviews: [ratingBaseline] };
+  const baselineAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(baselineInput), [], firstAuditTime);
+  const improvedRank = { ...rankBaseline, position: 2, timestamp: nextAuditTime };
+  const improvedRating = { ...ratingBaseline, rating: 4, retrieved_at: nextAuditTime };
+  const reverify = (rankObservations: any[], reviews: any[]) => {
+    const input = { companyId: auditTenant, rankObservations, reviews };
+    return mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(input), baselineAudit,
+      nextAuditTime, undefined, collectAuditResolutionEvidence(input));
+  };
+  const isResolved = (items: ReturnType<typeof reverify>, prefix: string) =>
+    items.find(item => item.id === 'aud_' + prefix + '_' + auditTenant)?.resolved;
+  const verifiedImprovement = reverify([improvedRank], [improvedRating]);
+  assert.equal(isResolved(verifiedImprovement, 'seo_outside_3pack'), true);
+  assert.equal(isResolved(verifiedImprovement, 'seo_perimeter_drop'), true);
+  assert.equal(isResolved(verifiedImprovement, 'reviews_low_rating'), true);
+  for (const invalidRank of [
+    { ...improvedRank, timestamp: firstAuditTime }, { ...improvedRank, latitude: 19.3 },
+    { ...improvedRank, target_place_id: 'another_place' }, { ...improvedRank, provider: 'serpapi' },
+    { ...improvedRank, status: 'FAILED' }, { ...improvedRank, company_id: 'other_company' },
+  ]) {
+    assert.equal(isResolved(reverify([invalidRank], []), 'seo_outside_3pack'), false);
+  }
+  assert.equal(isResolved(reverify([], []), 'seo_perimeter_drop'), false);
+  assert.equal(isResolved(reverify([improvedRank, improvedRank], []), 'seo_outside_3pack'), false);
+  for (const invalidRating of [
+    { ...improvedRating, retrieved_at: firstAuditTime }, { ...improvedRating, id: 'other_review' },
+    { ...improvedRating, provenance_status: 'USER_ENTERED' }, { ...improvedRating, company_id: 'other_company' },
+    { ...ratingBaseline, replied: true, reply_status: 'GOOGLE_VERIFIED' },
+  ]) {
+    assert.equal(isResolved(reverify([], [invalidRating]), 'reviews_low_rating'), false);
+  }
+  assert.equal(isResolved(reverify([], []), 'reviews_low_rating'), false);
+  assert.ok(!generateEvidenceBasedAudit({ companyId: auditTenant, rankObservations: [{ ...rankBaseline, grid_index: 4 }] })
+    .some(item => item.id === 'aud_seo_perimeter_drop_' + auditTenant));
+  console.log('  ✅ Comparable rank and rating remediation regression checks passed.');
+
+
 
 
 
