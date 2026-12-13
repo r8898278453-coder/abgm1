@@ -1454,6 +1454,85 @@ async function main() {
     assert.ok(!route.includes('sendTelegramPushAlert('));
   });
 
+  await runTest('Durable autonomous WhatsApp claim prevents duplicate initial followups', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function claimAutonomousWhatsAppDispatch(');
+    const end = source.indexOf('// Status events can arrive out of order.', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('export async function', 'async function')
+      .replace('(companyId: string, leadId: string, actionId: string, recipient: string): Promise<boolean>', '(companyId, leadId, actionId, recipient)')
+      .replace('(lead: DbLead | undefined)', '(lead)').replace('(action: DbAutonomousAction | undefined)', '(action)')
+      .replaceAll(': any', '').replace('<mysql.ResultSetHeader>', '');
+    const make = new Function('env', 'const {getDbPool,assertNotProductionFallback,inMemoryLeads,inMemoryAutonomousActions,inMemoryWhatsAppDispatchClaims}=env;\n' +
+      code + '\nreturn claimAutonomousWhatsAppDispatch;');
+    const phone = '919820012345';
+    const lead = { id: 'l1', company_id: 'c1', stage: 'new', phone: '+' + phone };
+    const action = { id: 'a1', company_id: 'c1', action_type: 'send_whatsapp', approval_status: 'approved',
+      execution_state: 'executing', payload: { leadId: 'l1', recipientPhone: '+' + phone } };
+    const setup = (sql: boolean) => {
+      const leads = [{ ...lead }, { ...lead, company_id: 'c2' }];
+      const actions = [{ ...action }, { ...action, id: 'a2' }, { ...action, id: 'b1', company_id: 'c2' }];
+      const claims = new Set<string>();
+      let staged: string | null = null, fail = false, commits = 0, rollbacks = 0;
+      const conn = {
+        beginTransaction: async () => { staged = null; },
+        query: async (q: string, args: any[]) => {
+          if (q.startsWith('SELECT * FROM leads')) return [leads.filter(l => l.id === args[0] && l.company_id === args[1])];
+          if (q.startsWith('SELECT * FROM autonomous_actions')) return [actions.filter(a => a.id === args[0] && a.company_id === args[1])];
+          const key = JSON.stringify(args.slice(0, 2));
+          if (q.startsWith('SELECT action_id')) return [claims.has(key) ? [{ action_id: 'a1' }] : []];
+          if (q.startsWith('SELECT id FROM autonomous_actions')) return [actions.filter(a => a.company_id === args[0] &&
+            ['executed','failed'].includes(a.execution_state) && a.payload.leadId === args[1])];
+          if (q.startsWith('INSERT INTO autonomous_whatsapp_dispatch_claims')) {
+            if (fail) throw new Error('fixture claim write failed');
+            staged = key; return [{ affectedRows: 1 }];
+          }
+          throw new Error('unexpected SQL');
+        },
+        commit: async () => { if (staged) claims.add(staged); staged = null; commits++; },
+        rollback: async () => { staged = null; rollbacks++; }, release: () => {},
+      };
+      const env = { getDbPool: async () => sql ? { getConnection: async () => conn } : null,
+        assertNotProductionFallback: () => { if (sql) throw new Error('fallback'); },
+        inMemoryLeads: leads, inMemoryAutonomousActions: actions, inMemoryWhatsAppDispatchClaims: claims };
+      return { claim: make(env), restart: () => make(env), actions, leads, claims, fail: () => { fail = true; }, counts: () => [commits, rollbacks] };
+    };
+    for (const sql of [false, true]) {
+      const t = setup(sql);
+      assert.equal(await t.claim('c1', 'l1', 'a1', '919999999999'), false);
+      assert.equal(await t.claim('c1', 'l1', 'b1', phone), false);
+      assert.equal(await t.claim('c1', 'l1', 'a1', phone), true);
+      assert.equal(await t.restart()('c1', 'l1', 'a1', phone), false);
+      assert.equal(await t.claim('c1', 'l1', 'a2', phone), false);
+      assert.equal(await t.claim('c2', 'l1', 'b1', phone), true);
+      assert.equal(t.claims.size, 2);
+      const legacy = setup(sql);
+      legacy.actions[0].execution_state = 'failed';
+      assert.equal(await legacy.claim('c1', 'l1', 'a2', phone), false);
+      legacy.actions[0].execution_state = 'executed';
+      assert.equal(await legacy.claim('c1', 'l1', 'a2', phone), false);
+      assert.equal(legacy.claims.size, 0);
+      const changed = setup(sql);
+      changed.leads[0].stage = 'won';
+      assert.equal(await changed.claim('c1', 'l1', 'a1', phone), false);
+      changed.leads[0].stage = 'new';
+      changed.actions[0].approval_status = 'pending_approval';
+      assert.equal(await changed.claim('c1', 'l1', 'a1', phone), false);
+    }
+    const failed = setup(true);
+    failed.fail();
+    await assert.rejects(() => failed.claim('c1', 'l1', 'a1', phone), /fixture claim write failed/);
+    assert.equal(failed.claims.size, 0);
+    assert.deepEqual(failed.counts(), [0, 1]);
+    const concurrent = setup(false);
+    const results = await Promise.all([concurrent.claim('c1','l1','a1',phone), concurrent.claim('c1','l1','a2',phone)]);
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.ok(code.includes('FOR UPDATE'));
+    const engine = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+    const dispatch = engine.slice(engine.indexOf('export async function dispatchApprovedLeadFollowup'), engine.indexOf('export interface ExecutionResult'));
+    assert.ok(dispatch.indexOf('await claimAutonomousWhatsAppDispatch') < dispatch.indexOf('await sendWhatsAppCloudMessage'));
+  });
+
   await runTest('Autonomous followup requires approved current lead evidence and distinguishes dispatch acceptance', async () => {
     const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export function normalizeAutonomousRecipient');
@@ -1461,9 +1540,9 @@ async function main() {
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end).replaceAll('export ', '').replace('value: unknown): string | null', 'value)')
       .replace('action: DbAutonomousAction', 'action').replace('code: string, message: string', 'code, message').replaceAll(' as const', '');
-    const make = new Function('env', 'const {getAllLeads,resolveWhatsAppCredentials,getCompanyById,isGlobalEmergencyStopActive,sendWhatsAppCloudMessage}=env;\n' +
+    const make = new Function('env', 'const {getAllLeads,resolveWhatsAppCredentials,getCompanyById,isGlobalEmergencyStopActive,claimAutonomousWhatsAppDispatch,sendWhatsAppCloudMessage}=env;\n' +
       code + '\nreturn {normalizeAutonomousRecipient,dispatchApprovedLeadFollowup};');
-    const base = { company_id: 'c1', approval_status: 'approved',
+    const base = { id: 'a1', company_id: 'c1', approval_status: 'approved',
       payload: { leadId: 'l1', recipientPhone: '+91 98200 12345', message: 'Thank you for your inquiry.' },
       source_evidence: { source: 'leads_crm', evidence_ids: ['l1'] } };
     const lead = { id: 'l1', company_id: 'c1', stage: 'new', phone: '+919820012345' };
@@ -1474,6 +1553,7 @@ async function main() {
         resolveWhatsAppCredentials: async () => ({ configured: !opts.missing, phoneNumberId: opts.sender || '123' }),
         getCompanyById: async () => ({ autopilot_enabled: !opts.paused }),
         isGlobalEmergencyStopActive: () => !!opts.emergency,
+        claimAutonomousWhatsAppDispatch: async () => !opts.duplicate,
         sendWhatsAppCloudMessage: async (_creds: any, payload: any) => { sent.push(payload); return opts.response ?? { success: true, messageId: 'wamid.fixture' }; },
       });
       return { ...adapter, sent, run: (patch: any = {}) => adapter.dispatchApprovedLeadFollowup({ ...base, ...patch }) };
@@ -1497,7 +1577,7 @@ async function main() {
       assert.equal(t.sent.length, 0);
     }
     for (const opts of [{ leads: [{ ...lead, company_id: 'c2' }] }, { leads: [{ ...lead, stage: 'won' }] },
-      { leads: [] }, { missing: true }, { sender: '../invalid' }, { paused: true }, { emergency: true }]) {
+      { leads: [] }, { missing: true }, { sender: '../invalid' }, { paused: true }, { emergency: true }, { duplicate: true }]) {
       t = setup(opts);
       assert.equal((await t.run()).status, 'BLOCKED');
       assert.equal(t.sent.length, 0);
@@ -2228,7 +2308,8 @@ async function main() {
   console.log('\n--- 6. Canonical Table & Index Registry Verification ---');
 
   await runTest('CANONICAL_REQUIRED_TABLES includes durable provider watermark schema', async () => {
-    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 31);
+    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 32);
+    assert(CANONICAL_REQUIRED_TABLES.includes('autonomous_whatsapp_dispatch_claims'));
     assert(CANONICAL_REQUIRED_TABLES.includes('whatsapp_delivery_receipts'));
     assert(CANONICAL_REQUIRED_TABLES.includes('external_ad_sync_watermarks'));
     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations'));
