@@ -1307,6 +1307,88 @@ async function main() {
     assert.ok(app.includes('dashboard:') && app.includes('companyId={activeCompanyId || undefined}'));
   });
 
+  await runTest('Early signed WhatsApp delivery is retained before action persistence and recovered on read', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('function whatsAppDeliveryKey(');
+    const end = source.indexOf('export async function reconcileAutonomousWhatsAppDelivery(', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replaceAll('export ', '')
+      .replace('(input: WhatsAppDeliveryIdentity): string', '(input)')
+      .replace(/async function persistWhatsAppDeliveryReceipt\(input: WhatsAppDeliveryIdentity & \{[\s\S]*?\}\): Promise<void>/, 'async function persistWhatsAppDeliveryReceipt(input)')
+      .replace('(action: DbAutonomousAction): Promise<DbAutonomousAction>', '(action)')
+      .replaceAll('const ranks: Record<string, number>', 'const ranks')
+      .replace('let receipt: WhatsAppDeliveryReceipt | undefined', 'let receipt')
+      .replace('(previous: any, status: string, timestamp: number): any | null', '(previous, status, timestamp)')
+      .replaceAll(': any', '');
+    const make = new Function('env', 'const {crypto,getDbPool,assertNotProductionFallback,inMemoryWhatsAppDeliveryReceipts}=env;\n' +
+      code + '\nreturn {persistWhatsAppDeliveryReceipt,withWhatsAppDeliveryReceipt};');
+    const identity = { companyId: 'c1', senderId: '123', messageId: 'wamid.fixture', recipientId: '919820012345' };
+    const action = { company_id: 'c1', action_type: 'send_whatsapp', execution_state: 'executed',
+      provider_response: { provider: 'meta_whatsapp_cloud_api', senderId: identity.senderId, messageId: identity.messageId,
+        recipientId: identity.recipientId, dispatchStatus: 'ACCEPTED', deliveryStatus: 'UNCONFIRMED' } };
+    const setup = (sql: boolean) => {
+      const rows = new Map<string, any>();
+      const memory = new Map<string, any>();
+      const keys = new Map<string, string>();
+      let fail = false;
+      const env = {
+        crypto: { createHash: () => ({ update: (value: string) => ({ digest: () => {
+          if (!keys.has(value)) keys.set(value, String(keys.size + 1).padStart(64, '0'));
+          return keys.get(value);
+        } }) }) },
+        getDbPool: async () => sql ? { query: async (q: string, args: any[]) => {
+          if (fail) throw new Error('fixture storage unavailable');
+          if (q.includes('INSERT INTO whatsapp_delivery_receipts')) {
+            const old = rows.get(args[0]);
+            if (!old || args[6] > old.status_rank) rows.set(args[0], { identity: args.slice(1, 5),
+              delivery_status: args[5], status_rank: args[6], provider_timestamp: args[7] });
+            return [{ affectedRows: 1 }];
+          }
+          if (q.startsWith('SELECT delivery_status')) {
+            const row = rows.get(args[0]);
+            return [row && JSON.stringify(row.identity) === JSON.stringify(args.slice(1, 5)) ? [row] : []];
+          }
+          throw new Error('unexpected SQL');
+        } } : null,
+        assertNotProductionFallback: () => { if (sql) throw new Error('fallback'); },
+        inMemoryWhatsAppDeliveryReceipts: memory,
+      };
+      return { ...make(env), restart: () => make(env), fail: () => { fail = true; }, rows, memory };
+    };
+    for (const sql of [false, true]) {
+      const t = setup(sql);
+      assert.equal((await t.withWhatsAppDeliveryReceipt(action)).provider_response.deliveryStatus, 'UNCONFIRMED');
+      await t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'delivered', timestamp: 100 });
+      const recovered = await t.restart().withWhatsAppDeliveryReceipt(action);
+      assert.equal(recovered.provider_response.deliveryStatus, 'DELIVERED');
+      assert.equal(recovered.provider_response.deliveryStatusAt, 100);
+      assert.equal(action.provider_response.deliveryStatus, 'UNCONFIRMED');
+      await t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'sent', timestamp: 90 });
+      await t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'failed', timestamp: 110 });
+      assert.equal((await t.withWhatsAppDeliveryReceipt(action)).provider_response.deliveryStatus, 'DELIVERED');
+      await t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'read', timestamp: 120 });
+      await t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'read', timestamp: 130 });
+      assert.equal((await t.withWhatsAppDeliveryReceipt(action)).provider_response.deliveryStatusAt, 120);
+      assert.equal((await t.withWhatsAppDeliveryReceipt(action)).provider_response.deliveryStatus, 'READ');
+      assert.equal((await t.withWhatsAppDeliveryReceipt({ ...action, company_id: 'c2' })).provider_response.deliveryStatus, 'UNCONFIRMED');
+      for (const patch of [{ senderId: '456' }, { recipientId: '919999999999' }, { messageId: 'other' }]) {
+        assert.equal((await t.withWhatsAppDeliveryReceipt({ ...action, provider_response: { ...action.provider_response, ...patch } })).provider_response.deliveryStatus, 'UNCONFIRMED');
+      }
+      assert.equal((await t.withWhatsAppDeliveryReceipt({ ...action, execution_state: 'executing' })).provider_response.deliveryStatus, 'UNCONFIRMED');
+      await assert.rejects(() => t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'invalid', timestamp: 100 }), /INVALID_WHATSAPP_STATUS/);
+      await assert.rejects(() => t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'read', timestamp: -1 }), /INVALID_WHATSAPP_STATUS/);
+      await assert.rejects(() => t.persistWhatsAppDeliveryReceipt({ ...identity, senderId: '', status: 'read', timestamp: 100 }), /INVALID_WHATSAPP_DELIVERY_IDENTITY/);
+      assert.equal(sql ? t.rows.size : t.memory.size, 1);
+    }
+    const t = setup(true);
+    t.fail();
+    await assert.rejects(() => t.persistWhatsAppDeliveryReceipt({ ...identity, status: 'read', timestamp: 100 }), /storage unavailable/);
+    const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    assert.ok(api.indexOf('await persistWhatsAppDeliveryReceipt(receipt)') < api.indexOf('await reconcileAutonomousWhatsAppDelivery(receipt)'));
+    assert.ok(source.includes('map(withWhatsAppDeliveryReceipt)'));
+    assert.ok(source.includes('return action ? withWhatsAppDeliveryReceipt(action) : null'));
+  });
+
   await runTest('WhatsApp delivery reconciliation isolates sender and recipient and never regresses confirmed delivery', async () => {
     const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export function mergeWhatsAppDelivery');
@@ -1489,7 +1571,7 @@ async function main() {
   await runTest('Autonomous Meta pause requires explicit approval and provider status readback', async () => {
     const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export function isFreshAdEvidence');
-    const end = source.indexOf('export interface ExecutionResult', start);
+    const end = source.indexOf('export function normalizeAutonomousRecipient', start);
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end).replaceAll('export ', '')
       .replace('value: string | null | undefined', 'value').replace('): boolean', ')')
@@ -2146,7 +2228,8 @@ async function main() {
   console.log('\n--- 6. Canonical Table & Index Registry Verification ---');
 
   await runTest('CANONICAL_REQUIRED_TABLES includes durable provider watermark schema', async () => {
-    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 30);
+    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 31);
+    assert(CANONICAL_REQUIRED_TABLES.includes('whatsapp_delivery_receipts'));
     assert(CANONICAL_REQUIRED_TABLES.includes('external_ad_sync_watermarks'));
     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations'));
     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations_lock'));
