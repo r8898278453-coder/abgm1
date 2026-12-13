@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Audit resolution evidence
+
+- Preserve review and CRM subject identity and close issues only on matching positive evidence (c9f52a7).
+- Wire verified domain, valid upcoming schedule, confirmed reply and CRM progression evidence into audit routes (d3d2a5a).
+- Add permanent positive-closure regressions (bed1d1d); 17 isolated/mocked checks passed. Full acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Audit lifecycle continuity
 
 - Retain issue remediation request history, distinguish positive resolution evidence from absent issues, reopen recurring issues (62525eb, 104197f).
