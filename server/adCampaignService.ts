@@ -20,6 +20,13 @@ export interface AdProviderAdapter {
   syncCampaigns(companyId: string): Promise<AdProviderSyncResult>;
 }
 
+// Reject malformed provider numbers rather than accepting partial parseFloat values.
+export function readAdMetric(value: unknown, integer = false): number | null {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value))) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && (!integer || Number.isSafeInteger(n)) ? n : null;
+}
+
 /**
  * Meta (Facebook/Instagram) Ads Adapter
  * Interacts with the Meta Marketing API (/v19.0/act_{ad_account_id}/campaigns and /insights)
@@ -38,10 +45,10 @@ export class MetaAdsAdapter implements AdProviderAdapter {
     const creds = integration?.credentials || {};
     const config = integration?.config || {};
 
-    const accessToken = creds.access_token || creds.accessToken || process.env.META_ADS_ACCESS_TOKEN;
-    const adAccountId = creds.ad_account_id || creds.adAccountId || config.ad_account_id || config.adAccountId || process.env.META_AD_ACCOUNT_ID;
+    const accessToken = creds.access_token || creds.accessToken;
+    const adAccountId = creds.ad_account_id || creds.adAccountId || config.ad_account_id || config.adAccountId;
 
-    if (!accessToken || !adAccountId) {
+    if (typeof accessToken !== 'string' || !accessToken.trim() || typeof adAccountId !== 'string' || !/^(act_)?[0-9]+$/.test(adAccountId)) {
       // Integration not configured or active
       return {
         provider: this.providerId,
@@ -78,13 +85,17 @@ export class MetaAdsAdapter implements AdProviderAdapter {
       }
 
       const campData: any = await campResponse.json();
-      const metaCampaignList = Array.isArray(campData.data) ? campData.data : [];
+      if (!Array.isArray(campData.data) || campData.paging?.next || campData.data.some((c: any) => typeof c.id !== 'string' || !/^[0-9]+$/.test(c.id)) || new Set(campData.data.map((c: any) => c.id)).size !== campData.data.length) {
+        throw new Error('Campaign listing incomplete or invalid; no complete sync confirmed.');
+      }
+      const metaCampaignList = campData.data;
 
       const syncedCampaigns: DbExternalAdCampaign[] = [];
+      let incomplete = false;
 
       // 3. For each campaign, fetch insights strictly from the API
       for (const mCamp of metaCampaignList) {
-        const insightsUrl = `https://graph.facebook.com/v19.0/${mCamp.id}/insights?fields=spend,impressions,clicks,actions,action_values&date_preset=maximum&access_token=${encodeURIComponent(accessToken)}`;
+        const insightsUrl = `https://graph.facebook.com/v19.0/${mCamp.id}/insights?fields=account_currency,date_start,date_stop,spend,impressions,clicks,actions,action_values&date_preset=maximum&access_token=${encodeURIComponent(accessToken)}`;
         
         let spend: number | null = null;
         let impressions: number | null = null;
@@ -105,17 +116,18 @@ export class MetaAdsAdapter implements AdProviderAdapter {
           if (insResponse.ok) {
             const insData: any = await insResponse.json();
             rawJsonPayload = JSON.stringify(insData);
-            const insights = Array.isArray(insData.data) && insData.data.length > 0 ? insData.data[0] : null;
+            const insights = Array.isArray(insData.data) && insData.data.length === 1 && !insData.paging?.next ? insData.data[0] : null;
+            if (!insights) incomplete = true;
 
             if (insights) {
               if (insights.spend !== undefined && insights.spend !== null) {
-                spend = parseFloat(insights.spend);
+                spend = insights.account_currency === 'INR' && /^\d{4}-\d{2}-\d{2}$/.test(insights.date_start || '') && /^\d{4}-\d{2}-\d{2}$/.test(insights.date_stop || '') && insights.date_start <= insights.date_stop ? readAdMetric(insights.spend) : null;
               }
               if (insights.impressions !== undefined && insights.impressions !== null) {
-                impressions = parseInt(insights.impressions, 10);
+                impressions = readAdMetric(insights.impressions, true);
               }
               if (insights.clicks !== undefined && insights.clicks !== null) {
-                clicks = parseInt(insights.clicks, 10);
+                clicks = readAdMetric(insights.clicks, true);
               }
 
               // Conversions check: actions list from Meta pixel / CAPI
@@ -124,8 +136,8 @@ export class MetaAdsAdapter implements AdProviderAdapter {
                   a.action_type === 'purchase' || a.action_type === 'omni_purchase' || a.action_type === 'lead'
                 );
                 if (purchaseAction && purchaseAction.value !== undefined) {
-                  conversions = parseInt(purchaseAction.value, 10);
-                  conversionTrackingStatus = 'ACTIVE';
+                  conversions = readAdMetric(purchaseAction.value, true);
+                  if (conversions !== null) conversionTrackingStatus = 'ACTIVE';
                 }
               }
 
@@ -135,8 +147,8 @@ export class MetaAdsAdapter implements AdProviderAdapter {
                   a.action_type === 'purchase' || a.action_type === 'omni_purchase'
                 );
                 if (purchaseValue && purchaseValue.value !== undefined) {
-                  revenue = parseFloat(purchaseValue.value);
-                  revenueAttributionStatus = 'VERIFIED';
+                  revenue = spend !== null ? readAdMetric(purchaseValue.value) : null;
+                  if (revenue !== null) revenueAttributionStatus = 'VERIFIED';
                 }
               }
 
@@ -145,8 +157,9 @@ export class MetaAdsAdapter implements AdProviderAdapter {
                 roas = parseFloat((revenue / spend).toFixed(2));
               }
             }
-          }
+          } else incomplete = true;
         } catch (insErr: any) {
+          incomplete = true;
           console.warn(`[MetaAdsAdapter] Insights fetch error for ${mCamp.id}:`, insErr?.message);
         }
 
@@ -173,9 +186,9 @@ export class MetaAdsAdapter implements AdProviderAdapter {
 
       return {
         provider: this.providerId,
-        status: 'SUCCESS',
+        status: incomplete ? 'PROVIDER_ERROR' : 'SUCCESS',
         campaignsCount: syncedCampaigns.length,
-        message: `Successfully synchronized ${syncedCampaigns.length} campaigns from Meta Ads API.`,
+        message: incomplete ? 'Some campaign insights were unavailable. Partial records saved; complete sync not confirmed.' : `Successfully synchronized ${syncedCampaigns.length} campaigns from Meta Ads API.`,
         fetchedAt,
         campaigns: syncedCampaigns,
       };
