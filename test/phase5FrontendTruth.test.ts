@@ -1,3 +1,4 @@
+import { buildCalendarDrafts } from '../src/components/CalendarView';
 import assert from 'assert';
 import { centerRank, observedPosition } from '../src/components/LocalSeoView';
 import { generateStorefrontHtml, escapeHtml, escapeAttribute } from '../server/websiteService';
@@ -290,4 +291,20 @@ console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS
   const live = generateStorefrontHtml(company);
   assert.ok(live.includes('fetch("/api/public/leads"'));
   assert.ok(!generateStorefrontHtml(company, { enable_inquiry_form: false } as any, 'main', true).includes('id="leadForm"'));
+}
+
+
+// Calendar planning templates must remain drafts and use future dates across month/year boundaries.
+{
+  const ordinary = buildCalendarDrafts(new Date(2026, 11, 14, 12));
+  assert.deepStrictEqual(ordinary.map(p => p.scheduledDate), ['2026-12-16', '2026-12-23', '2026-12-30']);
+  const yearEnd = buildCalendarDrafts(new Date(2026, 11, 31, 12));
+  assert.deepStrictEqual(yearEnd.map(p => p.scheduledDate), ['2027-01-02', '2027-01-09', '2027-01-16']);
+  const leapYear = buildCalendarDrafts(new Date(2028, 1, 27, 12));
+  assert.deepStrictEqual(leapYear.map(p => p.scheduledDate), ['2028-02-29', '2028-03-07', '2028-03-14']);
+  for (const post of [...ordinary, ...yearEnd, ...leapYear]) {
+    assert.strictEqual(post.status, 'draft');
+    assert.ok(post.title && post.caption && post.platforms?.length);
+  }
+  console.log('  ✅ Calendar draft planning date and state regressions passed.');
 }
