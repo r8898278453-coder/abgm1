@@ -375,24 +375,62 @@ async function dispatchPlatformWithRetry(
           if (!classified.isRetryable || classified.errorType === 'TIMEOUT_UNKNOWN') break;
         }
       } else if (platform === 'google') {
-        // Google Business Profile Updates / Local Post
-        // Check if real Google Business integration is connected
-        let googleIntegration = null;
-        try {
-          googleIntegration = await getCompanyIntegration(companyId, 'google_business');
-        } catch {}
-
-        if (googleIntegration && googleIntegration.status === 'connected' && googleIntegration.credentials?.accessToken) {
-          // If token exists, we could post to Google My Business API
-          // For now, if mock or absent, return NOT_CONFIGURED (never fake success)
+        // Places API credentials are read-only; publishing requires the tenant's GBP OAuth integration.
+        const integration = await getCompanyIntegration(companyId, 'google_gmb_oauth');
+        const credentials = integration?.credentials;
+        const accountId = String(credentials?.accountId || '').trim().replace(/^accounts\//, '');
+        const locationId = String(credentials?.locationId || '').trim().replace(/^locations\//, '');
+        const token = String(credentials?.oauthToken || '').trim();
+        if (!integration || !['connected', 'verified', 'saved'].includes(integration.status) ||
+            !/^\d+$/.test(accountId) || !/^\d+$/.test(locationId) || !token) {
           lastErrorType = 'PERMANENT';
-          lastErrorMessage = 'Google Business Profile publishing endpoint requires OAuth token refresh in Integrations.';
-          break;
-        } else {
-          lastErrorType = 'PERMANENT';
-          lastErrorMessage = 'Google Business Profile integration is not connected. Configure in Integrations tab.';
+          lastErrorMessage = 'Google Business Profile OAuth account, location or access token is not configured.';
           break;
         }
+        const summary = [post.headline, post.caption].filter(Boolean).join('\n\n').trim();
+        if (!summary || summary.length > 1500) {
+          lastErrorType = 'PERMANENT';
+          lastErrorMessage = 'Google local post summary must contain 1–1500 characters.';
+          break;
+        }
+        if (!await canDispatch()) {
+          paused = true;
+          lastErrorMessage = 'Publishing eligibility changed before Google dispatch.';
+          break;
+        }
+        const parent = `accounts/${accountId}/locations/${locationId}`;
+        try {
+          const response = await fetch(`https://mybusiness.googleapis.com/v4/${parent}/localPosts`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ languageCode: 'en', summary, topicType: 'STANDARD' }),
+            signal: AbortSignal.timeout(15000),
+          });
+          const data = await response.json();
+          const name = typeof data?.name === 'string' ? data.name : '';
+          const validReceipt = name.startsWith(parent + '/localPosts/') &&
+            /^[A-Za-z0-9_-]+$/.test(name.slice((parent + '/localPosts/').length));
+          if (response.ok && !data.error && validReceipt) {
+            providerPostId = name;
+            if (data.state === 'LIVE') {
+              providerSuccess = true;
+            } else if (data.state === 'REJECTED') {
+              lastErrorType = 'PERMANENT';
+              lastErrorMessage = 'Google rejected the local post.';
+            } else {
+              lastErrorType = 'TIMEOUT_UNKNOWN';
+              lastErrorMessage = 'Google created the local post but live publication is not confirmed.';
+            }
+          } else {
+            lastErrorType = response.ok || response.status >= 500 || response.status === 408
+              ? 'TIMEOUT_UNKNOWN' : 'PERMANENT';
+            lastErrorMessage = `Google local post request not confirmed (HTTP ${response.status}).`;
+          }
+        } catch {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'Google local post response could not be confirmed.';
+        }
+        break;
       } else {
         lastErrorType = 'PERMANENT';
         lastErrorMessage = `Unsupported social platform: ${platform}`;
@@ -433,6 +471,7 @@ async function dispatchPlatformWithRetry(
   const finalStatus: ProviderStatus = lastErrorType === 'TIMEOUT_UNKNOWN' ? 'UNKNOWN' : 'FAILED';
   if (!await persistRecord({
     status: finalStatus,
+    ...(providerPostId ? { provider_post_id: providerPostId } : {}),
     error_type: lastErrorType,
     error_message: lastErrorMessage,
   })) return ledgerUnknown(currentAttempt);
@@ -441,6 +480,7 @@ async function dispatchPlatformWithRetry(
     platform,
     success: false,
     status: paused ? 'SKIPPED_NOT_ELIGIBLE' : finalStatus,
+    providerPostId,
     errorType: lastErrorType,
     errorMessage: lastErrorMessage,
     attemptsMade: currentAttempt,
