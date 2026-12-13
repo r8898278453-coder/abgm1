@@ -1,5 +1,14 @@
 # Gap Register
 
+## Server-owned audit lifecycle persistence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | 2a7bf0c, ecd81bd: generic settings and score writes preserve authoritative audit history; stale audit read guard and unresolved count | 29/29 isolated assertions passed; full DB/browser acceptance pending |
+| GAP-P0-TRUTH | 45f7493, 010fb86: permanent regression coverage for forged/stale audit flags, atomic score mutation and evidence read failures | Isolated source and mocked route tests passed; full imported suite pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Previously inconsistent audit flags are not automatically migrated; subsequent evidence scans remain necessary. No original task closure claimed.
+
 ## Audit tenant and observation-time boundaries — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
