@@ -234,66 +234,40 @@ export function verifyRazorpayPaymentSignature(params: {
  */
 export async function isWebhookEventProcessed(eventId: string): Promise<boolean> {
   if (!eventId) return false;
-
-  // 1. Check in-memory fast cache
-  if (processedWebhookEventIds.has(eventId)) {
-    return true;
+  const db = await getDbPool();
+  if (db) {
+    const [rows]: any = await db.query(
+      'SELECT id FROM processed_webhook_events WHERE id = ? LIMIT 1', [eventId]);
+    return rows.length > 0;
   }
-
-  // 2. Check database table if available
-  try {
-    const db = await getDbPool();
-    if (db) {
-      const [rows]: any = await db.query(
-        'SELECT id FROM processed_webhook_events WHERE id = ? LIMIT 1',
-        [eventId]
-      );
-      if (rows && rows.length > 0) {
-        processedWebhookEventIds.set(eventId, Date.now());
-        return true;
-      }
-    }
-  } catch (err) {
-    // Graceful fallback to memory cache if DB is not ready
-  }
-
-  return false;
+  if (isProductionEnvironment()) throw new Error('WEBHOOK_LEDGER_UNAVAILABLE');
+  return processedWebhookEventIds.has(eventId);
 }
 
-/**
- * Records a webhook event as processed (Idempotency).
- */
+/** Only acknowledge a processed event after its durable marker has been written. */
 export async function markWebhookEventProcessed(
   eventId: string,
   eventType: string,
   companyId?: string
 ): Promise<void> {
-  if (!eventId) return;
-
-  // Prune memory map if too large (> 10000 entries)
-  if (processedWebhookEventIds.size > 10000) {
+  if (!eventId) throw new Error('WEBHOOK_EVENT_ID_REQUIRED');
+  const db = await getDbPool();
+  if (db) {
+    await db.query(
+      `INSERT INTO processed_webhook_events (id, event_type, company_id, created_at)
+       VALUES (?, ?, ?, NOW()) ON DUPLICATE KEY UPDATE id = id`,
+      [eventId, eventType, companyId || null]);
+    return;
+  }
+  if (isProductionEnvironment()) throw new Error('WEBHOOK_LEDGER_UNAVAILABLE');
+  if (processedWebhookEventIds.size >= 10000) {
     const now = Date.now();
-    for (const [key, timestamp] of processedWebhookEventIds.entries()) {
-      if (now - timestamp > 86400000) { // older than 24 hours
-        processedWebhookEventIds.delete(key);
-      }
+    for (const [key, timestamp] of processedWebhookEventIds) {
+      if (now - timestamp > 86400000) processedWebhookEventIds.delete(key);
     }
+    if (processedWebhookEventIds.size >= 10000) throw new Error('WEBHOOK_MEMORY_LEDGER_FULL');
   }
-
   processedWebhookEventIds.set(eventId, Date.now());
-
-  try {
-    const db = await getDbPool();
-    if (db) {
-      await db.query(
-        `INSERT IGNORE INTO processed_webhook_events (id, event_type, company_id, created_at)
-         VALUES (?, ?, ?, NOW())`,
-        [eventId, eventType, companyId || null]
-      );
-    }
-  } catch (err: any) {
-    handleDbError('markWebhookEventProcessed', err);
-  }
 }
 
 /**
