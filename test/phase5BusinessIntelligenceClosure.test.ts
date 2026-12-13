@@ -247,6 +247,41 @@ async function runPhase5AcceptanceTests() {
   assert.ok(!generateEvidenceBasedAudit({ companyId: auditTenant, rankObservations: [{ ...rankBaseline, grid_index: 4 }] })
     .some(item => item.id === 'aud_seo_perimeter_drop_' + auditTenant));
   console.log('  ✅ Comparable rank and rating remediation regression checks passed.');
+  // Future observations cannot verify an issue as of the scan time.
+  const futureRank = { ...improvedRank, timestamp: finalAuditTime };
+  const futureRating = { ...improvedRating, retrieved_at: finalAuditTime };
+  assert.equal(isResolved(reverify([futureRank], []), 'seo_outside_3pack'), false);
+  assert.equal(isResolved(reverify([futureRank], []), 'seo_perimeter_drop'), false);
+  assert.equal(isResolved(reverify([], [futureRating]), 'reviews_low_rating'), false);
+  // Conflicting tenant aliases must never be treated as local evidence.
+  assert.equal(isResolved(reverify([{ ...improvedRank, companyId: 'foreign' }], []), 'seo_outside_3pack'), false);
+  assert.equal(isResolved(reverify([], [{ ...improvedRating, companyId: 'foreign' }]), 'reviews_low_rating'), false);
+  const foreignInput = {
+    companyId: auditTenant,
+    reviews: [{ ...ratingBaseline, companyId: 'foreign' }],
+    leads: [{ id: 'foreign_lead', company_id: auditTenant, companyId: 'foreign', stage: 'new' }],
+    contentPosts: [{ id: 'foreign_post', company_id: 'foreign', status: 'scheduled' }],
+    upcomingScheduledPostIds: [],
+  };
+  const foreignItems = generateEvidenceBasedAudit(foreignInput);
+  assert.ok(!foreignItems.some(i => i.category === 'reviews'));
+  assert.ok(!foreignItems.some(i => i.id === 'aud_leads_uncontacted_' + auditTenant));
+  assert.ok(foreignItems.some(i => i.id === 'aud_content_no_scheduled_' + auditTenant));
+  const mixedInput = { ...foreignInput, reviews: [ratingBaseline, ...foreignInput.reviews], leads: [
+    { id: 'local_lead', company_id: auditTenant, stage: 'new' }, ...foreignInput.leads,
+  ] };
+  const mixedItems = generateEvidenceBasedAudit(mixedInput);
+  assert.deepEqual(mixedItems.find(i => i.id === 'aud_reviews_low_rating_' + auditTenant)?.subjectIds, ['rating_1']);
+  assert.deepEqual(mixedItems.find(i => i.id === 'aud_leads_uncontacted_' + auditTenant)?.subjectIds, ['local_lead']);
+  const foreignSchedule = generateEvidenceBasedAudit({
+    companyId: auditTenant, contentPosts: [
+      { id: 'local_post', company_id: auditTenant, status: 'draft' },
+      { id: 'foreign_scheduled', company_id: 'foreign', status: 'scheduled' },
+    ],
+  });
+  assert.ok(foreignSchedule.some(i => i.id === 'aud_content_no_scheduled_' + auditTenant));
+  console.log('  ✅ Audit tenant and observation time boundary checks passed.');
+
 
 
 
