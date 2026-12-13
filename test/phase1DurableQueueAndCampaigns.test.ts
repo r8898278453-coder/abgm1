@@ -12,6 +12,8 @@ import {
   getPostById,
   getCompanyPostsByCampaignId,
   createInternalCampaign,
+  updateInternalCampaign,
+  deleteInternalCampaign,
   createUser,
   createCompany,
   saveCompanyDataPayload,
@@ -21,6 +23,7 @@ import {
   persistRankScanSnapshot,
   getKeywordObservationHistory,
 } from '../server/db';
+import { executePublishingJob } from '../server/publishingEngine';
 import { executeJob, tickJobQueue } from '../server/jobQueueService';
 import { runSchedulerTick, resolveScheduledTimestamp, isScheduledTimePassed } from '../server/scheduler';
 
@@ -567,6 +570,19 @@ async function main() {
   });
 
   // --------------------------------------------------------------------------
+  await runTest('Campaign pause defers linked dispatch and preserves content history', async () => {
+    const linked = await getCompanyPostsByCampaignId(testCompanyId, campaignA.id);
+    assert.strictEqual(linked.length, 1);
+    assert.strictEqual(await updateInternalCampaign(campaignA.id, { status: 'paused' }, testCompanyId), true);
+    const outcome = await executePublishingJob(linked[0]);
+    assert.strictEqual(outcome.overallStatus, 'SKIPPED_NOT_ELIGIBLE');
+    assert.strictEqual(outcome.platformResults.length, 0);
+    assert.strictEqual((await getPostById(linked[0].id))?.status, 'scheduled');
+    await assert.rejects(() => deleteInternalCampaign(campaignA.id, testCompanyId), /CAMPAIGN_HAS_LINKED_CONTENT/);
+    assert.strictEqual(await deleteInternalCampaign(campaignA.id, testCompanyBId), false);
+    assert.strictEqual((await getCompanyPostsByCampaignId(testCompanyId, campaignA.id)).length, 1);
+  });
+
   // 3. Universal Scheduler & Queue Tick Tests
   // --------------------------------------------------------------------------
   console.log('\n3️⃣  UNIVERSAL SCHEDULER & DURABLE QUEUE TICK');
