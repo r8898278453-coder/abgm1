@@ -2907,6 +2907,7 @@ export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?:
       }
     }
   } catch (err: any) {
+    if (["CAMPAIGN_BINDING_INVALID","CONTENT_REQUEST_CONFLICT","CONTENT_REQUEST_KEY_INVALID"].includes(err?.message)) throw err;
     handleDbError('createContentPost', err);
     throw err;
   }
@@ -3540,6 +3541,7 @@ export async function deleteInternalCampaign(id: string, companyId?: string): Pr
       }
     }
   } catch (err: any) {
+    if (["CAMPAIGN_HAS_LINKED_CONTENT"].includes(err?.message)) throw err;
     handleDbError('deleteInternalCampaign', err);
     throw err;
   }
