@@ -5905,7 +5905,7 @@ app.post('/api/razorpay/webhook', async (req, res) => {
       }
       await recordCapturedRazorpayReceipt({
         companyId, paymentId: confirmed.id, amountPaise: confirmed.amount,
-        orderId: confirmed.order_id || undefined, paymentLinkId,
+        orderId: confirmed.order_id || undefined, paymentLinkId, leadId: linkedLeadId,
       });
       if (linkedLeadId && !await updateLeadStatus(linkedLeadId, 'won', companyId)) {
         throw new Error('LEAD_RECONCILIATION_FAILED');
