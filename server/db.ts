@@ -4022,9 +4022,13 @@ export async function upsertSubscription(
           updatedSub.razorpay_subscription_id || null,
         ]
       );
+      const confirmed = await getSubscriptionByCompany(updatedSub.company_id);
+      if (!confirmed) throw new Error('SUBSCRIPTION_WRITE_NOT_CONFIRMED');
+      return confirmed;
     }
   } catch (err: any) {
     handleDbError('upsertSubscription', err);
+    throw err;
   }
 
   assertNotProductionFallback('upsertSubscription');
