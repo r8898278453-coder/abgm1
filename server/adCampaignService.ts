@@ -1,7 +1,7 @@
 import {
   getCompanyIntegration,
   getExternalAdCampaigns,
-  upsertExternalAdCampaign,
+  commitExternalAdCampaignSnapshot,
   DbExternalAdCampaign,
 } from './db.js';
 
@@ -61,7 +61,23 @@ export class MetaAdsAdapter implements AdProviderAdapter {
   providerId = 'meta_ads';
   providerName = 'Meta Ads (Facebook & Instagram)';
 
+  private readonly activeCompanies = new Set<string>();
+
   async syncCampaigns(companyId: string): Promise<AdProviderSyncResult> {
+    if (this.activeCompanies.has(companyId)) return {
+      provider: this.providerId, status: 'PROVIDER_ERROR', campaignsCount: 0,
+      message: 'A campaign synchronization is already in progress for this company.',
+      fetchedAt: new Date().toISOString(), campaigns: [],
+    };
+    this.activeCompanies.add(companyId);
+    try {
+      return await this.performSync(companyId);
+    } finally {
+      this.activeCompanies.delete(companyId);
+    }
+  }
+
+  private async performSync(companyId: string): Promise<AdProviderSyncResult> {
     const fetchedAt = new Date().toISOString();
 
     // 1. Retrieve stored credentials from company_integrations
@@ -121,7 +137,7 @@ export class MetaAdsAdapter implements AdProviderAdapter {
       }
       if (!complete) throw new Error('Campaign pagination limit exceeded.');
 
-      const syncedCampaigns: DbExternalAdCampaign[] = [];
+      const stagedCampaigns: Omit<DbExternalAdCampaign, 'id' | 'created_at' | 'updated_at'>[] = [];
       let incomplete = false;
 
       // 3. For each campaign, fetch insights strictly from the API
@@ -195,7 +211,7 @@ export class MetaAdsAdapter implements AdProviderAdapter {
           console.warn('[MetaAdsAdapter] Campaign insights request failed.');
         }
 
-        const externalRecord = await upsertExternalAdCampaign({
+        stagedCampaigns.push({
           company_id: companyId,
           provider: 'meta_ads',
           external_campaign_id: String(mCamp.id),
@@ -213,14 +229,15 @@ export class MetaAdsAdapter implements AdProviderAdapter {
           raw_metrics_json: rawJsonPayload,
         });
 
-        syncedCampaigns.push(externalRecord);
+        if (incomplete) throw new Error('Incomplete campaign insights; previous snapshot retained.');
       }
 
+      const syncedCampaigns = await commitExternalAdCampaignSnapshot(companyId, this.providerId, fetchedAt, stagedCampaigns);
       return {
         provider: this.providerId,
-        status: incomplete ? 'PROVIDER_ERROR' : 'SUCCESS',
+        status: 'SUCCESS',
         campaignsCount: syncedCampaigns.length,
-        message: incomplete ? 'Some campaign insights were unavailable. Partial records saved; complete sync not confirmed.' : `Successfully synchronized ${syncedCampaigns.length} campaigns from Meta Ads API.`,
+        message: `Successfully synchronized ${syncedCampaigns.length} campaigns from Meta Ads API.`,
         fetchedAt,
         campaigns: syncedCampaigns,
       };
