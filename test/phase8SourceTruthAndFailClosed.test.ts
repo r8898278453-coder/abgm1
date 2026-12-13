@@ -565,6 +565,102 @@ async function main() {
     assert.equal(pending.size, 0);
   });
 
+  await runTest('Workspace transition drains pending settings and retains failed changes', async () => {
+    const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const queueStart = source.indexOf('export function queueCompanySettingsSave(');
+    const queueEnd = source.indexOf('export default function App()', queueStart);
+    const queueCode = source.slice(queueStart, queueEnd).replace(
+      /export function queueCompanySettingsSave\([\s\S]*?\): Promise<void> \{/,
+      'function queueCompanySettingsSave(pending, companyId, work) {');
+    const enqueue = new Function(queueCode + '\nreturn queueCompanySettingsSave;')();
+    const start = source.indexOf('  const flushWorkspaceSettings =');
+    const end = source.indexOf('  const handleSelectCompany =', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace('async (): Promise<boolean>', 'async ()')
+      .replace('transition: () => void | Promise<void>', 'transition');
+    const make = new Function('env', 'queueCompanySettingsSave',
+      'const {autoSaveTimerRef,clearTimeout,dirtySettingsRef,activeCompanyIdRef,workspaceLoadGeneration,pendingCompanySaves,saveCompanyData,setSaveStatus,workspaceTransitionRef,setIsWorkspaceTransitioning,setPostActionError,window}=env;\n' +
+      code + '\nreturn {flushWorkspaceSettings,runWorkspaceTransition};');
+    const setup = () => {
+      const writes: number[] = [];
+      const states: string[] = [];
+      const transitions: string[] = [];
+      const snapshot = (n: number) => ({ companyId: 'c1', generation: 1, payload: { n } });
+      const env = {
+        autoSaveTimerRef: { current: 1 }, clearTimeout: () => {},
+        dirtySettingsRef: { current: snapshot(1) },
+        activeCompanyIdRef: { current: 'c1' }, workspaceLoadGeneration: { current: 1 },
+        pendingCompanySaves: { current: new Map<string, Promise<void>>() },
+        saveCompanyData: async (_id: string, payload: { n: number }) => { writes.push(payload.n); return true; },
+        setSaveStatus: (value: string) => states.push(value),
+        workspaceTransitionRef: { current: false }, setIsWorkspaceTransitioning: () => {},
+        setPostActionError: () => {}, window: { confirm: () => false },
+      };
+      return { env, writes, states, transitions, snapshot, handlers: () => make(env, enqueue) };
+    };
+    let t = setup();
+    await t.handlers().runWorkspaceTransition(() => t.transitions.push('switch'));
+    assert.deepEqual(t.writes, [1]);
+    assert.deepEqual(t.transitions, ['switch']);
+    assert.equal(t.env.dirtySettingsRef.current, null);
+
+    t = setup();
+    t.env.saveCompanyData = async () => false;
+    await t.handlers().runWorkspaceTransition(() => t.transitions.push('switch'));
+    assert.deepEqual(t.transitions, []);
+    assert.ok(t.env.dirtySettingsRef.current);
+    assert.ok(t.states.includes('error'));
+    t.env.saveCompanyData = async () => true;
+    await t.handlers().runWorkspaceTransition(() => t.transitions.push('switch'));
+    assert.deepEqual(t.transitions, ['switch']);
+    assert.equal(t.env.dirtySettingsRef.current, null);
+
+    t = setup();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    t.env.saveCompanyData = async (_id, payload) => { t.writes.push(payload.n); await gate; return true; };
+    const pending = t.handlers().runWorkspaceTransition(() => t.transitions.push('switch'));
+    await Promise.resolve();
+    await Promise.resolve();
+    t.env.dirtySettingsRef.current = t.snapshot(2);
+    release();
+    await pending;
+    assert.deepEqual(t.writes, [1, 2]);
+    assert.deepEqual(t.transitions, ['switch']);
+
+    t = setup();
+    const handlers = t.handlers();
+    await Promise.all([handlers.flushWorkspaceSettings(), handlers.flushWorkspaceSettings()]);
+    assert.deepEqual(t.writes, [1]);
+
+    t = setup();
+    t.env.workspaceLoadGeneration.current++;
+    assert.equal(await t.handlers().flushWorkspaceSettings(), false);
+    assert.deepEqual(t.writes, []);
+
+    t = setup();
+    t.env.saveCompanyData = async () => false;
+    await t.handlers().runWorkspaceTransition(() => t.transitions.push('logout'), true);
+    assert.deepEqual(t.transitions, []);
+    assert.ok(t.env.dirtySettingsRef.current);
+    t.env.window.confirm = () => true;
+    await t.handlers().runWorkspaceTransition(() => t.transitions.push('logout'), true);
+    assert.deepEqual(t.transitions, ['logout']);
+    assert.equal(t.env.dirtySettingsRef.current, null);
+
+    t = setup();
+    const transitions = t.handlers();
+    await Promise.all([
+      transitions.runWorkspaceTransition(() => t.transitions.push('one')),
+      transitions.runWorkspaceTransition(() => t.transitions.push('two')),
+    ]);
+    assert.deepEqual(t.transitions, ['one']);
+    assert.ok(source.includes('if (comp) handleSelectCompany(comp.id)'));
+    assert.ok(source.includes('Retry save'));
+    assert.ok(source.includes('settingsBaselineRef.current === fingerprint'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
