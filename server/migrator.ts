@@ -58,6 +58,7 @@ export const CANONICAL_REQUIRED_TABLES = [
   'processed_webhook_events',
   'whatsapp_delivery_receipts',
   'autonomous_whatsapp_dispatch_claims',
+  'whatsapp_service_windows',
   'custom_domains',
   'website_configs',
   'rank_observations',
@@ -96,6 +97,7 @@ export const CANONICAL_EXPECTED_INDEXES: Record<string, string[]> = {
   whatsapp_delivery_receipts: ['PRIMARY', 'idx_wa_receipt_company'],
   external_ad_sync_watermarks: ['PRIMARY'],
   autonomous_whatsapp_dispatch_claims: ['PRIMARY'],
+  whatsapp_service_windows: ['PRIMARY'],
   autonomous_recommendations: ['PRIMARY', 'idx_ar_company', 'idx_ar_status'],
   autonomous_audit_logs: ['PRIMARY', 'idx_aal_company', 'idx_aal_timestamp'],
   schema_migrations: ['PRIMARY', 'migration_name'],
@@ -113,6 +115,7 @@ export const CANONICAL_EXPECTED_CONSTRAINTS: Record<string, string[]> = {
   whatsapp_delivery_receipts: ['PRIMARY'],
   external_ad_sync_watermarks: ['PRIMARY'],
   autonomous_whatsapp_dispatch_claims: ['PRIMARY'],
+  whatsapp_service_windows: ['PRIMARY'],
   custom_domains: ['PRIMARY', 'domain', 'uq_custom_domain_host'],
   subscriptions: ['PRIMARY', 'idx_company_sub'],
   schema_migrations: ['PRIMARY', 'migration_name'],
@@ -137,6 +140,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '012_external_ad_sync_watermarks': crypto.createHash('sha256').update('012_external_ad_sync_watermarks:company-provider-primary:fetched-at:count:v1').digest('hex'),
   '013_whatsapp_delivery_receipts': crypto.createHash('sha256').update('013_whatsapp_delivery_receipts:scoped-hash:status-rank:provider-timestamp:v1').digest('hex'),
   '014_autonomous_whatsapp_dispatch_claims': crypto.createHash('sha256').update('014_autonomous_whatsapp_dispatch_claims:company-lead-primary:action:v1').digest('hex'),
+  '015_whatsapp_service_windows': crypto.createHash('sha256').update('015_whatsapp_service_windows:tenant-sender-recipient:inbound-lead:sticky-opt-out:v1').digest('hex'),
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -860,6 +864,23 @@ export const MIGRATIONS: MigrationDefinition[] = [
           action_id VARCHAR(64) NOT NULL,
           claimed_at VARCHAR(64) NOT NULL,
           PRIMARY KEY (company_id, lead_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    },
+  },
+  {
+    name: '015_whatsapp_service_windows',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['015_whatsapp_service_windows'],
+    up: async (db) => {
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS whatsapp_service_windows (
+          company_id VARCHAR(64) NOT NULL,
+          sender_id VARCHAR(64) NOT NULL,
+          recipient_id VARCHAR(32) NOT NULL,
+          last_inbound_at BIGINT UNSIGNED NOT NULL,
+          lead_id VARCHAR(64) NOT NULL,
+          opted_out TINYINT(1) NOT NULL DEFAULT 0,
+          PRIMARY KEY (company_id, sender_id, recipient_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
     },
