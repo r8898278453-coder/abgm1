@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Audit remediation navigation — 2026-12-14 IST
+
+Application commits fda9b59, ecd2447; regression commit dc77aca. Eight recognized audit findings now open their existing tenant workspace tools, recommendation and request actions are separate, and unmounted audit views discard late responses. 45/45 isolated assertions passed. Full imported suite, build, MySQL, browser and live provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Server-owned audit persistence — 2026-12-14 IST
 
 Application commits 2a7bf0c, ecd81bd; regression commits 45f7493, 010fb86. Settings autosave cannot overwrite audit lifecycle, score recalculation updates only its own field, stale audit reads fail closed and critical count excludes resolved issues. 29/29 isolated assertions passed. Full imported suite, build, MySQL and browser acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
