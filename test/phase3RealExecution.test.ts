@@ -11,6 +11,7 @@ import {
   updateAutonomousAction,
   getAutonomousActionById,
   createContentPost,
+  deleteContentPost,
   createPublishingRecord,
   getPublishingRecordsByPostId,
   getPostById,
@@ -143,6 +144,25 @@ async function runPhase3AcceptanceTests() {
   assert.strictEqual(await updateContentPostStatus(claimPost.id, 'failed', testCompanyId, 'scheduled'), false);
   assert.strictEqual(await updateContentPostStatus(claimPost.id, 'failed', testCompanyId, 'publishing'), true);
   console.log('  ✅ Tenant ownership and atomic publishing claims regression passed.');
+
+  // Content deletion must not erase provider history or interrupt an active claim.
+  const deletionPost = await createContentPost({
+    company_id: testCompanyId,
+    caption: 'Content deletion regression',
+    platforms: ['unsupported_test_provider'],
+    status: 'draft',
+  });
+  assert.strictEqual(await deleteContentPost(deletionPost.id, 'another_tenant'), false);
+  assert.strictEqual(await updateContentPostStatus(deletionPost.id, 'publishing', testCompanyId, 'draft'), true);
+  assert.strictEqual(await deleteContentPost(deletionPost.id, testCompanyId), false);
+  assert.strictEqual(await updateContentPostStatus(deletionPost.id, 'failed', testCompanyId, 'publishing'), true);
+  assert.strictEqual(await deleteContentPost(deletionPost.id, testCompanyId), false);
+  const editablePost = await createContentPost({
+    company_id: testCompanyId, caption: 'Editable draft', status: 'draft',
+  });
+  assert.strictEqual(await deleteContentPost(editablePost.id, testCompanyId), true);
+  assert.strictEqual(await getPostById(editablePost.id), null);
+  console.log('  ✅ Content deletion state and ownership regression passed.');
 
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
