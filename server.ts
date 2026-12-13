@@ -3887,6 +3887,10 @@ app.post(['/api/content-posts/:id/publish', '/api/posts/:id/publish'], async (re
       return;
     }
 
+    if (req.body?.companyId !== undefined && req.body.companyId !== realCompanyId) {
+      res.status(403).json({ success: false, error: 'Publishing workspace does not match the post.' });
+      return;
+    }
     const company = await getCompanyById(realCompanyId);
     if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to publish this content post' });
@@ -3894,7 +3898,7 @@ app.post(['/api/content-posts/:id/publish', '/api/posts/:id/publish'], async (re
     }
 
     const post = await getPostById(id);
-    if (!post) {
+    if (!post || post.company_id !== realCompanyId) {
       res.status(404).json({ success: false, error: 'Content post details not found' });
       return;
     }
@@ -3920,6 +3924,10 @@ app.post(['/api/content-posts/:id/reconcile', '/api/posts/:id/reconcile'], async
     const post = await getPostById(req.params.id);
     if (!post || !post.company_id) {
       res.status(404).json({ success: false, error: 'Content post not found' });
+      return;
+    }
+    if (req.body?.companyId !== undefined && req.body.companyId !== post.company_id) {
+      res.status(403).json({ success: false, error: 'Reconciliation workspace does not match the post.' });
       return;
     }
     const company = await getCompanyById(post.company_id);
