@@ -1,5 +1,14 @@
 # Gap Register
 
+## Scheduler evidence update — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-002 | f6a075e, 31e54d0, c712c01, 266bb4f: deterministic scheduling and schedule validation | 18/18 isolated scheduler checks passed; API/DB/browser acceptance pending |
+| GAP-PHASE3-REAL-EXEC | f6a075e: invalid schedules cannot become due | Live scheduler/provider acceptance pending |
+
+Original tracker baseline remains 69/93 validated, 24 remaining. No closure or new original task claimed. Default offset-free timezone is Asia/Kolkata; per-tenant timezone configuration is not implemented.
+
 ## Calendar evidence update — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
