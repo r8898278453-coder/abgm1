@@ -3785,7 +3785,7 @@ app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), a
       headline: headline || '',
       caption,
       cta: cta || '',
-      image_url: image_url || imageUrl || 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=600&q=80',
+      image_url: image_url || imageUrl || undefined,
       video_url: video_url || videoUrl || undefined,
       status: status || 'scheduled',
       scheduled_date: date,
