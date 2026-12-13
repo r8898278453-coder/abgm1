@@ -133,7 +133,12 @@ export default function App() {
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [keywords, setKeywords] = useState<KeywordRank[]>([]);
   const [competitors, setCompetitors] = useState<CompetitorData[]>([]);
-  const [contentPosts, setContentPosts] = useState<ContentPost[]>([]);
+  const [contentPosts, setContentPostsState] = useState<ContentPost[]>([]);
+  const contentPostsRevision = useRef(0);
+  const setContentPosts = useCallback((update: React.SetStateAction<ContentPost[]>) => {
+    contentPostsRevision.current++;
+    setContentPostsState(update);
+  }, []);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [actions, setActions] = useState<AutonomousAction[]>([]);
@@ -162,6 +167,7 @@ export default function App() {
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGeneration = useRef(0);
   const dashboardPublishInFlight = useRef(new Set<string>());
+  const postRefreshGeneration = useRef(0);
   const quickReviewInFlight = useRef(new Set<string>());
   const [postActionError, setPostActionError] = useState<string | null>(null);
 
@@ -668,7 +674,7 @@ export default function App() {
   };
 
   const handleAddNewPost = (post: ContentPost) => {
-    if (!isCurrentReviewWorkspace() || !post.id) return;
+    if (!isCurrentReviewWorkspace() || !post.id || (post.companyId || post.company_id) !== activeCompanyId) return;
     setContentPosts(prev => [post, ...prev.filter(p => p.id !== post.id)]);
   };
 
@@ -706,7 +712,8 @@ export default function App() {
         ? await reconcileContentPostApi(postId, companyId)
         : await publishContentPostApi(postId, companyId);
       if (!isCurrentPostWorkspace()) return;
-      if (response.success && response.result?.overallStatus === 'PUBLISHED') {
+      if ((response.success && response.result?.overallStatus === 'PUBLISHED') ||
+          (response.result?.overallStatus === 'SKIPPED_ALREADY_PUBLISHED' && response.result?.finalPostStatus === 'published')) {
         handleConfirmedPostPublished(postId);
       } else {
         if (response.result?.overallStatus === 'UNKNOWN') {
@@ -724,6 +731,23 @@ export default function App() {
       }
     } finally {
       dashboardPublishInFlight.current.delete(key);
+    }
+  };
+
+  // Reload persisted scheduler/provider outcomes without overwriting newer local mutations.
+  const handleRefreshContentPosts = async (): Promise<boolean> => {
+    const companyId = activeCompanyId;
+    if (!companyId || !isCurrentPostWorkspace()) return false;
+    const generation = ++postRefreshGeneration.current;
+    const revision = contentPostsRevision.current;
+    try {
+      const confirmed = await fetchCompanyPosts(companyId);
+      if (!isCurrentPostWorkspace() || generation !== postRefreshGeneration.current ||
+          revision !== contentPostsRevision.current) return false;
+      setContentPosts(confirmed);
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -1138,6 +1162,7 @@ export default function App() {
                       posts={contentPosts}
                       companyId={activeCompanyId || undefined}
                       onAddNewPost={handleAddNewPost}
+                      onRefreshPosts={handleRefreshContentPosts}
                       onPublishPost={handleConfirmedPostPublished}
                       onDeletePost={handleConfirmedPostDeleted}
                       onNavigate={setActiveTab}
@@ -1154,6 +1179,7 @@ export default function App() {
                       onUpdatePostStatus={handleConfirmedPostPublished}
                       onDeletePost={handleConfirmedPostDeleted}
                       onAddNewPost={handleAddNewPost}
+                      onRefreshPosts={handleRefreshContentPosts}
                     />
                   )}
 
@@ -1165,6 +1191,7 @@ export default function App() {
                       companyId={activeCompanyId || undefined}
                       onUpdateCampaigns={setCampaigns}
                       onAddNewPost={handleAddNewPost}
+                      onRefreshPosts={handleRefreshContentPosts}
                       onVerifyPost={(postId) => handlePublishPost(postId, true)}
                       onDeletePost={handleConfirmedPostDeleted}
                     />
