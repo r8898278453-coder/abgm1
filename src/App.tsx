@@ -262,11 +262,12 @@ export default function App() {
 
     try {
       // Prioritize live network request
-      const [payload, companyReviews, companyPosts, companyLeads] = await Promise.all([
+      const [payload, companyReviews, companyPosts, companyLeads, companyActions] = await Promise.all([
         fetchCompanyData(comp.id),
         fetchCompanyReviews(comp.id),
         fetchCompanyPosts(comp.id),
         fetchCompanyLeads(comp.id),
+        apiRequest<{ success: boolean; actions: AutonomousAction[] }>(`/api/autonomous/actions?companyId=${encodeURIComponent(comp.id)}`),
       ]);
 
       if (!isCurrent()) return;
@@ -275,7 +276,10 @@ export default function App() {
       const loadedKeywords = Array.isArray(payload?.keywords) ? payload.keywords : [];
       const loadedCompetitors = Array.isArray(payload?.competitors) ? payload.competitors : [];
       const loadedCampaigns = Array.isArray(payload?.campaigns) ? payload.campaigns : [];
-      const loadedActions = Array.isArray(payload?.autonomous_actions) ? payload.autonomous_actions : [];
+      if (!companyActions.success || !Array.isArray(companyActions.actions)) {
+        throw new Error('Autonomous action records were not confirmed.');
+      }
+      const loadedActions = companyActions.actions;
 
       const finalReviews = companyReviews;
       const finalPosts = companyPosts;
@@ -441,7 +445,6 @@ export default function App() {
         growth_score: growthScore,
         audit_items: auditItems,
         campaigns,
-        autonomous_actions: actions,
         knowledge_base: {
           documents: knowledgeDocs,
           faqs: knowledgeFaqs,
@@ -727,27 +730,35 @@ export default function App() {
     setKeywords(res.keywords);
   };
 
-  const handleApproveAction = (actionId: string) => {
-    const targetAction = actions.find((a) => a.id === actionId);
-    setActions((prev) =>
-      prev.map((a) => (a.id === actionId ? { ...a, status: 'approved' as const } : a))
-    );
+  // Execution is authoritative on the server. Never infer a review or post outcome
+  // from an action title or update an unrelated record by array position.
+  const autonomousCallbackGeneration = workspaceLoadGeneration.current;
+  const isCurrentAutonomousWorkspace = () =>
+    !!activeCompanyId && activeCompanyIdRef.current === activeCompanyId &&
+    workspaceLoadGeneration.current === autonomousCallbackGeneration;
 
-    // If review reply action, mark pending reviews as replied
-    if (targetAction && (targetAction.action.toLowerCase().includes('review') || targetAction.agent.includes('Review'))) {
-      setReviews((prev) =>
-        prev.map((r) =>
-          r.status === 'pending'
-            ? { ...r, status: 'replied', replyText: r.replyText || 'Thank you for choosing our services! We appreciate your trust.' }
-            : r
-        )
-      );
-    }
-    // If content action, promote scheduled post to published
-    if (targetAction && (targetAction.action.toLowerCase().includes('post') || targetAction.agent.includes('Content'))) {
-      setContentPosts((prev) =>
-        prev.map((p, idx) => (idx === 0 && p.status === 'scheduled' ? { ...p, status: 'published' } : p))
-      );
+  const handleApproveAction = async (_actionId: string) => {
+    const companyId = activeCompanyId;
+    if (!companyId || !isCurrentAutonomousWorkspace()) return;
+    try {
+      const [confirmedReviews, confirmedPosts, result] = await Promise.all([
+        fetchCompanyReviews(companyId),
+        fetchCompanyPosts(companyId),
+        apiRequest<{ success: boolean; actions: AutonomousAction[] }>(
+          `/api/autonomous/actions?companyId=${encodeURIComponent(companyId)}`
+        ),
+      ]);
+      if (!isCurrentAutonomousWorkspace()) return;
+      if (!result.success || !Array.isArray(result.actions)) {
+        throw new Error('Action records could not be confirmed.');
+      }
+      setReviews(confirmedReviews);
+      setContentPosts(confirmedPosts);
+      setActions(result.actions);
+    } catch {
+      if (isCurrentAutonomousWorkspace()) {
+        setPostActionError('Execution was reported by the server, but related records could not be refreshed. Reload the workspace to verify.');
+      }
     }
   };
 
@@ -1046,14 +1057,16 @@ export default function App() {
 
               {renderedTab === 'autonomous' && (
                 <AutonomousEngineView
+                  key={`autonomous:${activeCompanyId}:${workspaceLoadGeneration.current}`}
+                  companyId={activeCompanyId || undefined}
                   actions={actions}
                   isAutopilotOn={isAutopilotOn}
-                  setIsAutopilotOn={setIsAutopilotOn}
+                  setIsAutopilotOn={(value) => { if (isCurrentAutonomousWorkspace()) setIsAutopilotOn(value); }}
                   isEmergencyPaused={isEmergencyPaused}
-                  setIsEmergencyPaused={setIsEmergencyPaused}
+                  setIsEmergencyPaused={(value) => { if (isCurrentAutonomousWorkspace()) setIsEmergencyPaused(value); }}
                   onApproveAction={handleApproveAction}
                   approvalSettings={approvalSettings}
-                  onUpdateApprovalSettings={setApprovalSettings}
+                  onUpdateApprovalSettings={(value) => { if (isCurrentAutonomousWorkspace()) setApprovalSettings(value); }}
                 />
               )}
 
