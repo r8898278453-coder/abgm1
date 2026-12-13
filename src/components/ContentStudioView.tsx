@@ -40,6 +40,7 @@ import {
   createContentPostApi,
   updatePostStatusApi,
   publishContentPostApi,
+  reconcileContentPostApi,
   deleteContentPostApi,
   uploadCompanyAssetApi,
   fetchCompanyAssetsApi,
@@ -57,7 +58,7 @@ interface ContentStudioViewProps {
   posts: ContentPost[];
   companyId?: string;
   onAddNewPost: (post: ContentPost) => void;
-  onPublishPost?: (postId: string) => void;
+  onPublishPost?: (postId: string, status?: ContentPost['status']) => void;
   onDeletePost?: (postId: string) => void;
   onNavigate: (tab: any) => void;
   onUpdateBusiness?: (updated: BusinessProfile) => void;
@@ -595,40 +596,39 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   };
 
   const handlePublishPost = async (postId: string) => {
-    const previousPosts = [...localPosts];
-    // Optimistic status update: set to publishing while state machine executes
-    setLocalPosts((prev) =>
-      prev.map((p) => (p.id === postId ? { ...p, status: 'publishing' as const } : p))
-    );
+    const post = localPosts.find(p => p.id === postId);
+    if (!companyId || !post || isPublishingId || post.status === 'publishing' || post.status === 'published') return;
+    const reconcile = post.status === 'unknown';
     setIsPublishingId(postId);
     setPostActionError(null);
-
     try {
-      const resp = await publishContentPostApi(postId, companyId);
-      if (resp.success && resp.result?.overallStatus === 'PUBLISHED') {
-        setLocalPosts((prev) =>
-          prev.map((p) => (p.id === postId ? { ...p, status: 'published' as const } : p))
-        );
-        setScheduleSuccessToast(`✓ ${resp.result?.message || 'Post published and verified by provider.'}`);
+      const resp = reconcile
+        ? await reconcileContentPostApi(postId, companyId)
+        : await publishContentPostApi(postId, companyId);
+      const outcome = resp.result?.overallStatus;
+      const status = outcome === 'PUBLISHED' && resp.success ? 'published'
+        : outcome === 'FAILED' ? 'failed'
+        : outcome === 'UNKNOWN' ? 'unknown' : null;
+      if (status) {
+        setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status } : p));
+        onPublishPost?.(postId, status);
+      }
+      if (status === 'published') {
+        setScheduleSuccessToast(resp.result?.message || 'Publication verified by provider.');
         setTimeout(() => setScheduleSuccessToast(null), 4000);
-        onPublishPost?.(postId);
-      } else if (resp.result?.overallStatus === 'UNKNOWN') {
-        setLocalPosts((prev) =>
-          prev.map((p) => (p.id === postId ? { ...p, status: 'unknown' as const } : p))
-        );
-        setPostActionError(`⚠️ Provider state unknown: ${resp.result?.message || 'Network timeout while publishing'}`);
       } else {
-        const errorMsg = resp.result?.message || resp.error || 'Provider rejected publishing request';
-        setLocalPosts((prev) =>
-          prev.map((p) => (p.id === postId ? { ...p, status: 'failed' as const } : p))
-        );
-        setPostActionError(`Failed to publish post: ${errorMsg}`);
+        setPostActionError(resp.result?.message || resp.error || 'Publication not confirmed. Check provider status before retrying.');
+        if (!status && !reconcile && outcome !== 'IN_PROGRESS' && outcome !== 'SKIPPED_NOT_ELIGIBLE') {
+          setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'unknown' as const } : p));
+          onPublishPost?.(postId, 'unknown');
+        }
       }
     } catch (err: any) {
-      console.error('Failed to publish post:', err);
-      // Roll back
-      setLocalPosts(previousPosts);
-      setPostActionError(`Failed to publish post: ${err?.message || 'Server error'}. Status reverted.`);
+      setPostActionError(err?.message || 'Publishing status could not be confirmed.');
+      if (!reconcile) {
+        setLocalPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'unknown' as const } : p));
+        onPublishPost?.(postId, 'unknown');
+      }
     } finally {
       setIsPublishingId(null);
     }
@@ -936,14 +936,14 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
 
                     <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
                       <span className="text-[10px] text-slate-400 font-mono">ID: {post.id}</span>
-                      {post.status === 'scheduled' && (
+                      {(post.status === 'scheduled' || post.status === 'unknown') && (
                         <button
                           onClick={() => handlePublishPost(post.id)}
-                          disabled={isPublishingId === post.id}
+                          disabled={Boolean(isPublishingId) || !companyId}
                           className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 disabled:opacity-50"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>{isPublishingId === post.id ? 'Publishing...' : 'Publish to MySQL Now'}</span>
+                          <span>{isPublishingId === post.id ? (post.status === 'unknown' ? 'Checking...' : 'Publishing...') : post.status === 'unknown' ? 'Verify Status' : 'Publish Now'}</span>
                         </button>
                       )}
                     </div>
