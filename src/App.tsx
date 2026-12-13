@@ -678,9 +678,9 @@ export default function App() {
     !!activeCompanyId && activeCompanyIdRef.current === activeCompanyId &&
     workspaceLoadGeneration.current === postCallbackGeneration;
 
-  const handleConfirmedPostPublished = (postId: string) => {
+  const handleConfirmedPostPublished = (postId: string, status: ContentPost['status'] = 'published') => {
     if (!isCurrentPostWorkspace()) return;
-    setContentPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'published' as const } : p));
+    setContentPosts(prev => prev.map(p => p.id === postId ? { ...p, status } : p));
   };
 
   const handleConfirmedPostDeleted = (postId: string) => {
