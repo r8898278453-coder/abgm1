@@ -1317,9 +1317,12 @@ async function main() {
       .replace('(rows: DbExternalAdCampaign[])', '(rows)')
       .replace(/const toRecord = \(c: Omit<DbExternalAdCampaign,[^>]+>, old\?: DbExternalAdCampaign\): DbExternalAdCampaign/, 'const toRecord = (c, old)')
       .replaceAll(': any', '').replace('const result: DbExternalAdCampaign[]', 'const result')
-      .replace('(row: DbExternalAdCampaign)', '(row)');
-    const make = new Function('env', 'const {crypto,getDbPool,assertNotProductionFallback,inMemoryExternalAdCampaigns}=env;\n' +
-      code + '\nreturn commitExternalAdCampaignSnapshot;');
+      .replace('(row: DbExternalAdCampaign)', '(row)')
+      .replace('(previousStamp?: string)', '(previousStamp)')
+      .replace('export async function getCurrentExternalAdCampaigns(companyId: string, provider: string): Promise<DbExternalAdCampaign[]>', 'async function getCurrentExternalAdCampaigns(companyId, provider)')
+      .replace('row as DbExternalAdCampaign', 'row');
+    const make = new Function('env', 'const {crypto,getDbPool,assertNotProductionFallback,inMemoryExternalAdCampaigns,inMemoryAdSyncWatermarks}=env;\n' +
+      code + '\nreturn {fn:commitExternalAdCampaignSnapshot,read:getCurrentExternalAdCampaigns};');
     const oldStamp = '2026-10-01T00:00:00.000Z';
     const newStamp = '2026-10-02T00:00:00.000Z';
     const fixture = (id: string, stamp: string, spend: number) => ({
@@ -1332,12 +1335,25 @@ async function main() {
       const rows: any[] = [{ ...fixture('a', oldStamp, 10), id: 'existing', internal_campaign_id: 'internal-link' },
         { ...fixture('foreign', oldStamp, 20), company_id: 'c2', id: 'foreign' }];
       let staged: any[] = [];
+      const watermarks = new Map<string, any>();
+      let stagedWatermarks = new Map<string, any>();
+      let failWatermark = false;
+      const scope = (args: any[]) => JSON.stringify(args.slice(0, 2));
       let failId = '';
       let rollback = 0, commit = 0, release = 0, serial = 0;
       const connection = {
-        beginTransaction: async () => { staged = rows.map(r => ({ ...r })); },
+        beginTransaction: async () => { staged = rows.map(r => ({ ...r })); stagedWatermarks = new Map(watermarks); },
         query: async (q: string, args: any[]) => {
           if (q.startsWith('SELECT id FROM companies')) return [[{ id: args[0] }]];
+          if (q.startsWith('SELECT fetched_at FROM external_ad_sync_watermarks')) {
+            const w = stagedWatermarks.get(scope(args));
+            return [w ? [{ fetched_at: w.fetchedAt }] : []];
+          }
+          if (q.startsWith('INSERT INTO external_ad_sync_watermarks')) {
+            if (failWatermark) throw new Error('fixture watermark failure');
+            stagedWatermarks.set(scope(args), { fetchedAt: args[2], count: args[3] });
+            return [{ affectedRows: 1 }];
+          }
           if (q.startsWith('SELECT * FROM external_ad_campaigns')) return [staged.filter(r =>
             r.company_id === args[0] && r.provider === args[1] && (args.length < 3 || r.external_campaign_id === args[2]))];
           if (q.startsWith('INSERT INTO external_ad_campaigns')) {
@@ -1350,17 +1366,23 @@ async function main() {
           }
           throw new Error('Unexpected SQL');
         },
-        commit: async () => { rows.splice(0, rows.length, ...staged); commit++; },
+        commit: async () => { rows.splice(0, rows.length, ...staged); watermarks.clear(); for (const [k,v] of stagedWatermarks) watermarks.set(k,v); commit++; },
         rollback: async () => { rollback++; staged = []; },
         release: () => { release++; },
       };
-      const fn = make({ crypto: { randomUUID: () => 'fixture-' + (++serial) },
-        getDbPool: async () => sql ? { getConnection: async () => connection } : null,
-        assertNotProductionFallback: () => { if (sql) throw new Error('fallback'); }, inMemoryExternalAdCampaigns: rows });
-      return { rows, fn, fail: (id: string) => { failId = id; }, counts: () => [commit, rollback, release] };
+      const { fn, read } = make({ crypto: { randomUUID: () => 'fixture-' + (++serial) },
+        getDbPool: async () => sql ? { getConnection: async () => connection, query: async (_q: string, args: any[]) => {
+          const w = watermarks.get(scope(args));
+          if (!w) return [[]];
+          const matches = rows.filter(r => r.company_id === args[0] && r.provider === args[1] && r.fetched_at === w.fetchedAt);
+          return [(matches.length ? matches : [{ id: null }]).map(r => ({ ...r, snapshot_count: w.count, snapshot_at: w.fetchedAt }))];
+        } } : null,
+        assertNotProductionFallback: () => { if (sql) throw new Error('fallback'); }, inMemoryExternalAdCampaigns: rows, inMemoryAdSyncWatermarks: watermarks });
+      return { rows, fn, read, watermarks, failWatermark: () => { failWatermark = true; }, fail: (id: string) => { failId = id; }, counts: () => [commit, rollback, release] };
     };
     for (const sql of [false, true]) {
       const t = setup(sql);
+      assert.equal((await t.read('c1', 'meta_ads')).length, 0);
       const next = await t.fn('c1', 'meta_ads', newStamp, [fixture('a', newStamp, 100), fixture('b', newStamp, 50)]);
       assert.equal(next.length, 2);
       assert.equal(next[0].id, 'existing');
@@ -1370,6 +1392,22 @@ async function main() {
       await assert.rejects(() => t.fn('c1', 'meta_ads', newStamp, [fixture('a', newStamp, 1)]), /STALE_AD_SNAPSHOT/);
       await assert.rejects(() => t.fn('c1', 'meta_ads', newStamp, [{ ...fixture('a', newStamp, 1), company_id: 'c2' }]), /INVALID_AD_SNAPSHOT/);
       assert.equal(t.rows.find(r => r.id === 'existing').spend, 100);
+      assert.equal((await t.read('c1', 'meta_ads')).length, 2);
+      const emptyStamp = '2026-10-03T00:00:00.000Z';
+      assert.equal((await t.fn('c1', 'meta_ads', emptyStamp, [])).length, 0);
+      assert.equal((await t.read('c1', 'meta_ads')).length, 0);
+      assert.equal(t.rows.length, 3);
+      assert.equal(t.watermarks.get(JSON.stringify(['c1','meta_ads'])).count, 0);
+      await assert.rejects(() => t.fn('c1', 'meta_ads', newStamp, []), /STALE_AD_SNAPSHOT/);
+      await assert.rejects(() => t.fn('c1', 'meta_ads', emptyStamp, []), /STALE_AD_SNAPSHOT/);
+      const later = '2026-10-04T00:00:00.000Z';
+      await t.fn('c1', 'meta_ads', later, [fixture('b', later, 75)]);
+      const current = await t.read('c1', 'meta_ads');
+      assert.equal(current.length, 1);
+      assert.equal(current[0].external_campaign_id, 'b');
+      assert.equal(current[0].spend, 75);
+      t.watermarks.get(JSON.stringify(['c1','meta_ads'])).count = 2;
+      await assert.rejects(() => t.read('c1', 'meta_ads'), /AD_SNAPSHOT_COUNT_MISMATCH/);
     }
     const t = setup(true);
     t.fail('b');
@@ -1378,6 +1416,13 @@ async function main() {
     assert.equal(t.rows.length, 2);
     assert.deepEqual(t.counts(), [0, 1, 1]);
     assert.ok(code.includes('FOR UPDATE'));
+    const w = setup(true);
+    await w.fn('c1', 'meta_ads', newStamp, [fixture('a', newStamp, 100)]);
+    w.failWatermark();
+    const later = '2026-10-03T00:00:00.000Z';
+    await assert.rejects(() => w.fn('c1', 'meta_ads', later, [fixture('a', later, 999)]), /fixture watermark failure/);
+    assert.equal((await w.read('c1', 'meta_ads'))[0].spend, 100);
+    assert.equal(w.watermarks.get(JSON.stringify(['c1','meta_ads'])).fetchedAt, newStamp);
   });
 
   await runTest('Ad spend requires tenant credentials, INR evidence and comparable reporting windows', async () => {
