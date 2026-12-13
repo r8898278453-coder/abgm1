@@ -437,9 +437,24 @@ export const AuditView: React.FC<AuditViewProps> = ({
                   {item.title}
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {item.description || item.evidence}
+                  {item.evidence || item.description}
                 </p>
               </div>
+
+              {(item.requestedAt || item.lifecycleHistory?.length) ? (
+                <details className="text-xs text-slate-600 max-w-md">
+                  <summary className="cursor-pointer font-semibold">{item.status === 'REVERIFYING' ? 'Verification pending' : item.requestedAt && !item.resolved ? 'Action requested' : 'Evidence history'}</summary>
+                  <div className="mt-2 space-y-1.5">
+                    {item.lifecycleHistory?.map((event, index) => (
+                      <div key={index} className="border-l-2 border-slate-200 pl-2">
+                        <div className="font-semibold">{event.status.replaceAll('_', ' ')}</div>
+                        <div>{new Date(event.timestamp).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</div>
+                        <div>{event.evidence}</div>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
 
               {/* Action */}
               <div className="flex items-center gap-2 flex-shrink-0">
@@ -447,6 +462,11 @@ export const AuditView: React.FC<AuditViewProps> = ({
                   <span className="flex items-center gap-1.5 text-xs text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl">
                     <Check className="w-3.5 h-3.5" /> Verified condition
                   </span>
+                ) : item.status === 'REVERIFYING' ? (
+                  <button onClick={handleRescan} disabled={isScanning || !!fixingItemId || !companyId}
+                    className="text-xs font-bold text-indigo-700 border rounded-xl px-3 py-2 disabled:opacity-50">
+                    Verify again
+                  </button>
                 ) : (
                   <button
                     onClick={() => handleFix(item)}
@@ -458,7 +478,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
                     ) : (
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
-                    <span>{fixingItemId === item.id ? 'Fixing...' : item.actionText}</span>
+                    <span>{fixingItemId === item.id ? 'Requesting...' : item.requestedAt ? 'Request again' : item.actionText}</span>
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 )}
