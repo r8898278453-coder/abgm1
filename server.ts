@@ -96,6 +96,8 @@ import {
   recordAutonomousAuditLog,
   reconcileAutonomousWhatsAppDelivery,
   persistWhatsAppDeliveryReceipt,
+  isWhatsAppOptOut,
+  recordWhatsAppServiceEvidence,
   getCompanyPostsByCampaignId,
   enqueueJob,
   getJobsByCompany,
@@ -5389,6 +5391,20 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
             message.type === 'button' ? message.button?.text : '[' + String(message.type || 'Media') + ' message]';
           const textBody = typeof text === 'string' ? text.slice(0, 4000) : '';
           const leadId = 'lead_wa_' + key.slice(3, 55);
+          const inboundAt = typeof message.timestamp === 'string' && /^[0-9]+$/.test(message.timestamp)
+            ? Number(message.timestamp) : NaN;
+          const optedOut = isWhatsAppOptOut(textBody);
+          const validTime = Number.isSafeInteger(inboundAt) && inboundAt > 0 && inboundAt <= Math.floor(Date.now() / 1000);
+          if (optedOut || (validTime && message.type === 'text' && textBody.trim())) {
+            // A malformed timestamp cannot grant eligibility; a signed opt-out still blocks future sends.
+            await recordWhatsAppServiceEvidence(companyId, senderId, message.from, leadId,
+              validTime ? inboundAt : Math.floor(Date.now() / 1000), optedOut);
+          }
+          if (optedOut) {
+            await markWebhookEventProcessed(key, 'whatsapp_inbound_opt_out', companyId);
+            processed++;
+            continue;
+          }
           const intent = calculateMessageIntent(textBody, { service: 'WhatsApp Direct Inquiry', phone: message.from });
           let saved = await getLeadById(leadId);
           if (!saved) {
