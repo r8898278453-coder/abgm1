@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST
+
+### Fixed
+- Create-post schema retains selected workspace, publishing platforms, media, schedule and creative fields (`a2b49c2`).
+- Canonical content creation preserves selected platforms/time and validates tenant campaign ownership (`1553fe3`).
+- Client sends campaign identity and validates persisted workspace/campaign identity (`2da624d`).
+- Added schema regression cases (`5e4f73f`).
+- December publishing changes include Google OAuth text publication and receipt reconciliation, status verification UI, replay protection and explicit provider uncertainty handling (see IMPLEMENTATION_STATE.md).
+- Verification: 5/5 targeted mocked create-handler scenarios passed; new schema tests and full acceptance suite not executed. No release or deployment claimed.
+
 ## [1.36.0] - 2026-11-03
 ### Hostinger MySQL Migration Checksum Resolution, CORS Whitelist & Outage Fix (COMPLETED)
 - **Hostinger Preview Subdomain CORS Resolution (`server/security.ts`)**:
