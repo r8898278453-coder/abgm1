@@ -33,6 +33,7 @@ import {
 interface CalendarViewProps {
   posts: ContentPost[];
   companyId?: string;
+  onRefreshPosts?: () => Promise<boolean>;
   onNavigate: (tab: any) => void;
   onUpdatePostStatus?: (postId: string, status?: ContentPost['status']) => void;
   onDeletePost?: (postId: string) => void;
@@ -71,6 +72,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onUpdatePostStatus,
   onDeletePost,
   onAddNewPost,
+  onRefreshPosts,
 }) => {
   const [localPosts, setLocalPosts] = useState<ContentPost[]>(posts || []);
   const [selectedPlatform, setSelectedPlatform] = useState<'all' | 'google' | 'instagram' | 'whatsapp' | 'facebook'>('all');
@@ -127,6 +129,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     }
   };
 
+  const [refreshingPosts, setRefreshingPosts] = useState(false);
+  const refreshPostsInFlight = React.useRef(false);
+  const handleRefreshPosts = async () => {
+    if (!companyId || !onRefreshPosts || refreshPostsInFlight.current || isPlanning || isPublishingId || isDeletingId || schedulingPostId || editingDraft || savingDraft) return;
+    refreshPostsInFlight.current = true;
+    setRefreshingPosts(true);
+    try {
+      const ok = await onRefreshPosts();
+      setActionError(ok ? null : 'Post refresh not confirmed. Try again.');
+      if (ok) setPlanSuccessToast('Saved post records refreshed.');
+    } catch {
+      setActionError('Post refresh could not be confirmed.');
+    } finally {
+      refreshPostsInFlight.current = false;
+      setRefreshingPosts(false);
+    }
+  };
+
   const handleScheduleDraft = async (postId: string, target: 'scheduled' | 'draft') => {
     const post = localPosts.find(p => p.id === postId);
     if (!companyId || !post || schedulingInFlight.current || isPublishingId || isDeletingId) return;
@@ -162,7 +182,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         ? await reconcileContentPostApi(postId, companyId)
         : await publishContentPostApi(postId, companyId);
       const outcome = resp.result?.overallStatus;
-      const status = outcome === 'PUBLISHED' && resp.success ? 'published'
+      const status = (outcome === 'PUBLISHED' && resp.success) || (outcome === 'SKIPPED_ALREADY_PUBLISHED' && resp.result?.finalPostStatus === 'published') ? 'published'
         : outcome === 'FAILED' ? 'failed'
         : outcome === 'UNKNOWN' ? 'unknown' : null;
       if (status) {
@@ -279,7 +299,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {onRefreshPosts && (
+            <button type="button" onClick={() => { void handleRefreshPosts(); }}
+              disabled={!companyId || refreshingPosts || Boolean(isPlanning || isPublishingId || isDeletingId || schedulingPostId || editingDraft || savingDraft)}
+              className="flex items-center gap-1.5 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">
+              <RefreshCw className={`w-4 h-4 ${refreshingPosts ? 'animate-spin' : ''}`} />
+              {refreshingPosts ? 'Refreshing…' : 'Refresh Posts'}
+            </button>
+          )}
           <button
             onClick={() => onNavigate('content')}
             className="flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold px-3.5 py-2.5 rounded-xl transition shadow-xs"
