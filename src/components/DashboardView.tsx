@@ -27,7 +27,7 @@ interface DashboardViewProps {
   leads?: LeadItem[];
   onNavigate: (tab: any) => void;
   onQuickApproveReviews?: () => void;
-  onPublishPost?: (postId: string) => void;
+  onPublishPost?: (postId: string) => void | Promise<void>;
   unansweredReviews?: number;
   newLeadsCount?: number;
 }
@@ -72,7 +72,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const safeLeads = leads || [];
 
   const unanswered = safeReviews.filter((r) => !r.replied);
-  const pendingPost = safePosts.find((p) => p.status === 'scheduled' || p.status === 'draft');
+  const pendingPost = safePosts.find(p => p.status === 'unknown') || safePosts.find(p => p.status === 'scheduled' || p.status === 'draft');
+  const [checkingPost, setCheckingPost] = useState(false);
+  const handlePendingPost = async () => {
+    if (!pendingPost || !companyId || checkingPost) return;
+    setCheckingPost(true);
+    try { await onPublishPost(pendingPost.id); } finally { setCheckingPost(false); }
+  };
   const criticalAudit = safeAudit.filter((a) => a.severity === 'critical' && !a.resolved);
 
   // Dynamic calculations from verified state
@@ -338,7 +344,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 {pendingPost
-                  ? `Post "${pendingPost.title || 'Campaign Update'}" scheduled for ${pendingPost.scheduled_date || 'this week'}.`
+                  ? pendingPost.status === 'unknown'
+                    ? 'Provider publication is unconfirmed. Verify the existing post without publishing again.'
+                    : `Post "${pendingPost.title || 'Campaign Update'}" scheduled for ${pendingPost.scheduled_date || 'this week'}.`
                   : 'All scheduled campaigns are up to date. Generate new visual reels and local showcase posts.'}
               </p>
             </div>
@@ -346,10 +354,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {pendingPost ? (
                 <>
                   <button
-                    onClick={() => pendingPost && onPublishPost(pendingPost.id)}
+                    onClick={() => { void handlePendingPost(); }}
+                    disabled={checkingPost || !companyId}
                     className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition text-center shadow-xs"
                   >
-                    Publish Post
+                    {checkingPost ? 'Checking…' : pendingPost.status === 'unknown' ? 'Verify Status' : 'Publish Post'}
                   </button>
                   <button
                     onClick={() => onNavigate('content')}
