@@ -1,5 +1,14 @@
 # Gap Register
 
+## Audit and remediation evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | 214bae4, ff7f925, 71e22c1: fresh current-issue evaluation, atomic manual requests and UI synchronization | 5/5 mocked API and 4/4 mocked UI checks passed; full API/DB/browser acceptance pending |
+| GAP-P0-TRUTH | 4ee4106, 1049aa5, 603644e: verified integration and review evidence | 6/6 isolated engine checks passed; imported suite and provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Manual requests are not automated remediation; current issue snapshots do not retain a separate historical lifecycle ledger. No new original task or closure claimed.
+
 ## Content retry identity evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
