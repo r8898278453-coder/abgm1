@@ -2446,222 +2446,75 @@ app.delete('/api/companies/:id/competitors/:competitorId', async (req, res) => {
 
 // ---------------- EVIDENCE-BASED AUDIT ENGINE & ACTION REMEDIATION ---------------- //
 
-// GET /api/companies/:id/audit - Retrieve or evaluate evidence-based audit
+// All audit routes share the same evidence read. Failed reads are not empty datasets.
+async function readCurrentCompanyAudit(id: string) {
+  const company = await getCompanyById(id);
+  if (!company) throw new Error('AUDIT_COMPANY_NOT_FOUND');
+  const payload: any = (await getCompanyDataPayload(id)) || {};
+  const [reviews, contentPosts, leads, domains, rankObservations, integrations] = await Promise.all([
+    getCompanyReviews(id), getCompanyPosts(id), getAllLeads(id),
+    getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id),
+  ]);
+  const googlePlacesVerified = Boolean(company.google_place_id && integrations.some(i =>
+    ['google_business', 'google'].includes(i.provider) && i.status === 'verified' && i.credentials?.apiKey));
+  return generateEvidenceBasedAudit({
+    companyId: id, businessProfile: payload.business, reviews, contentPosts, leads,
+    rankObservations: rankObservations as any, googlePlacesVerified,
+    customDomainVerified: domains.some(d => d.status === 'active' && d.ssl_status === 'active' && Boolean(d.verified_at)),
+  });
+}
+
+function auditResponse(id: string, items: Awaited<ReturnType<typeof readCurrentCompanyAudit>>) {
+  return { success: true, companyId: id, auditItems: items,
+    totalIssues: items.filter(i => !i.resolved).length,
+    resolvedIssues: items.filter(i => i.resolved).length, timestamp: new Date().toISOString() };
+}
+
 app.get('/api/companies/:id/audit', async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
     const { id } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
-      return;
-    }
-
-    const authCheck = await verifyCompanyWorkspaceAccess(user, id);
-    if (!authCheck.authorized) {
-      res.status(authCheck.status).json({ success: false, error: authCheck.error });
-      return;
-    }
-
-    const payload: any = (await getCompanyDataPayload(id)) || {};
-    const [dbReviews, dbPosts, dbLeads, dbDomains, latestObs] = await Promise.all([
-      getCompanyReviews(id).catch(() => []),
-      getCompanyPosts(id).catch(() => []),
-      getAllLeads(id).catch(() => []),
-      getCustomDomainsByCompany(id).catch(() => []),
-      getLatestKeywordObservations(id).catch(() => []),
-    ]);
-
-    const isDomainVerified = dbDomains.some((d: any) => d.status === 'verified');
-
-    const auditItems = generateEvidenceBasedAudit({
-      companyId: id,
-      businessProfile: payload.business,
-      reviews: dbReviews,
-      contentPosts: dbPosts,
-      leads: dbLeads,
-      rankObservations: latestObs as any,
-      campaigns: payload.campaigns || [],
-      customDomainVerified: isDomainVerified,
-    });
-
-    // Check resolution states stored in company payload
-    const resolvedIds = new Set((payload.audit_items || []).filter((a: any) => a.resolved).map((a: any) => a.id));
-    const mergedItems = auditItems.map((item) => ({
-      ...item,
-      resolved: resolvedIds.has(item.id) || item.resolved,
-    }));
-
-    res.json({
-      success: true,
-      companyId: id,
-      auditItems: mergedItems,
-      totalIssues: mergedItems.filter((i) => !i.resolved).length,
-      resolvedIssues: mergedItems.filter((i) => i.resolved).length,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
+    const access = await verifyCompanyWorkspaceAccess(user, id);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    res.json(auditResponse(id, await readCurrentCompanyAudit(id)));
+  } catch { res.status(503).json({ success: false, error: 'Audit evidence could not be confirmed.' }); }
 });
 
-// POST /api/companies/:id/audit/scan - Run fresh evidence scan & persist to company workspace
 app.post('/api/companies/:id/audit/scan', async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
     const { id } = req.params;
-    const company = await getCompanyById(id);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company not found' });
-      return;
-    }
-
-    const authCheck = await verifyCompanyWorkspaceAccess(user, id);
-    if (!authCheck.authorized) {
-      res.status(authCheck.status).json({ success: false, error: authCheck.error });
-      return;
-    }
-
-    const payload: any = (await getCompanyDataPayload(id)) || {};
-    const [dbReviews, dbPosts, dbLeads, dbDomains, latestObs] = await Promise.all([
-      getCompanyReviews(id).catch(() => []),
-      getCompanyPosts(id).catch(() => []),
-      getAllLeads(id).catch(() => []),
-      getCustomDomainsByCompany(id).catch(() => []),
-      getLatestKeywordObservations(id).catch(() => []),
-    ]);
-
-    const isDomainVerified = dbDomains.some((d: any) => d.status === 'verified');
-
-    const auditItems = generateEvidenceBasedAudit({
-      companyId: id,
-      businessProfile: payload.business,
-      reviews: dbReviews,
-      contentPosts: dbPosts,
-      leads: dbLeads,
-      rankObservations: latestObs as any,
-      campaigns: payload.campaigns || [],
-      customDomainVerified: isDomainVerified,
-    });
-
-    // Merge previous manual resolutions
-    const resolvedIds = new Set((payload.audit_items || []).filter((a: any) => a.resolved).map((a: any) => a.id));
-    const mergedItems = auditItems.map((item) => ({
-      ...item,
-      resolved: resolvedIds.has(item.id) || item.resolved,
-    }));
-
-    payload.audit_items = mergedItems;
-    await saveCompanyDataPayload(id, payload);
-
-    res.json({
-      success: true,
-      companyId: id,
-      auditItems: mergedItems,
-      totalIssues: mergedItems.filter((i) => !i.resolved).length,
-      resolvedIssues: mergedItems.filter((i) => i.resolved).length,
-      message: `Fresh audit scan completed across all 6 evidence pillars. Found ${mergedItems.length} audited items.`,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
+    const access = await verifyCompanyWorkspaceAccess(user, id);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const items = await readCurrentCompanyAudit(id);
+    const saved = await mutateCompanyDataPayload(id, current => ({ ...current, audit_items: items }));
+    if (!saved) throw new Error('AUDIT_SAVE_UNCONFIRMED');
+    res.json(auditResponse(id, items));
+  } catch { res.status(503).json({ success: false, error: 'Audit scan or persistence could not be confirmed.' }); }
 });
 
-// POST /api/companies/:id/audit/:auditId/resolve - Mark audit issue resolved with audit trail or execute remediation
+// Request remediation only for a current issue; a request is not proof of a fix.
 app.post('/api/companies/:id/audit/:auditId/resolve', async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
     const { id, auditId } = req.params;
-    const authCheck = await verifyCompanyWorkspaceAccess(user, id);
-    if (!authCheck.authorized) {
-      res.status(authCheck.status).json({ success: false, error: authCheck.error });
-      return;
-    }
-
-    const payload: any = (await getCompanyDataPayload(id)) || {};
-    if (!Array.isArray(payload.audit_items)) {
-      payload.audit_items = [];
-    }
-
-    const action = req.body?.action || 'resolve';
-    const existingIndex = payload.audit_items.findIndex((a: any) => a.id === auditId);
-    let auditItem = existingIndex >= 0 ? payload.audit_items[existingIndex] : null;
-
-    let lifecycleStatus = 'MANUAL_ACTION_REQUIRED';
-    let remediationExecuted = false;
-    let remediationMessage = 'This issue requires configuration changes or manual customer interaction.';
-
-    // Check if manual action is required for this issue
-    if (
-      auditId.includes('aud_gmb_unlinked') ||
-      auditId.includes('aud_website_missing') ||
-      auditId.includes('aud_reviews_low_rating') ||
-      auditId.includes('aud_seo_perimeter_drop')
-    ) {
-      lifecycleStatus = 'MANUAL_ACTION_REQUIRED';
-      remediationMessage = 'This issue requires configuration changes or manual customer interaction. Navigate to the relevant tab to complete setup.';
-    } else if (action === 'remediate' && auditId.includes('aud_reviews_unreplied')) {
-      // Execute local remediation for unreplied reviews
-      const reviews = await getCompanyReviews(id);
-      const unreplied = reviews.filter((r) => !r.replied && (!r.reply_text || r.reply_text.trim().length === 0));
-      for (const rev of unreplied) {
-        await updateReviewReply(rev.id, 'Thank you for your feedback! We appreciate your support.', id, 'LOCAL_ONLY');
-      }
-      remediationExecuted = true;
-      const gmbIntegration = await getCompanyIntegration(id, 'google_business');
-      if (gmbIntegration?.status === 'connected' && gmbIntegration?.credentials?.apiKey) {
-        lifecycleStatus = 'PROVIDER_PENDING';
-        remediationMessage = `Local draft replies saved for ${unreplied.length} reviews. Awaiting Google Business Profile provider sync verification.`;
-      } else {
-        lifecycleStatus = 'MANUAL_ACTION_REQUIRED';
-        remediationMessage = `Local draft replies saved for ${unreplied.length} reviews. Google Business Profile is not connected; manual publish to Google Maps required.`;
-      }
-    }
-
-    const updatedEntry = {
-      ...(auditItem || { id: auditId }),
-      resolved: lifecycleStatus === 'RESOLVED',
-      status: lifecycleStatus,
-      remediationExecuted,
-      resolvedAt: lifecycleStatus === 'RESOLVED' ? new Date().toISOString() : null,
-      resolvedBy: user.email || user.id,
-    };
-
-    if (existingIndex >= 0) {
-      payload.audit_items[existingIndex] = updatedEntry;
-    } else {
-      payload.audit_items.push(updatedEntry);
-    }
-
-    await saveCompanyDataPayload(id, payload);
-
-    res.json({
-      success: true,
-      message: remediationMessage,
-      auditId,
-      status: lifecycleStatus,
-      remediationExecuted,
-      auditItem: updatedEntry,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
+    const access = await verifyCompanyWorkspaceAccess(user, id);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const items = await readCurrentCompanyAudit(id);
+    const issue = items.find(item => item.id === auditId && !item.resolved);
+    if (!issue) { res.status(409).json({ success: false, error: 'Issue is no longer current. Run a fresh audit.' }); return; }
+    const updatedEntry = { ...issue, status: 'MANUAL_ACTION_REQUIRED', resolved: false,
+      remediationExecuted: false, requestedAt: new Date().toISOString(), requestedBy: user.email || user.id };
+    const updatedItems = items.map(item => item.id === auditId ? updatedEntry : item);
+    const saved = await mutateCompanyDataPayload(id, current => ({ ...current, audit_items: updatedItems }));
+    if (!saved) throw new Error('AUDIT_SAVE_UNCONFIRMED');
+    res.json({ ...auditResponse(id, items), auditItems: updatedItems, auditId,
+      status: updatedEntry.status, remediationExecuted: false, auditItem: updatedEntry,
+      message: 'Action requested. Complete the recommended work and run a fresh audit to verify the outcome.' });
+  } catch { res.status(503).json({ success: false, error: 'Audit remediation request could not be confirmed.' }); }
 });
 
 // ---------------- INTEGRATIONS MANAGEMENT & LIVE CREDENTIAL VERIFICATION ---------------- //
