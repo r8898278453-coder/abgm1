@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Content Studio confirmed saves (acceptance pending)
+
+- Content Studio scheduling now adds only confirmed scheduled records, requires workspace identity, validates caption, prevents overlapping saves within the view, and preserves existing records on an unconfirmed response (a8f9e3c).
+- Database and canonical creation API preserve absent media rather than inserting a stock image; frontend mapping no longer substitutes missing image or unconfirmed requested video (c07a661, fc4cee3, df4d107).
+- Permanent confirmed-save regression cases added (ea70579). Executed 10/10 isolated checks against extracted committed functions: eight save-handler scenarios and two saved-media mapping scenarios, with mocked dependencies.
+- Explicitly selected or pre-populated Studio stock media can still be saved. Existing historical stock media is unchanged. View-local save exclusion is not durable request idempotency. Full build, imported test suite, real MySQL and browser acceptance pending.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-002 and GAP-P2-E2E-SYNC evidence updated; no task closure claimed.
+
 ## 2026-12-14 IST — Campaign binding transaction checkpoint (acceptance pending)
 
 - Content creation and campaign deletion now acquire the same tenant-scoped campaign parent row lock inside MySQL transactions. Creation validates campaign existence at the persistence boundary, confirms insertion and commits; deletion checks linked content after locking the parent. Both roll back and release connections on error. In-memory creation checks tenant campaign identity. Failed content insertion no longer falls back to an in-memory success after a database error (360a4ee).
