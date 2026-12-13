@@ -1690,6 +1690,26 @@ export async function getCompanyById(companyId: string): Promise<DbCompany | nul
   return inMemoryCompanies.find((c) => c.id === companyId) || null;
 }
 
+/** Persist the workspace kill switch before reporting a successful change. */
+export async function setCompanyAutopilotEnabled(companyId: string, enabled: boolean): Promise<boolean | null> {
+  try {
+    const db = await getDbPool();
+    if (db) {
+      await db.query('UPDATE companies SET autopilot_enabled = ? WHERE id = ?', [enabled ? 1 : 0, companyId]);
+      const [rows]: any = await db.query('SELECT autopilot_enabled FROM companies WHERE id = ? LIMIT 1', [companyId]);
+      return rows.length ? Boolean(rows[0].autopilot_enabled) : null;
+    }
+  } catch (err: any) {
+    handleDbError('setCompanyAutopilotEnabled', err);
+    throw err;
+  }
+  assertNotProductionFallback('setCompanyAutopilotEnabled');
+  const company = inMemoryCompanies.find(c => c.id === companyId);
+  if (!company) return null;
+  company.autopilot_enabled = enabled;
+  return enabled;
+}
+
 export async function createCompany(data: {
   id?: string;
   user_id: string;
