@@ -228,9 +228,11 @@ export async function runAutonomousCycle(
   }
 
   // --- TRIGGER B: Uncontacted High-Intent CRM Leads ---
-  const newHighIntentLeads = leads.filter(
-    (l) => l.stage === 'new' && l.intent_score >= 80 && l.phone && l.phone.trim().length > 0
-  );
+  const existingActions = await getAutonomousActionsByCompany(companyId);
+  const alreadyRecommendedLeads = new Set(existingActions.filter(a => a.company_id === companyId &&
+    a.action_type === 'send_whatsapp' && a.approval_status !== 'rejected').map(a => a.payload?.leadId));
+  const newHighIntentLeads = leads.filter(l => l.company_id === companyId && l.stage === 'new' &&
+    l.intent_score >= 80 && normalizeAutonomousRecipient(l.phone) !== null && !alreadyRecommendedLeads.has(l.id));
 
   for (const lead of newHighIntentLeads.slice(0, 2)) {
     const risk: 'low' | 'medium' | 'high' = 'medium'; // Outbound messaging is medium risk
@@ -473,6 +475,44 @@ export async function executeVerifiedMetaCampaignStatusChange(action: DbAutonomo
   } };
 }
 
+// Do not infer a country code or accept an arbitrary outbound recipient.
+export function normalizeAutonomousRecipient(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\+?[0-9 ()-]+$/.test(value)) return null;
+  const digits = value.replace(/[^0-9]/g, '');
+  return /^[1-9][0-9]{10,14}$/.test(digits) ? digits : null;
+}
+
+export async function dispatchApprovedLeadFollowup(action: DbAutonomousAction) {
+  const blocked = (code: string, message: string) => ({ status: 'BLOCKED' as const, code, message });
+  const { leadId, recipientPhone, message } = action.payload || {};
+  if (action.approval_status !== 'approved') return blocked('BLOCKED_APPROVAL_REQUIRED', 'WhatsApp follow-up requires explicit approval.');
+  const recipient = normalizeAutonomousRecipient(recipientPhone);
+  if (typeof leadId !== 'string' || !leadId.trim() || !recipient || typeof message !== 'string' ||
+      !message.trim() || message.length > 4096 || action.source_evidence?.source !== 'leads_crm' ||
+      !Array.isArray(action.source_evidence?.evidence_ids) || !action.source_evidence.evidence_ids.includes(leadId)) {
+    return blocked('BLOCKED_LEAD_EVIDENCE_INVALID', 'Approved lead, recipient and message evidence are required.');
+  }
+  const lead = (await getAllLeads(action.company_id)).find(l => l.id === leadId && l.company_id === action.company_id);
+  if (!lead || lead.stage !== 'new' || normalizeAutonomousRecipient(lead.phone) !== recipient) {
+    return blocked('BLOCKED_LEAD_EVIDENCE_CHANGED', 'Lead ownership, stage or recipient changed since recommendation.');
+  }
+  const creds = await resolveWhatsAppCredentials(action.company_id);
+  if (!creds.configured || !/^[0-9]+$/.test(creds.phoneNumberId)) {
+    return blocked('BLOCKED_PROVIDER_NOT_CONFIGURED', 'Company WhatsApp Cloud API credentials are not configured.');
+  }
+  const company = await getCompanyById(action.company_id);
+  if (!company?.autopilot_enabled || isGlobalEmergencyStopActive()) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
+  const response = await sendWhatsAppCloudMessage(creds, { to: recipient, message, companyId: action.company_id });
+  if (response.success !== true || typeof response.messageId !== 'string' || !response.messageId.trim()) {
+    throw new Error('WHATSAPP_DISPATCH_NOT_CONFIRMED');
+  }
+  // Provider acceptance is not a delivery receipt or evidence of conversion.
+  return { status: 'EXECUTED' as const, providerResponse: {
+    provider: 'meta_whatsapp_cloud_api', leadId, messageId: response.messageId,
+    dispatchStatus: 'ACCEPTED', deliveryStatus: 'UNCONFIRMED', verified: true,
+  } };
+}
+
 export interface ExecutionResult {
   actionId: string;
   companyId: string;
@@ -635,12 +675,14 @@ export async function executeAutonomousAction(
   try {
     if (action.action_type === 'review_reply') {
       const { reviewId, replyText, externalReviewId } = action.payload || {};
-      if (!reviewId || !replyText) {
+      if (typeof reviewId !== 'string' || !reviewId.trim() || typeof replyText !== 'string' || !replyText.trim()) {
         throw new Error('Invalid review reply payload: reviewId and replyText are required');
       }
 
-      const targetReview = (await getCompanyReviews(action.company_id)).find(review => review.id === reviewId);
+      const targetReview = (await getCompanyReviews(action.company_id)).find(review => review.id === reviewId && review.company_id === action.company_id);
       if (!targetReview) throw new Error('Review does not belong to the action workspace.');
+      if (targetReview.replied || targetReview.reply_text?.trim()) throw new Error('REVIEW_ALREADY_REPLIED');
+      if (externalReviewId && externalReviewId !== targetReview.external_review_id) throw new Error('REVIEW_PROVIDER_ID_MISMATCH');
 
       let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' = 'LOCAL_ONLY';
       let liveGoogleSync = false;
@@ -652,9 +694,10 @@ export async function executeAutonomousAction(
       const accountId = gmbIntegration?.credentials?.accountId;
       const locationId = gmbIntegration?.credentials?.locationId;
 
-      if (oauthToken && accountId && locationId && externalReviewId) {
+      const providerReviewId = targetReview.provenance_status === 'GOOGLE_VERIFIED' ? targetReview.external_review_id : null;
+      if (oauthToken && accountId && locationId && providerReviewId) {
         try {
-          const gmbUrl = `https://mybusiness.googleapis.com/v4/${encodeURIComponent(accountId)}/${encodeURIComponent(locationId)}/reviews/${encodeURIComponent(externalReviewId)}/reply`;
+          const gmbUrl = `https://mybusiness.googleapis.com/v4/${encodeURIComponent(accountId)}/${encodeURIComponent(locationId)}/reviews/${encodeURIComponent(providerReviewId)}/reply`;
           const gmbRes = await fetch(gmbUrl, {
             method: 'PUT',
             headers: {
@@ -662,23 +705,22 @@ export async function executeAutonomousAction(
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({ comment: replyText }),
-            signal: AbortSignal.timeout(6000),
+            redirect: 'error', signal: AbortSignal.timeout(6000),
           });
           if (gmbRes.ok) {
             replyStatus = 'GOOGLE_PUBLISHED';
             liveGoogleSync = true;
           } else {
             const errData = await gmbRes.json().catch(() => ({}));
-            googleError = errData?.error?.message || `Google API returned HTTP ${gmbRes.status}`;
-            replyStatus = 'LOCAL_ONLY';
+            googleError = `Google API returned HTTP ${gmbRes.status}`;
+            throw new Error('GOOGLE_REPLY_NOT_CONFIRMED');
           }
         } catch (apiErr: any) {
-          googleError = apiErr?.message || 'Google API network timeout';
-          replyStatus = 'LOCAL_ONLY';
+          throw new Error('GOOGLE_REPLY_NOT_CONFIRMED');
         }
       }
 
-      const updated = await updateReviewReply(reviewId, replyText, action.company_id, replyStatus);
+      const updated = await updateReviewReply(reviewId, replyText.trim(), action.company_id, replyStatus);
       if (!updated) {
         throw new Error('Review record not found or reply update failed in database');
       }
@@ -728,85 +770,43 @@ export async function executeAutonomousAction(
         status: 'EXECUTED',
         verificationState: 'verified',
         code: 'EXECUTION_SUCCESS',
-        message: 'Owner review reply successfully posted and verified in database.',
+        message: liveGoogleSync ? 'Google reply accepted and recorded in CRM.' : 'Review reply saved locally only; not published to Google.',
         providerResponse: providerResp,
-        affectedMetric: 'Reputation & Review Response Rate',
-        measuredDelta: '+1 Verified Review Reply',
+        affectedMetric: liveGoogleSync ? 'Google reply acceptance' : 'Local CRM reply record',
       };
     } else if (action.action_type === 'send_whatsapp') {
-      const { recipientPhone, message } = action.payload || {};
-      const creds = await resolveWhatsAppCredentials(action.company_id);
-
-      // Provider Availability Check
-      if (!creds.configured) {
-        await updateAutonomousAction(actionId, {
-          execution_state: 'blocked',
-          verification_state: 'unavailable',
-          error: 'WhatsApp Cloud API credentials not configured.',
-        });
+      const result = await dispatchApprovedLeadFollowup(action);
+      const expected = { ...action, execution_state: 'executing' as const };
+      if (result.status === 'BLOCKED') {
+        const saved = await updateAutonomousAction(actionId, {
+          execution_state: 'blocked', verification_state: 'unavailable', error: result.message,
+        }, expected);
+        if (!saved) throw new Error('WHATSAPP_ACTION_STATE_NOT_CONFIRMED');
         return {
-          actionId,
-          companyId: action.company_id,
-          lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-          status: 'BLOCKED',
-          verificationState: 'unavailable',
-          code: 'BLOCKED_PROVIDER_NOT_CONFIGURED',
-          message: 'WhatsApp Cloud API credentials are not configured in Integrations.',
+          actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+          status: 'BLOCKED', verificationState: 'unavailable', code: result.code, message: result.message,
         };
       }
-
-      const waRes = await sendWhatsAppCloudMessage(creds, {
-        to: recipientPhone,
-        message,
-        companyId: action.company_id,
-      });
-
-      if (!waRes.success || !waRes.messageId) {
-        throw new Error(waRes.error || 'Meta WhatsApp Cloud API rejected message dispatch');
+      const providerResp = result.providerResponse;
+      const saved = await updateAutonomousAction(actionId, {
+        execution_state: 'executed', verification_state: 'verified',
+        provider_response: providerResp, executed_at: new Date().toISOString(), error: null,
+      }, expected);
+      if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
+        throw new Error('WHATSAPP_ACTION_STATE_NOT_CONFIRMED');
       }
-
-      const providerResp = {
-        provider: 'meta_whatsapp_cloud_api',
-        messageId: waRes.messageId,
-        recipient: recipientPhone,
-        verified: true,
-      };
-
-      await updateAutonomousAction(actionId, {
-        execution_state: 'executed',
-        verification_state: 'verified',
-        provider_response: providerResp,
-        executed_at: nowIso,
-        error: null,
-      });
-
-      if (action.recommendation_id) {
-        await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-      }
-
-      // Gate 8: Audit Log
+      if (action.recommendation_id) await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
       await recordAutonomousAuditLog({
-        company_id: action.company_id,
-        action_id: actionId,
+        company_id: action.company_id, action_id: actionId,
         actor: context?.actor || context?.userId || 'autonomous-engine',
         event_type: 'ACTION_EXECUTED_VERIFIED',
-        details: {
-          actionType: action.action_type,
-          providerResponse: providerResp,
-        },
+        details: { actionType: action.action_type, providerResponse: providerResp },
       });
-
       return {
-        actionId,
-        companyId: action.company_id,
-        lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-        status: 'EXECUTED',
-        verificationState: 'verified',
-        code: 'EXECUTION_SUCCESS',
-        message: `WhatsApp message dispatched and verified by Meta Cloud API (ID: ${waRes.messageId}).`,
-        providerResponse: providerResp,
-        affectedMetric: 'Lead Conversion Speed',
-        measuredDelta: 'Follow-up dispatched in < 2 hrs',
+        actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+        status: 'EXECUTED', verificationState: 'verified', code: 'EXECUTION_SUCCESS',
+        message: 'WhatsApp dispatch accepted by Meta; delivery and conversion remain unconfirmed.',
+        providerResponse: providerResp, affectedMetric: 'WhatsApp dispatch acceptance',
       };
     } else if (action.action_type === 'publish_post') {
       const payload = action.payload || {};
