@@ -4915,9 +4915,11 @@ export async function createAutonomousRecommendation(
           fullRec.created_at,
         ]
       );
+      return fullRec;
     }
   } catch (err: any) {
     handleDbError('createAutonomousRecommendation', err);
+    throw err;
   }
 
   assertNotProductionFallback('createAutonomousRecommendation');
@@ -4936,8 +4938,7 @@ export async function getAutonomousRecommendationsByCompany(
         'SELECT * FROM autonomous_recommendations WHERE company_id = ? ORDER BY created_at DESC LIMIT ?',
         [companyId, limit]
       );
-      if (rows && rows.length > 0) {
-        return rows.map((r: any) => ({
+      return rows.map((r: any) => ({
           id: r.id,
           company_id: r.company_id,
           observation: r.observation,
@@ -4954,10 +4955,10 @@ export async function getAutonomousRecommendationsByCompany(
           status: r.status,
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
         }));
-      }
     }
   } catch (err: any) {
     handleDbError('getAutonomousRecommendationsByCompany', err);
+    throw err;
   }
 
   assertNotProductionFallback('getAutonomousRecommendationsByCompany');
@@ -4973,10 +4974,12 @@ export async function updateAutonomousRecommendationStatus(
   try {
     const db = await getDbPool();
     if (db) {
-      await db.query('UPDATE autonomous_recommendations SET status = ? WHERE id = ?', [status, id]);
+      const [result]: any = await db.query('UPDATE autonomous_recommendations SET status = ? WHERE id = ?', [status, id]);
+      return result.affectedRows > 0;
     }
   } catch (err: any) {
     handleDbError('updateAutonomousRecommendationStatus', err);
+    throw err;
   }
 
   assertNotProductionFallback('updateAutonomousRecommendationStatus');
@@ -5032,9 +5035,11 @@ export async function createAutonomousAction(
           fullAction.created_at,
         ]
       );
+      return fullAction;
     }
   } catch (err: any) {
     handleDbError('createAutonomousAction', err);
+    throw err;
   }
 
   assertNotProductionFallback('createAutonomousAction');
@@ -5053,8 +5058,7 @@ export async function getAutonomousActionsByCompany(
         'SELECT * FROM autonomous_actions WHERE company_id = ? ORDER BY created_at DESC LIMIT ?',
         [companyId, limit]
       );
-      if (rows && rows.length > 0) {
-        return rows.map((r: any) => ({
+      return rows.map((r: any) => ({
           id: r.id,
           company_id: r.company_id,
           recommendation_id: r.recommendation_id,
@@ -5069,10 +5073,10 @@ export async function getAutonomousActionsByCompany(
           executed_at: r.executed_at,
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
         }));
-      }
     }
   } catch (err: any) {
     handleDbError('getAutonomousActionsByCompany', err);
+    throw err;
   }
 
   assertNotProductionFallback('getAutonomousActionsByCompany');
@@ -5104,9 +5108,11 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
         };
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getAutonomousActionById', err);
+    throw err;
   }
 
   assertNotProductionFallback('getAutonomousActionById');
@@ -5115,7 +5121,8 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
 
 export async function updateAutonomousAction(
   id: string,
-  updates: Partial<DbAutonomousAction>
+  updates: Partial<DbAutonomousAction>,
+  expected?: Pick<DbAutonomousAction, 'company_id' | 'approval_status' | 'execution_state'>
 ): Promise<DbAutonomousAction | null> {
   try {
     const db = await getDbPool();
@@ -5150,18 +5157,27 @@ export async function updateAutonomousAction(
 
       if (setClauses.length > 0) {
         values.push(id);
-        await db.query(`UPDATE autonomous_actions SET ${setClauses.join(', ')} WHERE id = ?`, values);
+        let where = 'id = ?';
+        if (expected) {
+          where += ' AND company_id = ? AND approval_status = ? AND execution_state = ?';
+          values.push(expected.company_id, expected.approval_status, expected.execution_state);
+        }
+        const [result]: any = await db.query(`UPDATE autonomous_actions SET ${setClauses.join(', ')} WHERE ${where}`, values);
+        if (!result.affectedRows) return null;
       }
+      return await getAutonomousActionById(id);
     }
   } catch (err: any) {
     handleDbError('updateAutonomousAction', err);
+    throw err;
   }
 
   assertNotProductionFallback('updateAutonomousAction');
   const inMem = inMemoryAutonomousActions.find((a) => a.id === id);
   if (inMem) {
+    if (expected && (inMem.company_id !== expected.company_id || inMem.approval_status !== expected.approval_status || inMem.execution_state !== expected.execution_state)) return null;
     Object.assign(inMem, updates);
-    return inMem;
+    return { ...inMem };
   }
   return null;
 }
@@ -5197,9 +5213,11 @@ export async function recordAutonomousAuditLog(
           fullLog.timestamp,
         ]
       );
+      return fullLog;
     }
   } catch (err: any) {
     handleDbError('recordAutonomousAuditLog', err);
+    throw err;
   }
 
   assertNotProductionFallback('recordAutonomousAuditLog');
@@ -5218,8 +5236,7 @@ export async function getAutonomousAuditLogsByCompany(
         'SELECT * FROM autonomous_audit_logs WHERE company_id = ? ORDER BY timestamp DESC LIMIT ?',
         [companyId, limit]
       );
-      if (rows && rows.length > 0) {
-        return rows.map((r: any) => ({
+      return rows.map((r: any) => ({
           id: r.id,
           company_id: r.company_id,
           action_id: r.action_id,
@@ -5228,10 +5245,10 @@ export async function getAutonomousAuditLogsByCompany(
           details: typeof r.details === 'string' ? JSON.parse(r.details) : r.details,
           timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
         }));
-      }
     }
   } catch (err: any) {
     handleDbError('getAutonomousAuditLogsByCompany', err);
+    throw err;
   }
 
   assertNotProductionFallback('getAutonomousAuditLogsByCompany');
