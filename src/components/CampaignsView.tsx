@@ -596,7 +596,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             </div>
           ) : externalCampaigns.length === 0 ? (
             <div className="p-8 text-center bg-white rounded-3xl border border-slate-200 space-y-3">
-              <p className="text-xs text-slate-500 font-medium">No external ad campaigns synced yet.</p>
+              <p className="text-xs text-slate-500 font-medium">No campaigns in the current confirmed snapshot. Sync to check provider records.</p>
               <p className="text-[11px] text-slate-400 max-w-md mx-auto">
                 Connect your Meta Marketing API credentials under Integrations, or click the button below to sync live campaign telemetry.
               </p>
@@ -1008,7 +1008,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             <div className="space-y-3 text-xs">
               <label className="font-bold text-slate-700 block">Select Synced External Ad Campaign</label>
               {externalCampaigns.length === 0 ? (
-                <p className="text-slate-400 italic">No external ad campaigns available. Please sync via Meta Ads first.</p>
+                <p className="text-slate-400 italic">No current confirmed campaigns available. Sync via Meta Ads first.</p>
               ) : (
                 <select
                   value={selectedExternalId}
