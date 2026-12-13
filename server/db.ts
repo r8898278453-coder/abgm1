@@ -2533,21 +2533,20 @@ export async function updateReviewReply(
   try {
     const db = await getDbPool();
     if (db) {
-      if (companyId) {
-        await db.query(
-          'UPDATE reviews SET replied = 1, reply_text = ?, reply_date = ?, reply_status = ? WHERE id = ? AND company_id = ?',
-          [replyText, replyDate, replyStatus, reviewId, companyId]
-        );
-      } else {
-        await db.query(
-          'UPDATE reviews SET replied = 1, reply_text = ?, reply_date = ?, reply_status = ? WHERE id = ?',
-          [replyText, replyDate, replyStatus, reviewId]
-        );
-      }
-      return true;
+      const scope = companyId ? ' AND company_id = ?' : '';
+      const scopeParams = companyId ? [companyId] : [];
+      const [write] = await db.query<mysql.ResultSetHeader>(
+        'UPDATE reviews SET replied = 1, reply_text = ?, reply_date = ?, reply_status = ? WHERE id = ?' + scope,
+        [replyText, replyDate, replyStatus, reviewId, ...scopeParams]);
+      if (write.affectedRows === 1) return true;
+      const [rows]: any = await db.query(
+        'SELECT id FROM reviews WHERE id = ?' + scope + ' AND replied = 1 AND reply_text = ? AND reply_status = ? LIMIT 1',
+        [reviewId, ...scopeParams, replyText, replyStatus]);
+      return rows.length === 1;
     }
   } catch (err: any) {
     handleDbError('updateReviewReply', err);
+    throw err;
   }
 
   assertNotProductionFallback('updateReviewReply');
