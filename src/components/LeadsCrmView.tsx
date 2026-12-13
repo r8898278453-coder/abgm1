@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Contact2,
   Sparkles,
@@ -45,6 +45,12 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
   const [dispatchNotice, setDispatchNotice] = useState<string | null>(null);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
   const [isUpdatingStage, setIsUpdatingStage] = useState(false);
+  const operation = useRef<string | null>(null);
+  const mounted = useRef(false);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   React.useEffect(() => {
     if ((!selectedLead || !leads.some((l) => l.id === selectedLead.id)) && leads.length > 0) {
@@ -78,21 +84,27 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
   const stages: LeadItem['stage'][] = ['new', 'contacted', 'qualified', 'opportunity', 'quotation', 'won', 'lost'];
 
   const handleSelectLead = (lead: LeadItem) => {
+    if (operation.current) return;
     setSelectedLead(lead);
     setReplyDraft(lead.aiSuggestedReply || '');
+    setIsPaymentModalOpen(false);
     setGeneratedPaymentLink(null);
   };
 
   const changeStage = async (leadId: string, stage: LeadItem['stage']) => {
+    if (!companyId || !mounted.current || operation.current) return;
+    operation.current = 'stage';
     setIsUpdatingStage(true);
     setDispatchError(null);
     try {
       await onUpdateLeadStage(leadId, stage);
+      if (!mounted.current) return;
       setSelectedLead(prev => prev?.id === leadId ? { ...prev, stage } : prev);
     } catch (err: any) {
       setDispatchError(err?.message || 'Lead stage update failed.');
     } finally {
-      setIsUpdatingStage(false);
+      operation.current = null;
+      if (mounted.current) setIsUpdatingStage(false);
     }
   };
 
@@ -100,29 +112,35 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
     let cleanPhone = (lead.phone || '').replace(/[^0-9]/g, '');
     if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
     const messageText = replyDraft || lead.aiSuggestedReply || '';
-    if (!cleanPhone || !messageText.trim() || !companyId) return;
+    if (!cleanPhone || !messageText.trim() || !companyId || !mounted.current || operation.current) return;
+    operation.current = 'whatsapp';
     setIsSendingWhatsApp(true);
     setDispatchNotice(null);
     setDispatchError(null);
     try {
       const res = await sendWhatsAppMessageApi({ to: cleanPhone, message: messageText, companyId });
+      if (!mounted.current) return;
       if (res.success && res.method === 'meta_cloud_api' && res.messageId) {
         setDispatchNotice('WhatsApp provider accepted the message.');
-        if (lead.stage === 'new') await changeStage(lead.id, 'contacted');
+        if (lead.stage === 'new') await onUpdateLeadStage(lead.id, 'contacted');
       } else {
-        window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(messageText)}`, '_blank', 'noopener,noreferrer');
-        setDispatchNotice('WhatsApp draft opened. Send manually; lead stage unchanged.');
+        setDispatchError(res.error || 'WhatsApp dispatch was not confirmed. Check provider records before retrying.');
       }
     } catch (err: any) {
       setDispatchError(err?.message || 'WhatsApp dispatch could not be confirmed.');
     } finally {
-      setIsSendingWhatsApp(false);
+      operation.current = null;
+      if (mounted.current) setIsSendingWhatsApp(false);
     }
   };
 
   const handleCreateLeadPaymentLink = async () => {
-    if (!paymentAmount || paymentAmount <= 0) return;
+    if (!selectedLead || !companyId || !Number.isFinite(paymentAmount) || paymentAmount < 1 || !mounted.current || operation.current) return;
+    operation.current = 'payment';
     setIsGeneratingPayment(true);
+    setGeneratedPaymentLink(null);
+    setDispatchError(null);
+    setDispatchNotice(null);
     try {
       const res = await createPaymentLinkApi({
         amount: paymentAmount,
@@ -133,7 +151,8 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
         companyId,
       });
 
-      if (res.success && res.shortUrl) {
+      if (!mounted.current) return;
+      if (res.success && res.method === 'razorpay_live' && res.companyId === companyId && res.paymentLinkId && res.amount === paymentAmount && res.shortUrl) {
         setGeneratedPaymentLink(res.shortUrl);
         // Append to the reply draft for easy 1-click dispatch
         const linkNotice = `\n\n💳 Secure Razorpay Payment Link to confirm booking (₹${paymentAmount}):\n${res.shortUrl}`;
@@ -146,15 +165,15 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
     } catch (err: any) {
       setDispatchError(err?.message || 'Error generating Razorpay payment link. Please check network connection.');
     } finally {
-      setIsGeneratingPayment(false);
-      setTimeout(() => setDispatchNotice(null), 8000);
-      setTimeout(() => setDispatchError(null), 8000);
+      operation.current = null;
+      if (mounted.current) setIsGeneratingPayment(false);
     }
   };
 
   const handleCreateLeadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!companyId || !newLeadName.trim() || !newLeadPhone.trim()) return;
+    if (!companyId || !newLeadName.trim() || !newLeadPhone.trim() || !mounted.current || operation.current) return;
+    operation.current = 'create';
     setDispatchError(null);
     setDispatchNotice(null);
 
@@ -165,8 +184,8 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
         name: newLeadName,
         company: newLeadCompany || 'Direct Client',
         phone: newLeadPhone,
-        service: newLeadService || 'Custom Web / Mobile App Development',
-        budget: newLeadBudget || '₹25,000 - ₹50,000',
+        service: newLeadService.trim() || undefined,
+        budget: newLeadBudget.trim() || undefined,
         source: 'bga.aaditechs.in Direct',
       };
 
@@ -175,6 +194,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
         body: JSON.stringify(payload),
       });
 
+      if (!mounted.current) return;
       if (data?.success === true && data.lead?.id && data.lead.company_id === companyId) {
         const createdLead: LeadItem = {
           id: data.lead.id,
@@ -182,7 +202,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
           phone: data.lead.phone,
           serviceRequested: data.lead.service,
           date: 'Just now',
-          source: 'Website',
+          source: data.lead.source || 'Unknown',
           intentScore: typeof data.lead.intent_score === 'number' ? data.lead.intent_score : null,
           stage: data.lead.stage,
           notes: data.lead.company,
@@ -206,10 +226,12 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
     } catch (err: any) {
       setDispatchError(err?.message || 'Lead could not be saved. Please retry.');
     } finally {
-      setIsSubmittingLead(false);
+      operation.current = null;
+      if (mounted.current) setIsSubmittingLead(false);
     }
   };
 
+  const busy = isUpdatingStage || isSendingWhatsApp || isGeneratingPayment || isSubmittingLead;
   const filteredLeads = leads.filter((l) => {
     if (filterStage === 'all') return true;
     return l.stage === filterStage;
@@ -230,6 +252,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
         </div>
 
         <button
+          disabled={!companyId || busy}
           onClick={() => setIsAddLeadModalOpen(true)}
           className="flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs"
         >
@@ -384,7 +407,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                   <span className="text-slate-500 font-bold">Stage:</span>
                   <select
                     value={selectedLead.stage}
-                    disabled={isUpdatingStage}
+                    disabled={!companyId || busy}
                     onChange={(e) => void changeStage(selectedLead.id, e.target.value as LeadItem['stage'])}
                     className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 uppercase focus:outline-none focus:border-indigo-500 shadow-2xs"
                   >
@@ -460,6 +483,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <button
+                      disabled={!companyId || busy}
                       onClick={() => setIsPaymentModalOpen(true)}
                       className="flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold px-3 py-2.5 rounded-xl transition"
                     >
@@ -468,7 +492,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                     </button>
                     <button
                       onClick={() => handleSendWhatsApp(selectedLead)}
-                      disabled={isSendingWhatsApp}
+                      disabled={!companyId || busy}
                       className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-60"
                     >
                       {isSendingWhatsApp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
@@ -578,7 +602,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingLead}
+                  disabled={!companyId || busy}
                   className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition flex items-center gap-2 shadow-xs disabled:opacity-50"
                 >
                   {isSubmittingLead ? 'Saving...' : 'Save & Trigger AI Pitch'}
@@ -655,7 +679,7 @@ export const LeadsCrmView: React.FC<LeadsCrmViewProps> = ({
                   await handleCreateLeadPaymentLink();
                   setIsPaymentModalOpen(false);
                 }}
-                disabled={isGeneratingPayment || paymentAmount <= 0}
+                disabled={!companyId || busy || !Number.isFinite(paymentAmount) || paymentAmount < 1}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs disabled:opacity-50"
               >
                 {isGeneratingPayment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CreditCard className="w-3.5 h-3.5" />}
