@@ -409,6 +409,25 @@ export async function createContentPostApi(post: Partial<ContentPost> & { compan
   }
 }
 
+export type ContentDraftFields = Pick<ContentPost, 'title' | 'caption' | 'scheduledDate' | 'timeSlot'>;
+
+export async function updateContentDraftApi(
+  postId: string, companyId: string, expectedStatus: 'draft' | 'pending_approval', fields: ContentDraftFields
+): Promise<ContentDraftFields | null> {
+  if (!companyId) return null;
+  try {
+    const res = await apiRequest<ContentDraftFields & { success: boolean; postId: string; companyId: string; status: string }>(
+      `/api/content-posts/${encodeURIComponent(postId)}/draft`, {
+        method: 'PATCH', body: JSON.stringify({ ...fields, companyId, expectedStatus }),
+      }
+    );
+    if (res.success !== true || res.postId !== postId || res.companyId !== companyId || res.status !== expectedStatus ||
+        typeof res.title !== 'string' || typeof res.caption !== 'string' ||
+        res.scheduledDate !== fields.scheduledDate || res.timeSlot !== fields.timeSlot) return null;
+    return { title: res.title, caption: res.caption, scheduledDate: res.scheduledDate, timeSlot: res.timeSlot };
+  } catch { return null; }
+}
+
 export async function updatePostStatusApi(postId: string, status: string, companyId?: string, expectedStatus?: ContentPost['status']): Promise<boolean> {
   if (!companyId) return false;
   try {
