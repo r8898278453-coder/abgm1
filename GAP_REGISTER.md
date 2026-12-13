@@ -1,5 +1,14 @@
 # Gap Register
 
+## Campaign lifecycle evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-P1-CAMP-BIND | e4d5388, c4e6661, a2a714c, fe6660d: preserve linked records and explain campaign lifecycle | 4/4 isolated deletion checks passed; MySQL concurrency and browser validation pending |
+| GAP-PHASE3-REAL-EXEC | d078c88, fe6660d: active tenant campaign required for new dispatch | 10/10 isolated eligibility checks passed; live scheduler/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No original task closure claimed. Pause does not recall in-flight provider requests.
+
 ## Campaign-linked draft evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
