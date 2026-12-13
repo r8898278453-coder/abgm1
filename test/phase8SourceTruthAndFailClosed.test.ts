@@ -1051,6 +1051,108 @@ async function main() {
     assert.ok(!code.includes('comp_aaditech_main'));
   });
 
+  await runTest('Checkout verifies merchant capture and cannot grant unpaid subscription entitlements', async () => {
+    const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const extract = (prefix: string) => {
+      const start = source.indexOf(prefix);
+      const end = source.indexOf('\n});', start) + 4;
+      assert.ok(start >= 0 && end > start);
+      return source.slice(start, end).replace('resource: string, id: string', 'resource, id').replaceAll('err: any', 'err');
+    };
+    const code = [
+      "app.post('/api/razorpay/create-order'",
+      "app.post('/api/razorpay/verify-payment'",
+      "app.post('/api/companies/:id/subscription/upgrade'",
+      "app.get('/api/companies/:id/subscription'",
+    ].map(extract).join('\n');
+    const make = new Function('env',
+      'const {app,getAuthUserFromRequest,verifyCompanyWorkspaceAccess,getCompanyIntegration,fetch,Buffer,crypto,AbortSignal,verifyRazorpayPaymentSignature,recordCapturedRazorpayReceipt,validateBody,verifyRazorpayPaymentSchema,upgradeSubscriptionSchema,getCompanyById,getSubscriptionByCompany}=env;\n' + code);
+    const order = { id: 'order_fixture', amount: 10000, amount_paid: 10000, amount_due: 0, currency: 'INR',
+      status: 'paid', notes: { companyId: 'c1', purpose: 'general_payment' } };
+    const payment = { id: 'pay_fixture', order_id: order.id, status: 'captured', amount: 10000, currency: 'INR' };
+    const setup = (overrides: Record<string, any> = {}) => {
+      const routes: Record<string, (...args: any[]) => any> = {};
+      const calls: string[] = [];
+      const writes: any[] = [];
+      let body: any;
+      const register = (path: string, ...fns: any[]) => { routes[path] = fns[fns.length - 1]; };
+      make({
+        app: { post: register, get: register },
+        getAuthUserFromRequest: async () => ({ id: 'u' }),
+        verifyCompanyWorkspaceAccess: async () => ({ authorized: true }),
+        getCompanyIntegration: async () => ({ credentials: { keyId: 'rzp_live_fixture', keySecret: 'fixture' } }),
+        fetch: async (url: string, options: any) => {
+          calls.push(url);
+          if (options.body) {
+            body = JSON.parse(options.body);
+            return { ok: true, json: async () => ({ ...order, status: 'created' }) };
+          }
+          return { ok: true, json: async () => url.includes('/orders/') ? order : payment };
+        },
+        Buffer, crypto: { randomBytes: () => Buffer.from('fixture') }, AbortSignal,
+        verifyRazorpayPaymentSignature: () => ({ verified: true }),
+        recordCapturedRazorpayReceipt: async (v: any) => { writes.push(v); return { id: 'receipt', total_amount: v.amountPaise / 100 }; },
+        validateBody: () => null, verifyRazorpayPaymentSchema: {}, upgradeSubscriptionSchema: {},
+        getCompanyById: async () => ({ user_id: 'u' }), getSubscriptionByCompany: async () => null,
+        ...overrides,
+      });
+      return { calls, writes, body: () => body, run: async (path: string, input: any) => {
+        let status = 200;
+        let result: any;
+        const res = { status: (n: number) => { status = n; return res; }, json: (v: any) => { result = v; } };
+        await routes[path]({ body: input, params: { id: 'c1' } }, res);
+        return { status, result };
+      } };
+    };
+    const cp = '/api/razorpay/create-order';
+    const vp = '/api/razorpay/verify-payment';
+    const input = { amount: 100, companyId: 'c1', notes: { companyId: 'foreign', planId: 'agency' } };
+    const verification = { companyId: 'c1', razorpay_order_id: order.id, razorpay_payment_id: payment.id,
+      razorpay_signature: 'fixture', amount: 1, leadId: 'foreign', planName: 'Agency' };
+    let t = setup({ getAuthUserFromRequest: async () => null });
+    assert.equal((await t.run(cp, input)).status, 401);
+    assert.equal(t.calls.length, 0);
+    t = setup({ verifyCompanyWorkspaceAccess: async () => ({ authorized: false, status: 403 }) });
+    assert.equal((await t.run(cp, input)).status, 403);
+    assert.equal(t.calls.length, 0);
+    t = setup();
+    for (const amount of [0, NaN, 1.001, '100']) assert.equal((await t.run(cp, { ...input, amount })).status, 400);
+    t = setup({ getCompanyIntegration: async () => null });
+    assert.equal((await t.run(cp, input)).status, 400);
+    assert.equal(t.calls.length, 0);
+    t = setup();
+    assert.equal((await t.run(cp, input)).result.success, true);
+    assert.deepEqual(t.body().notes, { companyId: 'c1', purpose: 'general_payment' });
+    t = setup({ verifyRazorpayPaymentSignature: () => ({ verified: false }) });
+    assert.equal((await t.run(vp, verification)).status, 400);
+    assert.equal(t.calls.length, 0);
+    t = setup();
+    assert.equal((await t.run(vp, verification)).result.totalAmount, 100);
+    assert.deepEqual(t.writes[0], { companyId: 'c1', paymentId: payment.id, amountPaise: 10000, orderId: order.id });
+    for (const scenario of [
+      { order: { notes: { companyId: 'foreign', purpose: 'general_payment' } }, payment: {} },
+      { order: { amount_due: 100 }, payment: {} },
+      { order: {}, payment: { status: 'authorized' } },
+      { order: {}, payment: { order_id: 'order_other' } },
+      { order: {}, payment: { amount: 999 } },
+    ]) {
+      t = setup({ fetch: async (url: string) => ({ ok: true, json: async () =>
+        url.includes('/orders/') ? { ...order, ...scenario.order } : { ...payment, ...scenario.payment } }) });
+      assert.equal((await t.run(vp, verification)).status, 422);
+      assert.equal(t.writes.length, 0);
+    }
+    t = setup({ recordCapturedRazorpayReceipt: async () => { throw new Error('db'); } });
+    assert.equal((await t.run(vp, verification)).status, 503);
+    t = setup();
+    assert.equal((await t.run('/api/companies/:id/subscription/upgrade', { planId: 'agency' })).status, 409);
+    assert.equal((await t.run('/api/companies/:id/subscription', {})).result.subscription, null);
+    const ui = readFileSync(new URL('../src/components/BillingAdminView.tsx', import.meta.url), 'utf8');
+    assert.ok(!ui.includes('upgradeSubscriptionApi'));
+    assert.ok(!ui.includes('createPaymentLinkApi'));
+    assert.ok(ui.includes('Verified checkout unavailable'));
+    assert.ok(ui.includes('No confirmed subscription'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
