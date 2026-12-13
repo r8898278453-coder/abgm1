@@ -336,6 +336,10 @@ export async function fetchCompanyPosts(companyId?: string): Promise<ContentPost
     }
       return res.posts.map((p) => ({
         id: p.id,
+        company_id: p.company_id,
+        companyId: p.company_id,
+        campaign_id: p.campaign_id ?? null,
+        campaignId: p.campaign_id ?? null,
         title: p.title || 'Campaign Post',
         type: p.type || 'offer',
         platforms: Array.isArray(p.platforms) ? p.platforms : [p.channel || 'google'],
@@ -376,6 +380,10 @@ export async function createContentPostApi(post: Partial<ContentPost> & { compan
       const p = res.post;
       return {
         id: p.id,
+        company_id: p.company_id,
+        companyId: p.company_id,
+        campaign_id: p.campaign_id ?? null,
+        campaignId: p.campaign_id ?? null,
         title: p.title || 'Campaign Post',
         type: p.type || 'offer',
         platforms: Array.isArray(p.platforms) ? p.platforms : [p.channel || 'google'],
