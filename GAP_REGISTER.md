@@ -1,5 +1,13 @@
 # Gap Register
 
+## Comparable SEO and rating resolution evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | ca807a9, 0eba5b0: matching newer SEO observations and verified ratings, perimeter correction, conservative closure | 18/18 isolated engine checks passed; full build, database, browser and provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No original task closure claimed. Legacy subject-less issues remain unverified; stored ratings do not establish customer satisfaction.
+
 ## Audit positive resolution evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
