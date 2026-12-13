@@ -244,6 +244,7 @@ export const createCompanySchema = z.object({
 
 // 8. Create Content Post Schema
 export const createPostSchema = z.object({
+  requestKey: z.string().regex(/^[a-zA-Z0-9_-]{16,80}$/).optional(),
   channel: z
     .string()
     .trim()
