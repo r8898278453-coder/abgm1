@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Calendar — 2026-12-14 IST
+
+Source 9b870c0; regression test ddb0d98. Replaced static fabricated Calendar roster with saved posts, future review drafts and truthful partial-save reporting. Eight isolated mocked checks passed; full tests/build/MySQL/browser pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md; do not count the checkpoint as an original task closure.
+
 ## Active continuation — 2026-12-14 IST
 
 Current work: original-task closure, not scope expansion. Latest content creation corrections and targeted tests are recorded in IMPLEMENTATION_STATE.md and GAP_REGISTER.md. Source commits: a2b49c2, 1553fe3, 2da624d, 5e4f73f. Targeted mocked handler tests: 5/5 passed; schema tests committed but not run. Original tracker baseline remains 69/93 validated; full build/test, MySQL, browser and live-provider gates remain pending. Historic phase statements below are retained as historical records, not current acceptance.
