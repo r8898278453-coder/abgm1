@@ -32,6 +32,8 @@ interface DashboardViewProps {
   newLeadsCount?: number;
 }
 
+const EMPTY_DASHBOARD_LEADS: LeadItem[] = [];
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   business,
   companyId,
@@ -39,7 +41,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   auditItems = [],
   reviews = [],
   posts = [],
-  leads = [],
+  leads = EMPTY_DASHBOARD_LEADS,
   onNavigate = (_tab: any) => {},
   onQuickApproveReviews = () => {},
   onPublishPost = (_postId: string) => {},
