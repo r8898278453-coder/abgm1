@@ -517,7 +517,6 @@ export default function App() {
     if (!activeCompanyId || isLoadingCompanyData || workspaceLoadError || !isLiveMode) return;
     const payload = {
       business,
-      audit_items: auditItems.map(({ id, resolved }) => ({ id, resolved })),
       campaigns,
       knowledge_base: { documents: knowledgeDocs, faqs: knowledgeFaqs },
       engine_settings: { approvalSettings, isHolidayPaused },
@@ -546,7 +545,7 @@ export default function App() {
       if (autoSaveTimerRef.current === timer) autoSaveTimerRef.current = null;
     };
   }, [
-    auditItems, campaigns, activeCompanyId, isLoadingCompanyData, workspaceLoadError,
+    campaigns, activeCompanyId, isLoadingCompanyData, workspaceLoadError,
     isLiveMode, business, knowledgeDocs, knowledgeFaqs, approvalSettings, isHolidayPaused,
   ]);
 
@@ -973,7 +972,7 @@ export default function App() {
             }
           }}
           unansweredReviewsCount={(reviews || []).filter((r) => !r.replied).length}
-          criticalIssuesCount={(auditItems || []).filter((a) => a.severity === 'critical' && a.status !== 'pass').length}
+          criticalIssuesCount={(auditItems || []).filter((a) => a.severity === 'critical' && !a.resolved).length}
           newLeadsCount={(leads || []).filter((l) => l.stage === 'new').length}
           isAutopilotOn={isAutopilotOn}
         />
