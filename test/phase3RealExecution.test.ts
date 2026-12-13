@@ -121,6 +121,22 @@ async function runPhase3AcceptanceTests() {
   }
   console.log('  ✅ Prior uncertain attempts and missing provider receipts are not replayed.');
 
+  // An unknown post cannot dispatch even channels without an existing ledger.
+  for (const status of ['unknown', 'published'] as const) {
+    const terminalPost = await createContentPost({
+      company_id: testCompanyId, caption: 'Replay protection regression',
+      platforms: ['unsupported_test_provider'], status,
+    });
+    for (const force of [false, true]) {
+      const result = await executePublishingJob(terminalPost, { force });
+      assert.strictEqual(result.overallStatus, status === 'unknown' ? 'UNKNOWN' : 'SKIPPED_ALREADY_PUBLISHED');
+      assert.strictEqual(result.platformResults.length, 0);
+      assert.strictEqual((await getPostById(terminalPost.id))?.status, status);
+      assert.strictEqual((await getPublishingRecordsByPostId(terminalPost.id)).length, 0);
+    }
+  }
+  console.log('  ✅ Unknown and published posts cannot be redispatched even with force.');
+
   // Atomic publishing claim and authoritative tenant ownership.
   const claimPost = await createContentPost({
     company_id: testCompanyId,
