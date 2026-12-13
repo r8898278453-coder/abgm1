@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Layers,
   TrendingUp,
@@ -46,6 +46,33 @@ interface CampaignsViewProps {
   onDeletePost?: (postId: string) => void;
 }
 
+export function summarizeReportedAdCampaigns(campaigns: ExternalAdCampaign[]) {
+  const unavailable = { spend: null, impressions: null, clicks: null, roas: null };
+  if (!campaigns.length) return unavailable;
+  const windows = new Set<string>();
+  const identities = new Set<string>();
+  for (const campaign of campaigns) {
+    let raw: any;
+    try { raw = typeof campaign.rawMetricsJson === 'string' ? JSON.parse(campaign.rawMetricsJson) : campaign.rawMetricsJson; } catch { return unavailable; }
+    const row = raw?.data?.length === 1 && !raw.paging?.next ? raw.data[0] : null;
+    if (campaign.provider !== 'meta_ads' || row?.account_currency !== 'INR' || !campaign.fetchedAt ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(row.date_start || '') || !/^\d{4}-\d{2}-\d{2}$/.test(row.date_stop || '') ||
+        row.date_start > row.date_stop) return unavailable;
+    windows.add(campaign.fetchedAt + ':' + row.date_start + ':' + row.date_stop);
+    identities.add(campaign.provider + ':' + campaign.externalCampaignId);
+  }
+  if (windows.size !== 1 || identities.size !== campaigns.length) return unavailable;
+  const sum = (field: 'spend' | 'impressions' | 'clicks' | 'revenue') => {
+    const values = campaigns.map(c => c[field]);
+    if (values.some(v => typeof v !== 'number' || !Number.isFinite(v) || v < 0)) return null;
+    return (values as number[]).reduce((a, b) => a + b, 0);
+  };
+  const spend = sum('spend');
+  const revenue = campaigns.every(c => c.revenueAttributionStatus === 'VERIFIED') ? sum('revenue') : null;
+  return { spend, impressions: sum('impressions'), clicks: sum('clicks'),
+    roas: spend !== null && spend > 0 && revenue !== null ? revenue / spend : null };
+}
+
 export const CampaignsView: React.FC<CampaignsViewProps> = ({
   companyId,
   posts = [],
@@ -54,6 +81,10 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   const [internalCampaigns, setInternalCampaigns] = useState<InternalCampaign[]>([]);
   const [externalCampaigns, setExternalCampaigns] = useState<ExternalAdCampaign[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const loadGeneration = useRef(0);
+  const mounted = useRef(false);
+  const syncInFlight = useRef(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [feedbackToast, setFeedbackToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 
@@ -78,53 +109,64 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   const [attributionData, setAttributionData] = useState<RevenueAttributionResult | null>(null);
 
   const loadData = async () => {
+    const generation = ++loadGeneration.current;
+    const current = () => mounted.current && generation === loadGeneration.current;
     setLoading(true);
+    setLoadError(null);
+    setInternalCampaigns([]);
+    setExternalCampaigns([]);
+    setAttributionData(null);
     try {
+      if (!companyId) throw new Error('Select a company first.');
       const [internalRes, externalRes, attrRes] = await Promise.all([
         getInternalCampaignsApi(companyId),
         getExternalAdCampaignsApi(companyId),
         fetchRevenueAttributionApi(companyId),
       ]);
+      if (!current()) return;
       setInternalCampaigns(internalRes);
       setExternalCampaigns(externalRes);
-      setAttributionData(attrRes);
-    } catch (err: any) {
-      console.error('Failed to load campaigns data:', err);
+      setAttributionData(attrRes?.companyId === companyId ? attrRes : null);
+    } catch {
+      if (current()) setLoadError('Campaign data could not be confirmed. Refresh to retry.');
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    mounted.current = true;
+    void loadData();
+    return () => { mounted.current = false; loadGeneration.current++; };
   }, [companyId]);
 
   const handleSyncExternal = async (provider = 'meta_ads') => {
+    if (!companyId || !mounted.current || syncInFlight.current) return;
+    syncInFlight.current = true;
+    const generation = loadGeneration.current;
+    const current = () => mounted.current && generation === loadGeneration.current;
     setSyncing(true);
-    setFeedbackToast({ type: 'info', message: `Syncing with verified provider (${provider.replace('_', ' ').toUpperCase()})...` });
+    setFeedbackToast({ type: 'info', message: 'Checking provider telemetry…' });
     try {
       const res = await syncExternalAdCampaignsApi(companyId, provider);
-      if (res.success && res.syncResult) {
-        setFeedbackToast({
-          type: 'success',
-          message: `✓ Sync complete! Synced ${res.syncResult.syncedCampaignsCount || 0} ad campaigns from ${res.syncResult.provider}.`,
-        });
-        const updatedExternal = await getExternalAdCampaignsApi(companyId);
-        setExternalCampaigns(updatedExternal);
+      if (!current()) return;
+      if (res.success === true && res.syncResult?.status === 'SUCCESS') {
+        const updated = await getExternalAdCampaignsApi(companyId);
+        if (!current()) return;
+        setExternalCampaigns(updated);
+        setFeedbackToast({ type: 'success', message: 'Provider sync confirmed: ' + res.syncResult.campaignsCount + ' campaigns.' });
       } else {
-        setFeedbackToast({
-          type: 'error',
-          message: res.syncResult?.error || res.error || 'Provider sync failed or credentials missing.',
-        });
+        setExternalCampaigns([]);
+        setFeedbackToast({ type: 'error', message: res.syncResult?.message || res.error || 'Provider sync not confirmed.' });
       }
-    } catch (err: any) {
-      setFeedbackToast({
-        type: 'error',
-        message: err?.message || 'Sync error occurred.',
-      });
+    } catch {
+      if (current()) {
+        setExternalCampaigns([]);
+        setFeedbackToast({ type: 'error', message: 'Provider telemetry could not be confirmed.' });
+      }
     } finally {
-      setSyncing(false);
-      setTimeout(() => setFeedbackToast(null), 5000);
+      syncInFlight.current = false;
+      if (current()) setSyncing(false);
     }
   };
 
@@ -205,45 +247,15 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   // Planned Budget Summary (User-entered / Planned)
   const totalPlannedBudget = internalCampaigns.reduce((acc, c) => acc + (c.plannedBudget || 0), 0);
 
-  // Verified External Metrics Calculation (ONLY where available, NEVER fabricated)
-  let verifiedTotalSpend = 0;
-  let verifiedSpendAvailable = false;
-  let verifiedTotalImpressions = 0;
-  let verifiedImpressionsAvailable = false;
-  let verifiedTotalClicks = 0;
-  let verifiedClicksAvailable = false;
-  let verifiedTotalConversions = 0;
-  let verifiedConversionsAvailable = false;
-  let verifiedTotalRevenue = 0;
-  let verifiedRevenueAvailable = false;
-
-  externalCampaigns.forEach((c) => {
-    if (typeof c.spend === 'number') {
-      verifiedTotalSpend += c.spend;
-      verifiedSpendAvailable = true;
-    }
-    if (typeof c.impressions === 'number') {
-      verifiedTotalImpressions += c.impressions;
-      verifiedImpressionsAvailable = true;
-    }
-    if (typeof c.clicks === 'number') {
-      verifiedTotalClicks += c.clicks;
-      verifiedClicksAvailable = true;
-    }
-    if (typeof c.conversions === 'number') {
-      verifiedTotalConversions += c.conversions;
-      verifiedConversionsAvailable = true;
-    }
-    if (typeof c.revenue === 'number') {
-      verifiedTotalRevenue += c.revenue;
-      verifiedRevenueAvailable = true;
-    }
-  });
-
-  const verifiedRoas =
-    verifiedSpendAvailable && verifiedRevenueAvailable && verifiedTotalSpend > 0
-      ? (verifiedTotalRevenue / verifiedTotalSpend).toFixed(2)
-      : 'UNAVAILABLE';
+  // Never combine partially available, differently dated or differently fetched campaign metrics.
+  const summary = summarizeReportedAdCampaigns(externalCampaigns);
+  const verifiedTotalSpend = summary.spend ?? 0;
+  const verifiedSpendAvailable = summary.spend !== null;
+  const verifiedTotalImpressions = summary.impressions ?? 0;
+  const verifiedImpressionsAvailable = summary.impressions !== null;
+  const verifiedTotalClicks = summary.clicks ?? 0;
+  const verifiedClicksAvailable = summary.clicks !== null;
+  const verifiedRoas = summary.roas === null ? 'UNAVAILABLE' : summary.roas.toFixed(2);
 
   // Interactive ROI Calculator calculations
   const customRoas = customSpend > 0 ? (customRevenue / customSpend).toFixed(1) : '0';
@@ -299,6 +311,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
         </div>
       </div>
 
+      {loadError && <div role="alert" className="rounded-xl border p-3 text-sm text-rose-700">{loadError} <button type="button" disabled={loading || syncing} onClick={() => { void loadData(); }} className="font-semibold">Retry</button></div>}
       {/* Feedback Banner */}
       {feedbackToast && (
         <div
@@ -338,7 +351,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-slate-500 font-bold">Verified Ad Spend</span>
+            <span className="text-[11px] text-slate-500 font-bold">Reported Campaign Spend</span>
             <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold uppercase">API Live</span>
           </div>
           <div className="text-xl font-black text-indigo-600 mt-1">
@@ -371,14 +384,14 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
 
         <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 col-span-2 sm:col-span-1 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-indigo-700 font-bold uppercase tracking-wider">Verified ROAS</span>
+            <span className="text-[11px] text-indigo-700 font-bold uppercase tracking-wider">Provider ROAS</span>
             <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-semibold uppercase">Computed</span>
           </div>
           <div className="text-2xl font-black text-indigo-950 mt-0.5">
             {verifiedRoas !== 'UNAVAILABLE' ? `${verifiedRoas}x` : 'UNAVAILABLE'}
           </div>
           <span className="text-[10px] text-indigo-600 font-semibold">
-            {verifiedRoas !== 'UNAVAILABLE' ? 'Based on verified revenue/spend' : 'Requires verified revenue attribution'}
+            {verifiedRoas !== 'UNAVAILABLE' ? 'Same-window provider-reported value/spend' : 'Requires complete comparable campaign metrics'}
           </span>
         </div>
       </div>
@@ -572,7 +585,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             <div>
               <strong className="text-white block font-bold">Data Integrity & Anti-Fabrication Rule:</strong>
               <p className="text-slate-300 mt-0.5 leading-relaxed">
-                Ad reach, clicks, spend, and conversions are pulled directly from verified ad provider APIs (e.g. Meta Ads API v19.0). If conversion tracking or revenue attribution is unavailable from the provider, the system preserves honest <span className="font-mono bg-slate-800 px-1.5 py-0.5 rounded text-amber-300">UNAVAILABLE</span> telemetry rather than guessing numbers.
+                Reported campaigns may not represent every account or all marketing costs. Monetary values require INR and a confirmed reporting window. If conversion tracking or revenue attribution is unavailable from the provider, the system preserves honest <span className="font-mono bg-slate-800 px-1.5 py-0.5 rounded text-amber-300">UNAVAILABLE</span> telemetry rather than guessing numbers.
               </p>
             </div>
           </div>
@@ -694,7 +707,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                   Business ROI & Revenue Attribution Model
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Simulate return on ad spend and calculate customer acquisition cost (CAC) based on custom or observed performance.
+                  Hypothetical calculator only; inputs are not verified ledger or provider data.
                 </p>
               </div>
               <span className="text-xs font-bold px-3 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl self-start sm:self-auto">
@@ -737,7 +750,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
               </div>
 
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">Tracked Revenue (₹)</label>
+                <label className="text-[11px] font-bold text-slate-600 block mb-1">Simulated Revenue (₹)</label>
                 <input
                   type="number"
                   value={customRevenue}
@@ -776,19 +789,19 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
               <div>
                 <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <Compass className="w-4 h-4 text-indigo-600" />
-                  Verified Multi-Touch Attribution Journey Tracking
+                  Captured Payment Attribution by CRM Source
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   CRM lifecycle tracking across Google, WhatsApp, Website, Social, and Telegram channels.
                 </p>
               </div>
               <DataStatusBadge
-                status={attributionData?.totalRevenue ? 'VERIFIED' : 'CALCULATED'}
-                label={attributionData?.totalRevenue ? 'VERIFIED LEDGER' : 'CALCULATED PIPELINE'}
+                status={attributionData?.attributionStatus || 'UNAVAILABLE'}
+                label={attributionData?.attributionStatus || 'UNAVAILABLE'}
               />
             </div>
 
-            {attributionData?.sources && attributionData.sources.length > 0 ? (
+            {attributionData?.sourcesList && attributionData.sourcesList.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] font-bold border-b border-slate-200">
@@ -797,13 +810,13 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3">Inquiries</th>
                       <th className="px-4 py-3">Qualified</th>
-                      <th className="px-4 py-3">Won Deals</th>
+                      <th className="px-4 py-3">Won Leads</th>
                       <th className="px-4 py-3">Conversion</th>
                       <th className="px-4 py-3 rounded-r-xl">Attributed Revenue</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                    {attributionData.sources.map((src, sIdx) => (
+                    {attributionData.sourcesList.map((src, sIdx) => (
                       <tr key={sIdx} className="hover:bg-slate-50/60 transition">
                         <td className="px-4 py-3 font-bold text-slate-900 flex items-center gap-2">
                           <span className={`w-2 h-2 rounded-full ${
@@ -818,8 +831,8 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           <DataStatusBadge status={src.status} />
                         </td>
                         <td className="px-4 py-3">{src.leads} leads</td>
-                        <td className="px-4 py-3">{src.qualified}</td>
-                        <td className="px-4 py-3 font-bold text-emerald-600">{src.customers} won</td>
+                        <td className="px-4 py-3">{src.qualifiedLeads}</td>
+                        <td className="px-4 py-3 font-bold text-emerald-600">{src.won} won</td>
                         <td className="px-4 py-3 font-semibold text-indigo-600">{src.conversionRate}%</td>
                         <td className="px-4 py-3 font-black text-slate-900">
                           {src.revenue > 0 ? `₹${src.revenue.toLocaleString()}` : '₹0'}
@@ -832,9 +845,9 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             ) : (
               <div className="p-8 text-center bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
                 <Compass className="w-8 h-8 text-slate-300 mx-auto" />
-                <div className="text-xs font-bold text-slate-800">No Multi-Touch Inquiries Recorded</div>
+                <div className="text-xs font-bold text-slate-800">Attribution data unavailable</div>
                 <p className="text-[11px] text-slate-500 max-w-md mx-auto">
-                  Inbound leads from Google Maps, WhatsApp, and Website forms will automatically be mapped here to compute closed revenue attribution.
+                  Refresh after confirming CRM and payment records. Unavailable data is not zero revenue.
                 </p>
               </div>
             )}
