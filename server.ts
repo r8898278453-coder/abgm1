@@ -4176,6 +4176,10 @@ app.delete('/api/campaigns/internal/:id', async (req, res) => {
     const success = await deleteInternalCampaign(id, resolved.companyId);
     res.status(success ? 200 : 404).json({ success, companyId: resolved.companyId, campaignId: id, message: success ? 'Internal campaign deleted' : 'Campaign not found' });
   } catch (err: any) {
+    if (err?.message === 'CAMPAIGN_HAS_LINKED_CONTENT') {
+      res.status(409).json({ success: false, error: 'Campaign contains linked content. Pause the campaign to preserve its records.' });
+      return;
+    }
     if (err?.message === 'INVALID_EXTERNAL_CAMPAIGN_LINK') {
       res.status(422).json({ success: false, error: 'External campaign is not linked to this workspace provider.' });
       return;
