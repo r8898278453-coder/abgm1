@@ -262,12 +262,13 @@ export default function App() {
 
     try {
       // Prioritize live network request
-      const [payload, companyReviews, companyPosts, companyLeads, companyActions] = await Promise.all([
+      const [payload, companyReviews, companyPosts, companyLeads, companyActions, autonomousStatus] = await Promise.all([
         fetchCompanyData(comp.id),
         fetchCompanyReviews(comp.id),
         fetchCompanyPosts(comp.id),
         fetchCompanyLeads(comp.id),
         apiRequest<{ success: boolean; actions: AutonomousAction[] }>(`/api/autonomous/actions?companyId=${encodeURIComponent(comp.id)}`),
+        apiRequest<{ success: boolean; autopilotEnabled: boolean; globalEmergencyStop: boolean }>(`/api/autonomous/status?companyId=${encodeURIComponent(comp.id)}`),
       ]);
 
       if (!isCurrent()) return;
@@ -321,9 +322,11 @@ export default function App() {
       if (payload?.engine_settings?.approvalSettings) {
         setApprovalSettings(payload.engine_settings.approvalSettings);
       }
-      if (typeof payload?.engine_settings?.isAutopilotOn === 'boolean') {
-        setIsAutopilotOn(payload.engine_settings.isAutopilotOn);
+      if (!autonomousStatus.success || typeof autonomousStatus.autopilotEnabled !== 'boolean' || typeof autonomousStatus.globalEmergencyStop !== 'boolean') {
+        throw new Error('Autonomous safety status could not be verified.');
       }
+      setIsAutopilotOn(autonomousStatus.autopilotEnabled);
+      setIsEmergencyPaused(autonomousStatus.globalEmergencyStop);
       if (typeof payload?.engine_settings?.isHolidayPaused === 'boolean') {
         setIsHolidayPaused(payload.engine_settings.isHolidayPaused);
       }
@@ -451,7 +454,6 @@ export default function App() {
         },
         engine_settings: {
           approvalSettings,
-          isAutopilotOn,
           isHolidayPaused,
         },
       };
@@ -732,6 +734,7 @@ export default function App() {
 
   // Execution is authoritative on the server. Never infer a review or post outcome
   // from an action title or update an unrelated record by array position.
+  const safetySwitchInFlight = useRef(false);
   const autonomousCallbackGeneration = workspaceLoadGeneration.current;
   const isCurrentAutonomousWorkspace = () =>
     !!activeCompanyId && activeCompanyIdRef.current === activeCompanyId &&
@@ -763,6 +766,29 @@ export default function App() {
   };
 
   // Switch to Telegram view if ViewMode is set to telegram
+  const handleSafetySwitch = async (kind: 'autopilot' | 'emergency', value: boolean) => {
+    if (!isCurrentAutonomousWorkspace() || safetySwitchInFlight.current) return;
+    const companyId = activeCompanyId;
+    if (!companyId) return;
+    safetySwitchInFlight.current = true;
+    setPostActionError(null);
+    try {
+      const data = await apiRequest<{ success: boolean; autopilotEnabled?: boolean; globalEmergencyStop?: boolean; error?: string }>(
+        '/api/autonomous/kill-switch',
+        { method: 'POST', body: JSON.stringify(kind === 'autopilot' ? { companyId, autopilotEnabled: value } : { emergencyStop: value }) }
+      );
+      if (!isCurrentAutonomousWorkspace()) return;
+      const confirmed = kind === 'autopilot' ? data.autopilotEnabled : data.globalEmergencyStop;
+      if (!data.success || confirmed !== value) throw new Error(data.error || 'Safety switch change was not confirmed.');
+      if (kind === 'autopilot') setIsAutopilotOn(confirmed);
+      else setIsEmergencyPaused(confirmed);
+    } catch (err: any) {
+      if (isCurrentAutonomousWorkspace()) setPostActionError(err?.message || 'Safety switch update failed.');
+    } finally {
+      safetySwitchInFlight.current = false;
+    }
+  };
+
   const renderedTab = viewMode === 'telegram' ? 'telegram' : activeTab;
 
   // Check if URL indicates an active password reset flow
@@ -786,11 +812,11 @@ export default function App() {
         viewMode={viewMode}
         setViewMode={setViewMode}
         isAutopilotOn={isAutopilotOn}
-        setIsAutopilotOn={setIsAutopilotOn}
+        setIsAutopilotOn={(value) => { void handleSafetySwitch('autopilot', value); }}
         notificationsCount={notificationsCount}
         onClearNotifications={() => setNotificationsCount(0)}
         isEmergencyPaused={isEmergencyPaused}
-        setIsEmergencyPaused={setIsEmergencyPaused}
+        setIsEmergencyPaused={(value) => { void handleSafetySwitch('emergency', value); }}
         onOpenOnboarding={() => setIsOnboardingOpen(true)}
         isLiveMode={isLiveMode}
         onOpenResetModal={() => setIsResetModalOpen(true)}
@@ -834,7 +860,7 @@ export default function App() {
                 </div>
               </div>
               <button
-                onClick={() => setIsEmergencyPaused(false)}
+                onClick={() => { void handleSafetySwitch('emergency', false); }}
                 className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold px-4 py-2 rounded-2xl transition shadow-xs"
               >
                 Resume All
@@ -1073,7 +1099,7 @@ export default function App() {
               {(renderedTab === 'safety' || renderedTab === 'ai_control') && (
                 <TrustSafetyView
                   isEmergencyPaused={isEmergencyPaused}
-                  setIsEmergencyPaused={setIsEmergencyPaused}
+                  setIsEmergencyPaused={(value) => { void handleSafetySwitch('emergency', value); }}
                   isHolidayPaused={isHolidayPaused}
                   setIsHolidayPaused={setIsHolidayPaused}
                 />
