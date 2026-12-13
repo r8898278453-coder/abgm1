@@ -471,6 +471,27 @@ async function runAllTests() {
     assert.equal((await verifySchema(pool as any)).status, 'READY');
   });
 
+  await runTest('Provider snapshot watermark migration and readiness', async () => {
+    const migration = MIGRATIONS.find(m => m.name === '012_external_ad_sync_watermarks');
+    assert.ok(migration);
+    const conn = new MockMySqlConnection();
+    await migration.up(conn as any);
+    await migration.up(conn as any);
+    assert.ok(conn.tables.has('external_ad_sync_watermarks'));
+    assert.ok(CANONICAL_REQUIRED_TABLES.includes('external_ad_sync_watermarks'));
+    assert.deepEqual(CANONICAL_EXPECTED_INDEXES.external_ad_sync_watermarks, ['PRIMARY']);
+    assert.deepEqual(CANONICAL_EXPECTED_CONSTRAINTS.external_ad_sync_watermarks, ['PRIMARY']);
+    pool.conn.tables.delete('external_ad_sync_watermarks');
+    try {
+      const missing = await verifySchema(pool as any);
+      assert.equal(missing.status, 'MIGRATION_REQUIRED');
+      assert.ok(missing.missingTables?.includes('external_ad_sync_watermarks'));
+    } finally {
+      pool.conn.tables.add('external_ad_sync_watermarks');
+    }
+    assert.equal((await verifySchema(pool as any)).status, 'READY');
+  });
+
   // Test 5: Safe Production System Settings Seed
   await runTest('Safe system settings seed (zero fake business telemetry)', async () => {
     const seedRes = await seedSystemSettings(pool as any);
