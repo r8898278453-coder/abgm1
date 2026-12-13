@@ -213,6 +213,33 @@ async function runPhase3AcceptanceTests() {
   assert.strictEqual((await getPublishingRecordsByPostId(pausedSchedulePost.id)).length, 0);
   console.log('  ✅ Scheduled eligibility and claim release regression passed.');
 
+  // Preserve confirmed receipts, but stop all remaining channels when scheduling eligibility changes.
+  const multiChannelPost = await createContentPost({
+    company_id: testCompanyId, caption: 'Multi-channel pause regression',
+    platforms: ['test_confirmed_channel', 'test_deferred_channel', 'test_remaining_channel'],
+    status: 'scheduled',
+  });
+  await createPublishingRecord({
+    post_id: multiChannelPost.id, company_id: testCompanyId,
+    platform: 'test_confirmed_channel', status: 'PUBLISHED', provider_post_id: 'test_prior_receipt',
+    attempt_count: 1, max_attempts: 3,
+    idempotency_key: 'pub_' + multiChannelPost.id + '_test_confirmed_channel',
+  });
+  let multiChannelChecks = 0;
+  const multiChannelResult = await executePublishingJob(multiChannelPost, {
+    scheduledGuard: async () => ++multiChannelChecks <= 3,
+  });
+  assert.strictEqual(multiChannelChecks, 4);
+  assert.strictEqual(multiChannelResult.overallStatus, 'UNKNOWN');
+  assert.deepStrictEqual(multiChannelResult.platformResults.map(result => result.status),
+    ['PUBLISHED', 'SKIPPED_NOT_ELIGIBLE', 'SKIPPED_NOT_ELIGIBLE']);
+  assert.strictEqual(multiChannelResult.platformResults[0]?.providerPostId, 'test_prior_receipt');
+  assert.strictEqual(multiChannelResult.platformResults[1]?.attemptsMade, 0);
+  assert.strictEqual(multiChannelResult.platformResults[2]?.attemptsMade, 0);
+  assert.strictEqual((await getPublishingRecordsByPostId(multiChannelPost.id)).length, 1);
+  assert.strictEqual((await getPostById(multiChannelPost.id))?.status, 'unknown');
+  console.log('  ✅ Multi-channel pause and confirmed receipt preservation regression passed.');
+
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
   // =========================================================================
