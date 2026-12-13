@@ -1,5 +1,14 @@
 # Gap Register
 
+## Content Studio save evidence — 2026-12-14 IST
+
+| Existing gap | Implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-002 | a8f9e3c, c07a661, fc4cee3, df4d107, ea70579: confirmed scheduling and saved-media truth | 10/10 isolated checks passed; full build, MySQL and browser acceptance pending |
+| GAP-P2-E2E-SYNC | a8f9e3c: confirmed records synchronize with parent state | Full end-to-end validation pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No new original task or closure claimed.
+
 ## Campaign transaction evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
