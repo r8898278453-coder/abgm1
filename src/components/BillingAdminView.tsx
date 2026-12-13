@@ -23,10 +23,8 @@ import {
 } from 'lucide-react';
 import { BusinessProfile } from '../types';
 import {
-  createPaymentLinkApi,
   fetchCompanyInvoicesApi,
   fetchCompanySubscriptionApi,
-  upgradeSubscriptionApi,
   fetchInvoiceDetailsApi,
   CompanyInvoiceRecord,
   CompanySubscriptionRecord,
@@ -50,7 +48,6 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
   const [newMemberRole, setNewMemberRole] = useState('Marketing Staff');
-  const [upgradingPlanId, setUpgradingPlanId] = useState<string | null>(null);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
@@ -69,12 +66,11 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
         fetchCompanySubscriptionApi(targetCompanyId),
       ]);
       setInvoices(invs || []);
-      if (sub) {
-        setSubscription(sub);
-      }
+      setSubscription(sub || null);
     } catch (err) {
       console.warn('Failed loading billing data:', err);
       setInvoices([]);
+      setSubscription(null);
     } finally {
       setIsLoadingInvoices(false);
     }
@@ -101,43 +97,8 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
     }
   };
 
-  const handleUpgradeWithRazorpay = async (plan: any) => {
-    setUpgradingPlanId(plan.id);
-    setCheckoutNotice(null);
-    setCheckoutError(null);
-    try {
-      const priceNumber = parseInt(plan.price.replace(/[^0-9]/g, ''), 10) || 799;
-      const targetCompanyId = business.id || 'comp_aaditech_main';
-      const res = await createPaymentLinkApi({
-        amount: priceNumber,
-        description: `Aaditech BGA Plan Upgrade: ${plan.name}`,
-        customerName: business.name || 'Aaditech Solution',
-        customerPhone: business.phone || '8898278453',
-        companyId: targetCompanyId,
-      });
-
-      if (res.success && res.shortUrl) {
-        setCheckoutNotice(`Razorpay checkout generated for ${plan.name} (₹${priceNumber}): ${res.shortUrl}`);
-        // Refresh subscription
-        await upgradeSubscriptionApi(targetCompanyId, plan.id, 'monthly');
-        await loadBillingData();
-        try {
-          window.open(res.shortUrl, '_blank', 'noopener,noreferrer');
-        } catch {
-          // In sandboxed iframes, link remains clickable in notice
-        }
-      } else {
-        setCheckoutError(res.error || 'Failed to initiate Razorpay checkout');
-      }
-    } catch (err: any) {
-      setCheckoutError(err?.message || 'Error processing plan upgrade');
-    } finally {
-      setUpgradingPlanId(null);
-    }
-  };
-
-  // Active Plan determination
-  const activePlanId = subscription?.plan_id || 'growth';
+  // Platform subscription purchases require a separate verified platform checkout.
+  const activePlanId = subscription?.status === 'active' ? subscription.plan_id : null;
 
   // Subscription Tiers (Section 69)
   const plans = [
@@ -158,10 +119,10 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
     },
     {
       id: 'growth',
-      name: 'Growth Tier (Active)',
+      name: 'Growth Tier',
       price: '₹799',
       period: '/month',
-      badge: 'Current Active Plan',
+      badge: activePlanId === 'growth' ? 'Current Active Plan' : undefined,
       description: 'Full autonomous marketing engine for growing local companies like Aaditech Solution.',
       features: [
         'Everything in Starter',
@@ -300,7 +261,7 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
               <CreditCard className="w-3 h-3" /> Master Blueprint Section 45, 47, 69, 71
             </span>
             <span className="text-xs text-emerald-400 font-bold">
-              Subscription Active • Renews 01 Oct 2026
+              {subscription ? `Subscription: ${subscription.status}` : 'No confirmed subscription'}
             </span>
           </div>
           <h1 className="text-2xl font-black tracking-tight">Admin, Subscriptions & AI Cost Control</h1>
@@ -424,27 +385,10 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
 
                 <div className="mt-6 pt-3">
                   <button
-                    disabled={p.isCurrent || upgradingPlanId === p.id}
-                    onClick={() => handleUpgradeWithRazorpay(p)}
-                    className={`w-full py-2.5 rounded-xl font-bold text-xs transition flex items-center justify-center gap-1.5 ${
-                      p.isCurrent
-                        ? 'bg-slate-100 text-slate-500 cursor-default'
-                        : 'bg-indigo-600 text-white hover:bg-indigo-700'
-                    }`}
+                    disabled
+                    className="w-full py-2.5 rounded-xl font-bold text-xs bg-slate-100 text-slate-500 cursor-not-allowed"
                   >
-                    {upgradingPlanId === p.id ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Initiating Gateway...</span>
-                      </>
-                    ) : p.isCurrent ? (
-                      'Current Plan'
-                    ) : (
-                      <>
-                        <CreditCard className="w-3.5 h-3.5" />
-                        <span>Upgrade with Razorpay</span>
-                      </>
-                    )}
+                    {p.isCurrent ? 'Current confirmed plan' : 'Verified checkout unavailable'}
                   </button>
                 </div>
               </div>
