@@ -716,12 +716,19 @@ export default function App() {
     }
   };
 
+  const leadCallbackGeneration = workspaceLoadGeneration.current;
+  const isCurrentLeadWorkspace = () => !!activeCompanyId && isLiveMode &&
+    activeCompanyIdRef.current === activeCompanyId &&
+    workspaceLoadGeneration.current === leadCallbackGeneration;
+
   const handleUpdateLeadStage = async (leadId: string, stage: LeadItem['stage']) => {
     const companyId = activeCompanyId;
-    if (!companyId) throw new Error('Select a company first.');
-    const res = await updateLeadStageApi(leadId, stage);
+    if (!companyId || !isCurrentLeadWorkspace() || !leads.some(l => l.id === leadId)) {
+      throw new Error('Select a lead in the current workspace first.');
+    }
+    const res = await updateLeadStageApi(leadId, stage, companyId);
     if (res.lead?.company_id !== companyId) throw new Error('Lead update belongs to another workspace.');
-    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during lead update.');
+    if (!isCurrentLeadWorkspace()) throw new Error('Workspace changed during lead update.');
     setLeads(prev => prev.map(l => l.id === leadId ? { ...l, stage } : l));
   };
 
@@ -1151,11 +1158,11 @@ export default function App() {
 
               {renderedTab === 'leads' && (
                 <LeadsCrmView
-                  key={activeCompanyId || business.id}
+                  key={`leads:${activeCompanyId}:${workspaceLoadGeneration.current}`}
                   leads={leads}
                   companyId={activeCompanyId || undefined}
                   onLeadAdded={(newLead) => {
-                    if (activeCompanyIdRef.current === activeCompanyId) setLeads(prev => [newLead, ...prev.filter(l => l.id !== newLead.id)]);
+                    if (isCurrentLeadWorkspace()) setLeads(prev => [newLead, ...prev.filter(l => l.id !== newLead.id)]);
                   }}
                   onUpdateLeadStage={handleUpdateLeadStage}
                 />
