@@ -262,6 +262,26 @@ async function runPhase3AcceptanceTests() {
   assert.strictEqual((await getPublishingRecordsByPostId(guardedDraft.id)).length, 0);
   console.log('  ✅ Autonomous draft guard and eligibility lookup failure regression passed.');
 
+  // One confirmed channel must not mask another channel's definitive failure.
+  const partialPost = await createContentPost({
+    company_id: testCompanyId, title: 'Partial publication regression',
+    caption: 'Regression only', platforms: ['test_confirmed_channel', 'unsupported_test_provider'],
+    status: 'draft',
+  });
+  await createPublishingRecord({
+    post_id: partialPost.id, company_id: testCompanyId,
+    platform: 'test_confirmed_channel', status: 'PUBLISHED',
+    provider_post_id: 'test_partial_receipt', attempt_count: 1, max_attempts: 3,
+    idempotency_key: 'pub_' + partialPost.id + '_test_confirmed_channel',
+  });
+  const partialResult = await executePublishingJob(partialPost);
+  assert.strictEqual(partialResult.overallStatus, 'UNKNOWN');
+  assert.deepStrictEqual(partialResult.platformResults.map(result => result.status), ['PUBLISHED', 'FAILED']);
+  assert.strictEqual(partialResult.platformResults[0]?.providerPostId, 'test_partial_receipt');
+  assert.strictEqual((await getPostById(partialPost.id))?.status, 'unknown');
+  assert.strictEqual((await getPublishingRecordsByPostId(partialPost.id)).length, 2);
+  console.log('  ✅ Partial publication cannot be reported as full success.');
+
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
   // =========================================================================
