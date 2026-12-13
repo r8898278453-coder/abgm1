@@ -2212,6 +2212,42 @@ async function main() {
     }
   });
 
+  await runTest('Content Studio saves only confirmed scheduled records', async () => {
+    const source = readFileSync(new URL('../src/components/ContentStudioView.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const handleSchedulePost =');
+    const end = source.indexOf('  const schedulingInFlight', start);
+    assert.ok(start >= 0 && end > start);
+    const make = new Function('env',
+      'const {companyId,savePostInFlight,generatedPost,setPostActionError,setIsSavingPost,setScheduleSuccessToast,contentType,targetPlatform,renderedReelUrl,scheduleDate,scheduleTimeSlot,createContentPostApi,setLocalPosts,onAddNewPost}=env;\n' +
+      source.slice(start, end).replace('const postPayload: Partial<ContentPost>', 'const postPayload') + '\nreturn handleSchedulePost;');
+    for (const mode of ['confirmed', 'unconfirmed', 'wrong company', 'wrong status', 'concurrent', 'missing workspace']) {
+      let posts: any[] = [{ id: 'existing' }];
+      let calls = 0;
+      let callbacks = 0;
+      const handler = make({
+        companyId: mode === 'missing workspace' ? undefined : 'c1',
+        savePostInFlight: { current: mode === 'concurrent' },
+        generatedPost: { title: 'Example', caption: 'Review this content' },
+        setPostActionError: () => {}, setIsSavingPost: () => {}, setScheduleSuccessToast: () => {},
+        contentType: 'offer', targetPlatform: 'google', renderedReelUrl: null,
+        scheduleDate: '2026-12-21', scheduleTimeSlot: '10:00',
+        createContentPostApi: async (payload: any) => {
+          calls++;
+          assert.equal(posts.length, 1);
+          assert.equal(payload.imageUrl, undefined);
+          return mode === 'unconfirmed' ? null : { id: 'p1', companyId: mode === 'wrong company' ? 'c2' : 'c1',
+            status: mode === 'wrong status' ? 'draft' : 'scheduled', title: 'Example' };
+        },
+        setLocalPosts: (fn: (previous: any[]) => any[]) => { posts = fn(posts); },
+        onAddNewPost: () => { callbacks++; },
+      });
+      await handler();
+      assert.equal(calls, ['concurrent', 'missing workspace'].includes(mode) ? 0 : 1);
+      assert.equal(posts.length, mode === 'confirmed' ? 2 : 1);
+      assert.equal(callbacks, mode === 'confirmed' ? 1 : 0);
+    }
+  });
+
   await runTest('Campaign linked drafts synchronize only confirmed tenant and campaign identities', async () => {
     const source = readFileSync(new URL('../src/components/CampaignsView.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const handleCreateLinkedDraft');
