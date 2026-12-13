@@ -7,6 +7,7 @@ import {
 } from '../server/autonomousEngine';
 import {
   createCompany,
+  createAutonomousAction,
   createReview,
   createLead,
   saveRankObservations,
@@ -247,7 +248,43 @@ async function runTests() {
 
   console.log('  ✅ Test 8 Passed: Complete multi-tenant isolation and immutable audit logging verified.');
 
-  console.log('🎉 ALL 8 AUTONOMOUS GOVERNANCE & LIFECYCLE TESTS PASSED PERFECTLY!');
+  // TEST 9: Conflicting decisions and concurrent execution claims are atomic.
+  const raceAction = await createAutonomousAction({
+    company_id: testTenantA,
+    action_type: 'regression_no_provider',
+    approval_status: 'pending_approval',
+    execution_state: 'idle',
+    verification_state: 'unverified',
+  });
+  const decisionSnapshot = { ...raceAction };
+  const decisions = await Promise.all([
+    updateAutonomousAction(raceAction.id, { approval_status: 'approved' }, decisionSnapshot),
+    updateAutonomousAction(raceAction.id, { approval_status: 'rejected', execution_state: 'blocked' }, decisionSnapshot),
+  ]);
+  assert.equal(decisions.filter(Boolean).length, 1);
+
+  const claimAction = await createAutonomousAction({
+    company_id: testTenantA,
+    action_type: 'regression_no_provider',
+    approval_status: 'approved',
+    execution_state: 'idle',
+    verification_state: 'unverified',
+  });
+  const snapshot = { ...claimAction };
+  assert.equal(await updateAutonomousAction(claimAction.id, { execution_state: 'executing' },
+    { ...snapshot, company_id: testTenantB }), null);
+  const claims = await Promise.all([
+    updateAutonomousAction(claimAction.id, { execution_state: 'executing' }, snapshot),
+    updateAutonomousAction(claimAction.id, { execution_state: 'executing' }, snapshot),
+  ]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  assert.equal((await getAutonomousActionById(claimAction.id))?.execution_state, 'executing');
+  assert.equal((await executeAutonomousAction(claimAction.id, { companyId: testTenantA })).code, 'ACTION_NOT_REPLAYABLE');
+  await updateAutonomousAction(claimAction.id, { execution_state: 'failed' });
+  assert.equal((await executeAutonomousAction(claimAction.id, { companyId: testTenantA })).code, 'ACTION_NOT_REPLAYABLE');
+  console.log('  ✅ Test 9 Passed: Atomic decisions, execution claims, tenant scope and replay guards.');
+
+  console.log('🎉 ALL 9 AUTONOMOUS GOVERNANCE & LIFECYCLE TESTS PASSED!');
 }
 
 runTests().catch((err) => {
