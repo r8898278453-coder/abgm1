@@ -360,7 +360,8 @@ export async function createContentPostApi(post: Partial<ContentPost> & { compan
     const res = await apiRequest<{ success: boolean; post: any }>('/api/content-posts', {
       method: 'POST',
       body: JSON.stringify({
-        companyId: post.companyId,
+        companyId: post.companyId || post.company_id,
+        campaignId: post.campaignId || post.campaign_id || undefined,
         title: post.title,
         type: post.type,
         platforms: post.platforms,
@@ -378,6 +379,8 @@ export async function createContentPostApi(post: Partial<ContentPost> & { compan
     });
     if (res.success && res.post) {
       const p = res.post;
+      if (p.company_id !== (post.companyId || post.company_id) ||
+          (p.campaign_id ?? null) !== (post.campaignId || post.campaign_id || null)) return null;
       return {
         id: p.id,
         company_id: p.company_id,
