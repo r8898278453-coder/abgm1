@@ -317,19 +317,21 @@ export async function publishToFacebookPage(options: FacebookPublishOptions): Pr
     });
 
     const data = await res.json();
-    if (res.ok && (data.id || data.post_id)) {
-      const fbId = data.id || data.post_id;
-      return { success: true, id: fbId };
+    const fbId = data.post_id || data.id;
+    if (res.ok && !data.error && typeof fbId === 'string' && fbId.trim()) {
+      return { success: true, id: fbId.trim() };
     }
 
     return {
       success: false,
-      error: data.error?.message || `Facebook Graph API error (status ${res.status})`,
+      status: res.ok || res.status >= 500 || res.status === 408 ? 'UNKNOWN' : 'FAILED',
+      error: data.error?.message || `Facebook Graph API response unconfirmed (status ${res.status})`,
     };
   } catch (err: any) {
     return {
       success: false,
-      error: err?.message || 'Network timeout connecting to Facebook Graph API',
+      status: 'UNKNOWN',
+      error: 'Facebook publishing response could not be confirmed.',
     };
   }
 }
@@ -398,18 +400,20 @@ export async function publishToInstagram(options: InstagramPublishOptions): Prom
     });
 
     const publishData = await publishRes.json();
-    if (publishRes.ok && publishData.id) {
-      return { success: true, id: publishData.id };
+    if (publishRes.ok && !publishData.error && typeof publishData.id === 'string' && publishData.id.trim()) {
+      return { success: true, id: publishData.id.trim() };
     }
 
     return {
       success: false,
-      error: publishData.error?.message || 'Failed to finalize Instagram media container publish',
+      status: publishRes.ok || publishRes.status >= 500 || publishRes.status === 408 ? 'UNKNOWN' : 'FAILED',
+      error: publishData.error?.message || 'Failed to confirm Instagram media publication',
     };
   } catch (err: any) {
     return {
       success: false,
-      error: err?.message || 'Network timeout connecting to Instagram Graph API',
+      status: 'UNKNOWN',
+      error: 'Instagram publishing response could not be confirmed.',
     };
   }
 }
@@ -499,24 +503,26 @@ export async function sendWhatsAppCloudMessage(
     });
 
     const waData = await waRes.json();
-    if (waRes.ok && waData.messages && waData.messages.length > 0) {
-      const messageId = waData.messages[0].id;
+    const messageId = waData.messages?.[0]?.id;
+    if (waRes.ok && !waData.error && typeof messageId === 'string' && messageId.trim()) {
       return {
         success: true,
-        messageId,
+        messageId: messageId.trim(),
         rawResponse: waData,
       };
     }
 
     return {
       success: false,
-      error: waData.error?.message || `Meta Cloud API rejected message (status ${waRes.status})`,
+      status: waRes.ok || waRes.status >= 500 || waRes.status === 408 ? 'UNKNOWN' : 'FAILED',
+      error: waData.error?.message || `Meta Cloud API message response unconfirmed (status ${waRes.status})`,
       rawResponse: waData,
     };
   } catch (err: any) {
     return {
       success: false,
-      error: err?.message || 'Network timeout connecting to Meta Graph API',
+      status: 'UNKNOWN',
+      error: 'WhatsApp message response could not be confirmed.',
     };
   }
 }
