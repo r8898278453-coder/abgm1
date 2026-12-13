@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Server-owned audit lifecycle persistence (acceptance pending)
+
+- Generic company settings PUT no longer accepts client audit_items or resolution toggles; it preserves the latest server-owned audit lifecycle. Growth score recalculation now atomically updates only growth_score rather than writing a previously read full company payload. GET audit rejects a newer persisted audit timestamp with HTTP 409 (2a7bf0c).
+- Workspace settings autosave no longer sends or depends on auditItems; sidebar critical count excludes resolved issues (ecd81bd).
+- Permanent regression assertions added to phase8SourceTruthAndFailClosed (45f7493, 010fb86). Executed 29/29 isolated assertions against committed source and extracted test block using mocked route dependencies. Covered stale/forged settings inputs, unchanged audit history, score-only update, autosave boundary, current/stale/failed evidence read.
+- Full imported regression suite, TypeScript/build, MySQL concurrent transaction and browser acceptance remain pending. Read guard rejects a newer stored timestamp observed at payload read, not all possible concurrent writes after that read. Previously incorrect historical resolution flags are not migrated automatically.
+- Original baseline unchanged: 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-AUDIT-REMEDIATION and GAP-P0-TRUTH updated; no original task closure claimed.
+
 ## 2026-12-14 IST — Audit tenant and observation-time boundaries (acceptance pending)
 
 - Application commit 09d498f rejects conflicting tenant aliases in rank and verified rating observations, excludes explicitly foreign review/lead/post records from issue generation, and refuses positive rank/rating closure evidence later than the scan timestamp.
