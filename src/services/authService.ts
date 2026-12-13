@@ -221,13 +221,14 @@ export async function fetchCompanyLeads(companyId?: string): Promise<LeadItem[]>
 
 export async function updateLeadStageApi(
   leadId: string,
-  stage: LeadItem['stage']
+  stage: LeadItem['stage'],
+  companyId?: string
 ): Promise<{ success: boolean; lead: any }> {
-  const res = await apiRequest<{ success: boolean; lead: any }>(`/api/leads/${encodeURIComponent(leadId)}/stage`, {
+  const res = await apiRequest<{ success: boolean; lead: any }>(`/api/leads/${encodeURIComponent(leadId)}/stage${companyId ? `?companyId=${encodeURIComponent(companyId)}` : ''}`, {
     method: 'PATCH',
     body: JSON.stringify({ stage }),
   });
-  if (res.success !== true || res.lead?.id !== leadId || res.lead?.stage !== stage) throw new Error('Lead stage update was not confirmed');
+  if (res.success !== true || res.lead?.id !== leadId || res.lead?.stage !== stage || (companyId !== undefined && res.lead?.company_id !== companyId)) throw new Error('Lead stage update was not confirmed');
   return res;
 }
 
