@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Audit remediation workspace navigation (acceptance pending)
+
+- Audit findings now offer an explicit destination in the existing Integrations, Reviews, Local SEO, Calendar, Leads or Website module, based on an exact tenant-scoped allowlist of eight recognized issue IDs. Resolved, foreign, unknown and busy findings cannot invoke navigation (fda9b59).
+- Recommended work is displayed separately from evidence, manual request recording is labeled as such, reverify findings retain access to the relevant tool, and empty audit lists no longer imply a clean audit. Unmounted audit views discard late scan/remediation responses. Optional recommendation field added to the frontend audit contract (ecd2447).
+- Permanent regression coverage added in phase8SourceTruthAndFailClosed (dc77aca). Executed 45/45 isolated assertions from committed source and extracted test block with mocked navigation, state and API dependencies. No full imported suite, TypeScript/build, browser or database acceptance executed.
+- Navigation opens the existing module, not a particular record or automatic fix. Backend requests already dispatched can still complete after the view unmounts; run another evidence audit to confirm persisted outcomes. No fresh provider verification or automatic external remediation claimed.
+- Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-AUDIT-REMEDIATION and GAP-P2-E2E-SYNC updated; no original task closure claimed.
+
 ## 2026-12-14 IST — Server-owned audit lifecycle persistence (acceptance pending)
 
 - Generic company settings PUT no longer accepts client audit_items or resolution toggles; it preserves the latest server-owned audit lifecycle. Growth score recalculation now atomically updates only growth_score rather than writing a previously read full company payload. GET audit rejects a newer persisted audit timestamp with HTTP 409 (2a7bf0c).
