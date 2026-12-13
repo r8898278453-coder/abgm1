@@ -11,6 +11,8 @@ import {
   updateAutonomousAction,
   getAutonomousActionById,
   createContentPost,
+  createPublishingRecord,
+  getPublishingRecordsByPostId,
   getPostById,
   updateContentPostStatus,
   createCompany,
@@ -89,6 +91,33 @@ async function runPhase3AcceptanceTests() {
   const duplicateResult = await executePublishingJob(publishedPost);
   assert.strictEqual(duplicateResult.overallStatus, 'SKIPPED_ALREADY_PUBLISHED', 'Duplicate job must be skipped idempotently');
   console.log('  ✅ Test 2 Passed: Already published post is safely skipped by idempotency gate.');
+
+  // An earlier uncertain or in-flight provider attempt must never be replayed.
+  for (const previousStatus of ['UNKNOWN', 'RETRYING', 'PUBLISHED'] as const) {
+    const priorPost = await createContentPost({
+      company_id: testCompanyId,
+      title: 'Prior provider outcome ' + previousStatus,
+      caption: 'Regression test only',
+      platforms: ['unsupported_test_provider'],
+      status: 'scheduled',
+    });
+    await createPublishingRecord({
+      post_id: priorPost.id,
+      company_id: testCompanyId,
+      platform: 'unsupported_test_provider',
+      status: previousStatus,
+      attempt_count: 1,
+      max_attempts: 3,
+      idempotency_key: 'pub_' + priorPost.id + '_unsupported_test_provider',
+    });
+    const priorResult = await executePublishingJob(priorPost, { force: true });
+    assert.strictEqual(priorResult.overallStatus, 'UNKNOWN');
+    assert.strictEqual(priorResult.platformResults[0]?.attemptsMade, 0);
+    assert.strictEqual(priorResult.platformResults[0]?.success, false);
+    assert.strictEqual((await getPublishingRecordsByPostId(priorPost.id)).length, 1);
+    assert.strictEqual((await getPostById(priorPost.id))?.status, 'unknown');
+  }
+  console.log('  ✅ Prior uncertain attempts and missing provider receipts are not replayed.');
 
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
