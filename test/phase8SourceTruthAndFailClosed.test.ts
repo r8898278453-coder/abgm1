@@ -1307,6 +1307,79 @@ async function main() {
     assert.ok(app.includes('dashboard:') && app.includes('companyId={activeCompanyId || undefined}'));
   });
 
+  await runTest('Ad snapshot commits preserve prior data on failure and reject stale writers', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function commitExternalAdCampaignSnapshot(');
+    const end = source.indexOf('export async function upsertExternalAdCampaign(', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace(/export async function commitExternalAdCampaignSnapshot\([\s\S]*?\): Promise<DbExternalAdCampaign\[\]> \{/, 'async function commitExternalAdCampaignSnapshot(companyId, provider, fetchedAt, campaigns) {')
+      .replace('(rows: DbExternalAdCampaign[])', '(rows)')
+      .replace(/const toRecord = \(c: Omit<DbExternalAdCampaign,[^>]+>, old\?: DbExternalAdCampaign\): DbExternalAdCampaign/, 'const toRecord = (c, old)')
+      .replaceAll(': any', '').replace('const result: DbExternalAdCampaign[]', 'const result')
+      .replace('(row: DbExternalAdCampaign)', '(row)');
+    const make = new Function('env', 'const {crypto,getDbPool,assertNotProductionFallback,inMemoryExternalAdCampaigns}=env;\n' +
+      code + '\nreturn commitExternalAdCampaignSnapshot;');
+    const oldStamp = '2026-10-01T00:00:00.000Z';
+    const newStamp = '2026-10-02T00:00:00.000Z';
+    const fixture = (id: string, stamp: string, spend: number) => ({
+      company_id: 'c1', provider: 'meta_ads', external_campaign_id: id, name: id, status: 'ACTIVE',
+      fetched_at: stamp, spend, impressions: 10, clicks: 1, conversions: null,
+      conversion_tracking_status: 'UNAVAILABLE', revenue: null, revenue_attribution_status: 'UNAVAILABLE',
+      roas: null, raw_metrics_json: '{}',
+    });
+    const setup = (sql: boolean) => {
+      const rows: any[] = [{ ...fixture('a', oldStamp, 10), id: 'existing', internal_campaign_id: 'internal-link' },
+        { ...fixture('foreign', oldStamp, 20), company_id: 'c2', id: 'foreign' }];
+      let staged: any[] = [];
+      let failId = '';
+      let rollback = 0, commit = 0, release = 0, serial = 0;
+      const connection = {
+        beginTransaction: async () => { staged = rows.map(r => ({ ...r })); },
+        query: async (q: string, args: any[]) => {
+          if (q.startsWith('SELECT id FROM companies')) return [[{ id: args[0] }]];
+          if (q.startsWith('SELECT * FROM external_ad_campaigns')) return [staged.filter(r =>
+            r.company_id === args[0] && r.provider === args[1] && (args.length < 3 || r.external_campaign_id === args[2]))];
+          if (q.startsWith('INSERT INTO external_ad_campaigns')) {
+            if (args[3] === failId) throw new Error('fixture write failure');
+            const value = { ...fixture(args[3], args[6], args[7]), id: args[0], company_id: args[1], provider: args[2], revenue: args[12] };
+            const idx = staged.findIndex(r => r.company_id === args[1] && r.provider === args[2] && r.external_campaign_id === args[3]);
+            if (idx < 0) staged.push(value);
+            else staged[idx] = { ...staged[idx], ...value };
+            return [{ affectedRows: 1 }];
+          }
+          throw new Error('Unexpected SQL');
+        },
+        commit: async () => { rows.splice(0, rows.length, ...staged); commit++; },
+        rollback: async () => { rollback++; staged = []; },
+        release: () => { release++; },
+      };
+      const fn = make({ crypto: { randomUUID: () => 'fixture-' + (++serial) },
+        getDbPool: async () => sql ? { getConnection: async () => connection } : null,
+        assertNotProductionFallback: () => { if (sql) throw new Error('fallback'); }, inMemoryExternalAdCampaigns: rows });
+      return { rows, fn, fail: (id: string) => { failId = id; }, counts: () => [commit, rollback, release] };
+    };
+    for (const sql of [false, true]) {
+      const t = setup(sql);
+      const next = await t.fn('c1', 'meta_ads', newStamp, [fixture('a', newStamp, 100), fixture('b', newStamp, 50)]);
+      assert.equal(next.length, 2);
+      assert.equal(next[0].id, 'existing');
+      assert.equal(next[0].internal_campaign_id, 'internal-link');
+      assert.equal(t.rows.find(r => r.company_id === 'c2').spend, 20);
+      await assert.rejects(() => t.fn('c1', 'meta_ads', oldStamp, [fixture('a', oldStamp, 1)]), /STALE_AD_SNAPSHOT/);
+      await assert.rejects(() => t.fn('c1', 'meta_ads', newStamp, [fixture('a', newStamp, 1)]), /STALE_AD_SNAPSHOT/);
+      await assert.rejects(() => t.fn('c1', 'meta_ads', newStamp, [{ ...fixture('a', newStamp, 1), company_id: 'c2' }]), /INVALID_AD_SNAPSHOT/);
+      assert.equal(t.rows.find(r => r.id === 'existing').spend, 100);
+    }
+    const t = setup(true);
+    t.fail('b');
+    await assert.rejects(() => t.fn('c1', 'meta_ads', newStamp, [fixture('a', newStamp, 100), fixture('b', newStamp, 50)]), /fixture write failure/);
+    assert.equal(t.rows.find(r => r.id === 'existing').spend, 10);
+    assert.equal(t.rows.length, 2);
+    assert.deepEqual(t.counts(), [0, 1, 1]);
+    assert.ok(code.includes('FOR UPDATE'));
+  });
+
   await runTest('Ad spend requires tenant credentials, INR evidence and comparable reporting windows', async () => {
     const source = readFileSync(new URL('../server/adCampaignService.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export function sanitizeAdMetricEvidence');
