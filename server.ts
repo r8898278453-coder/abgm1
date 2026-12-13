@@ -3909,6 +3909,32 @@ app.post(['/api/content-posts/:id/publish', '/api/posts/:id/publish'], async (re
   }
 });
 
+// Recheck provider receipts without creating or resending external content.
+app.post(['/api/content-posts/:id/reconcile', '/api/posts/:id/reconcile'], async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+    const post = await getPostById(req.params.id);
+    if (!post || !post.company_id) {
+      res.status(404).json({ success: false, error: 'Content post not found' });
+      return;
+    }
+    const company = await getCompanyById(post.company_id);
+    if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
+      res.status(403).json({ success: false, error: 'Access denied to reconcile this content post' });
+      return;
+    }
+    const result = await executePublishingJob(post, { reconcileOnly: true, triggeredBy: user.email });
+    const success = result.overallStatus === 'PUBLISHED';
+    res.status(result.overallStatus === 'IN_PROGRESS' ? 409 : 200).json({ success, result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
 // Get immutable publishing audit records and idempotency status for a post
 app.get(['/api/content-posts/:id/publishing-history', '/api/posts/:id/publishing-history'], async (req, res) => {
   try {
