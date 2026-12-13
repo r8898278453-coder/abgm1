@@ -3842,11 +3842,12 @@ export async function recordCapturedRazorpayReceipt(input: {
         `UPDATE invoices SET order_id = COALESCE(order_id, ?),
           payment_link_id = COALESCE(payment_link_id, ?), lead_id = COALESCE(lead_id, ?)
           WHERE id = ? AND company_id = ? AND payment_id = ? AND status = 'Paid'
+          AND payment_method = ? AND amount = ? AND total_amount = ? AND gst_amount = 0
           AND (? IS NULL OR order_id IS NULL OR order_id = ?)
           AND (? IS NULL OR payment_link_id IS NULL OR payment_link_id = ?)
           AND (? IS NULL OR lead_id IS NULL OR lead_id = ?)`,
         [input.orderId || null, input.paymentLinkId || null, input.leadId || null,
-          id, input.companyId, input.paymentId,
+          id, input.companyId, input.paymentId, receipt.payment_method, amount, amount,
           input.orderId || null, input.orderId || null,
           input.paymentLinkId || null, input.paymentLinkId || null,
           input.leadId || null, input.leadId || null]);
