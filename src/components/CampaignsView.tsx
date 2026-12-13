@@ -22,9 +22,10 @@ import {
   Link2,
   HelpCircle,
 } from 'lucide-react';
-import { InternalCampaign, ExternalAdCampaign } from '../types';
+import { InternalCampaign, ExternalAdCampaign, ContentPost } from '../types';
 import {
   getInternalCampaignsApi,
+  createContentPostApi,
   createInternalCampaignApi,
   updateInternalCampaignApi,
   deleteInternalCampaignApi,
@@ -38,11 +39,11 @@ import { DataStatusBadge } from './DataStatusBadge';
 
 interface CampaignsViewProps {
   campaigns?: any[];
-  posts?: any[];
+  posts?: ContentPost[];
   companyId?: string;
   onRefreshPosts?: () => Promise<boolean>;
   onUpdateCampaigns?: (campaigns: any[]) => void;
-  onAddNewPost?: (post: any) => void;
+  onAddNewPost?: (post: ContentPost) => void;
   onPublishPost?: (postId: string) => void;
   onVerifyPost?: (postId: string) => Promise<void>;
   onDeletePost?: (postId: string) => void;
@@ -80,6 +81,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   posts = [],
   onVerifyPost,
   onRefreshPosts,
+  onAddNewPost,
 }) => {
   const [verifyingPostId, setVerifyingPostId] = useState<string | null>(null);
   const verificationInFlight = useRef(false);
@@ -122,9 +124,9 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
 
   // New Internal Campaign Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [newCampName, setNewCampName] = useState('Diwali SME Corporate IT & Laptop AMC Special');
-  const [newCampObjective, setNewCampObjective] = useState('Acquire 50+ corporate AMC client contracts in Vashi & Belapur');
-  const [newCampBudget, setNewCampBudget] = useState(6000);
+  const [newCampName, setNewCampName] = useState('');
+  const [newCampObjective, setNewCampObjective] = useState('');
+  const [newCampBudget, setNewCampBudget] = useState(0);
   const [newCampStartDate, setNewCampStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [newCampEndDate, setNewCampEndDate] = useState(new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().split('T')[0]);
   const [newCampChannels, setNewCampChannels] = useState<string[]>(['Google Business', 'Instagram Reels', 'WhatsApp']);
@@ -215,6 +217,56 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       if (current()) setFeedbackToast({ type: 'error', message: 'Campaign operation could not be confirmed.' });
     } finally {
       campaignMutation.current = false;
+    }
+  };
+
+  const [linkedDraft, setLinkedDraft] = useState<{ campaignId: string; title: string; caption: string; platform: ContentPost['platforms'][number]; scheduledDate: string; timeSlot: string } | null>(null);
+  const [savingLinkedDraft, setSavingLinkedDraft] = useState(false);
+  const linkedDraftInFlight = useRef(false);
+
+  const openLinkedDraft = (campaign: InternalCampaign) => {
+    if (!companyId || campaign.companyId !== companyId || linkedDraftInFlight.current) return;
+    setLinkedDraft({ campaignId: campaign.id, title: '', caption: '', platform: 'google',
+      scheduledDate: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10), timeSlot: '10:00' });
+    setFeedbackToast(null);
+  };
+
+  const handleCreateLinkedDraft = async () => {
+    if (!companyId || !linkedDraft || !onAddNewPost || !mounted.current ||
+        linkedDraftInFlight.current || campaignMutation.current || loading || syncing) return;
+    if (!internalCampaigns.some(c => c.id === linkedDraft.campaignId && c.companyId === companyId)) {
+      setFeedbackToast({ type: 'error', message: 'Campaign is no longer available in this workspace.' });
+      return;
+    }
+    const { campaignId, title, caption, platform, scheduledDate, timeSlot } = linkedDraft;
+    if (!title.trim() || caption.trim().length < 3 || !['google', 'facebook', 'instagram', 'whatsapp'].includes(platform) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(timeSlot)) {
+      setFeedbackToast({ type: 'error', message: 'Enter a title, caption and valid schedule.' });
+      return;
+    }
+    linkedDraftInFlight.current = true;
+    setSavingLinkedDraft(true);
+    const generation = loadGeneration.current;
+    const current = () => mounted.current && generation === loadGeneration.current;
+    try {
+      const created = await createContentPostApi({
+        companyId, campaignId, title: title.trim(), caption: caption.trim(), type: 'announcement',
+        platforms: [platform], scheduledDate, timeSlot, status: 'draft',
+      });
+      if (!current()) return;
+      if (!created?.id || (created.companyId || created.company_id) !== companyId ||
+          (created.campaignId || created.campaign_id) !== campaignId || created.status !== 'draft') {
+        setFeedbackToast({ type: 'error', message: 'Linked draft save not confirmed. Refresh Posts before retrying.' });
+        return;
+      }
+      onAddNewPost(created);
+      setLinkedDraft(null);
+      setFeedbackToast({ type: 'success', message: 'Campaign-linked draft saved for review in Calendar.' });
+    } catch {
+      if (current()) setFeedbackToast({ type: 'error', message: 'Linked draft save could not be confirmed.' });
+    } finally {
+      linkedDraftInFlight.current = false;
+      if (current()) setSavingLinkedDraft(false);
     }
   };
 
@@ -546,9 +598,13 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                         ))}
                       </div>
 
+                      <button type="button" disabled={!companyId || savingLinkedDraft || !onAddNewPost || camp.companyId !== companyId}
+                        onClick={() => openLinkedDraft(camp)} className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700 disabled:opacity-50">
+                        <Plus className="w-3.5 h-3.5" /> Create Linked Draft
+                      </button>
                       {/* Bound Content Posts Summary */}
                       {(() => {
-                        const linkedPosts = (posts || []).filter((p: any) => p.campaignId === camp.id || p.campaign_id === camp.id);
+                        const linkedPosts = posts.filter(p => (p.companyId || p.company_id) === companyId && (p.campaignId || p.campaign_id) === camp.id);
                         return linkedPosts.length > 0 ? (
                           <div className="space-y-2 text-[11px] bg-indigo-50/80 rounded-xl px-3 py-2 border border-indigo-100">
                             <div className="flex items-center justify-between">
@@ -903,6 +959,29 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {linkedDraft && (
+        <div role="dialog" aria-modal="true" aria-label="Create campaign linked draft" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60">
+          <form onSubmit={e => { e.preventDefault(); void handleCreateLinkedDraft(); }} className="bg-white rounded-2xl w-full max-w-lg p-5 space-y-3">
+            <h2 className="font-bold">Create linked draft</h2>
+            <p className="text-xs text-slate-600">{internalCampaigns.find(c => c.id === linkedDraft.campaignId)?.name || 'Campaign'} · Review before scheduling. Times are IST.</p>
+            {feedbackToast?.type === 'error' && <p role="alert" className="text-sm text-rose-700">{feedbackToast.message}</p>}
+            <label className="block text-sm">Title<input required maxLength={255} disabled={savingLinkedDraft} className="block w-full border rounded-lg p-2" value={linkedDraft.title} onChange={e => setLinkedDraft(prev => prev && ({ ...prev, title: e.target.value }))} /></label>
+            <label className="block text-sm">Caption<textarea required minLength={3} maxLength={5000} rows={4} disabled={savingLinkedDraft} className="block w-full border rounded-lg p-2" value={linkedDraft.caption} onChange={e => setLinkedDraft(prev => prev && ({ ...prev, caption: e.target.value }))} /></label>
+            <label className="block text-sm">Channel<select disabled={savingLinkedDraft} className="block w-full border rounded-lg p-2" value={linkedDraft.platform} onChange={e => setLinkedDraft(prev => prev && ({ ...prev, platform: e.target.value as ContentPost['platforms'][number] }))}>
+              <option value="google">Google Business Profile</option><option value="facebook">Facebook</option><option value="instagram">Instagram</option><option value="whatsapp">WhatsApp</option>
+            </select></label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block text-sm">Date<input required type="date" disabled={savingLinkedDraft} className="block w-full border rounded-lg p-2" value={linkedDraft.scheduledDate} onChange={e => setLinkedDraft(prev => prev && ({ ...prev, scheduledDate: e.target.value }))} /></label>
+              <label className="block text-sm">Time (IST)<input required type="time" disabled={savingLinkedDraft} className="block w-full border rounded-lg p-2" value={linkedDraft.timeSlot} onChange={e => setLinkedDraft(prev => prev && ({ ...prev, timeSlot: e.target.value }))} /></label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={savingLinkedDraft} onClick={() => setLinkedDraft(null)} className="border rounded-lg px-4 py-2">Cancel</button>
+              <button type="submit" disabled={savingLinkedDraft} className="bg-indigo-600 text-white rounded-lg px-4 py-2 disabled:opacity-50">{savingLinkedDraft ? 'Saving…' : 'Save Draft'}</button>
+            </div>
+          </form>
         </div>
       )}
 
