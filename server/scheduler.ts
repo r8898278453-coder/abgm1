@@ -167,17 +167,16 @@ export async function runAutoPublishJob(): Promise<{
   for (const post of scheduledPosts) {
     if (isScheduledTimePassed(post.scheduled_date, post.scheduled_time, post.time_slot)) {
       try {
-        // Check tenant autopilot status
-        if (post.company_id) {
-          const comp = await getCompanyById(post.company_id);
-          if (comp && !comp.autopilot_enabled) {
-            console.log(`[Scheduler:AutoPublish] Skipped post ${post.id}: Autopilot is disabled for company ${post.company_id}.`);
-            continue;
-          }
-        }
-
-        // Execute strict publishing state machine: Content -> Job -> Provider API -> Provider Success -> Record -> PUBLISHED
-        const jobResult = await executePublishingJob(post);
+        // Evaluate the authoritative post again inside the publishing engine, not just the cron snapshot.
+        const jobResult = await executePublishingJob(post, {
+          triggeredBy: 'scheduler',
+          scheduledGuard: async (currentPost) => {
+            if (isGlobalEmergencyStopActive() || !currentPost.company_id ||
+                !isScheduledTimePassed(currentPost.scheduled_date, currentPost.scheduled_time, currentPost.time_slot)) return false;
+            const comp = await getCompanyById(currentPost.company_id);
+            return Boolean(comp?.autopilot_enabled) && !isGlobalEmergencyStopActive();
+          },
+        });
 
         if (jobResult.overallStatus === 'PUBLISHED') {
           publishedPosts.push({
@@ -199,9 +198,7 @@ export async function runAutoPublishJob(): Promise<{
           } catch {}
 
           const mediaBadge = post.video_url ? '\n🎬 *Format:* 15-Second Remotion MP4 Reel Video' : '';
-          const platforms = Array.isArray(post.platforms) && post.platforms.length > 0
-            ? post.platforms
-            : [post.channel || 'google'];
+          const platforms = jobResult.platformResults.filter(result => result.status === 'PUBLISHED').map(result => result.platform);
 
           const alertMsg = `🚀 *AUTONOMOUS ENGINE: POST PUBLISHED!*
 
@@ -219,6 +216,8 @@ export async function runAutoPublishJob(): Promise<{
           });
         } else if (jobResult.overallStatus === 'SKIPPED_ALREADY_PUBLISHED') {
           console.log(`[Scheduler:AutoPublish] Post "${post.id}" was already published. Skipped duplicate dispatch.`);
+        } else if (jobResult.overallStatus === 'SKIPPED_NOT_ELIGIBLE' || jobResult.overallStatus === 'IN_PROGRESS') {
+          console.log(`[Scheduler:AutoPublish] Deferred post "${post.id}": ${jobResult.message}`);
         } else if (jobResult.overallStatus === 'UNKNOWN') {
           console.warn(
             `[Scheduler:AutoPublish] Post "${post.id}" provider status is UNKNOWN (timeout/unconfirmed): ${jobResult.message}. Post marked as UNKNOWN.`
