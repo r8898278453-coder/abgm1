@@ -425,6 +425,9 @@ export async function publishContentPostApi(postId: string, companyId?: string, 
       method: 'POST',
       body: JSON.stringify({ companyId, force }),
     });
+    if (res.result?.postId !== postId || (companyId !== undefined && res.result?.companyId !== companyId)) {
+      throw new Error('Publishing response identity could not be confirmed.');
+    }
     return res;
   } catch (err: any) {
     return { success: false, error: err?.message || 'Publishing request failed' };
