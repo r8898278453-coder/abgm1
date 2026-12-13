@@ -442,7 +442,7 @@ async function dispatchPlatformWithRetry(
  */
 export async function executePublishingJob(
   postOrOptions: DbContentPost | { postId: string; companyId?: string; platform?: string; payload?: any; platforms?: string[] },
-  options?: { force?: boolean; triggeredBy?: string; scheduledGuard?: (post: DbContentPost) => Promise<boolean> }
+  options?: { force?: boolean; triggeredBy?: string; scheduledGuard?: (post: DbContentPost) => Promise<boolean>; dispatchGuard?: (post: DbContentPost) => Promise<boolean> }
 ): Promise<PublishingJobResult> {
   const request = 'postId' in postOrOptions ? postOrOptions : null;
   const postId = 'postId' in postOrOptions ? postOrOptions.postId : postOrOptions.id;
@@ -469,13 +469,15 @@ export async function executePublishingJob(
     postId: post.id, companyId,
     status: 'SKIPPED_NOT_ELIGIBLE', overallStatus: 'SKIPPED_NOT_ELIGIBLE',
     finalPostStatus: post.status, platformResults: [],
-    message: 'Scheduled publishing is no longer eligible; no provider dispatch attempted.',
+    message: 'Publishing is no longer eligible; no provider dispatch attempted.',
     executedAt: new Date().toISOString(),
   });
   const scheduledEligible = async (): Promise<boolean> => {
-    if (!options?.scheduledGuard) return true;
-    if (post.status !== 'scheduled') return false;
-    try { return await options.scheduledGuard(post); } catch { return false; }
+    try {
+      if (options?.scheduledGuard && (post.status !== 'scheduled' || !await options.scheduledGuard(post))) return false;
+      if (options?.dispatchGuard && !await options.dispatchGuard(post)) return false;
+      return true;
+    } catch { return false; }
   };
   if (!await scheduledEligible()) return skippedScheduled();
 
@@ -528,7 +530,7 @@ export async function executePublishingJob(
       if (!await updateContentPostStatus(post.id, post.status, companyId, 'publishing')) {
         return {
           ...skippedScheduled(), status: 'UNKNOWN', overallStatus: 'UNKNOWN',
-          finalPostStatus: 'unknown', message: 'Scheduled claim release could not be confirmed.',
+          finalPostStatus: 'unknown', message: 'Publishing claim release could not be confirmed.',
         };
       }
       return skippedScheduled();
