@@ -3462,8 +3462,14 @@ export async function deleteInternalCampaign(id: string, companyId?: string): Pr
   try {
     const db = await getDbPool();
     if (db) {
-      const [result]: any = await db.query('DELETE FROM internal_campaigns WHERE id = ? AND company_id = ?', [id, companyId]);
-      return result.affectedRows > 0;
+      const [result]: any = await db.query(
+        'DELETE FROM internal_campaigns WHERE id = ? AND company_id = ? AND NOT EXISTS (SELECT 1 FROM content_posts WHERE campaign_id = ? AND company_id = ?)',
+        [id, companyId, id, companyId]
+      );
+      if (result.affectedRows > 0) return true;
+      const [rows]: any = await db.query('SELECT id FROM internal_campaigns WHERE id = ? AND company_id = ? LIMIT 1', [id, companyId]);
+      if (Array.isArray(rows) && rows.length) throw new Error('CAMPAIGN_HAS_LINKED_CONTENT');
+      return false;
     }
   } catch (err: any) {
     handleDbError('deleteInternalCampaign', err);
@@ -3473,6 +3479,7 @@ export async function deleteInternalCampaign(id: string, companyId?: string): Pr
   assertNotProductionFallback('deleteInternalCampaign');
   const idx = inMemoryInternalCampaigns.findIndex((c) => c.id === id && (!companyId || c.company_id === companyId));
   if (idx >= 0) {
+    if (inMemoryContentPosts.some(p => p.company_id === companyId && p.campaign_id === id)) throw new Error('CAMPAIGN_HAS_LINKED_CONTENT');
     inMemoryInternalCampaigns.splice(idx, 1);
     return true;
   }
