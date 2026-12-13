@@ -94,6 +94,7 @@ import {
   updateAutonomousAction,
   getAutonomousAuditLogsByCompany,
   recordAutonomousAuditLog,
+  reconcileAutonomousWhatsAppDelivery,
   getCompanyPostsByCampaignId,
   enqueueJob,
   getJobsByCompany,
@@ -5330,118 +5331,87 @@ app.get('/api/whatsapp/webhook', (req, res) => {
 // Meta Webhook Inbound Message & Status Receiver (POST /api/whatsapp/webhook with HMAC-SHA256 signature verification)
 app.post('/api/whatsapp/webhook', async (req, res) => {
   try {
-    // 1. HMAC-SHA256 Payload Signature Verification
-    const hubSignature = req.headers['x-hub-signature-256'] as string | undefined;
-    const appSecret =
-      process.env.WHATSAPP_APP_SECRET ||
-      process.env.META_APP_SECRET ||
-      process.env.WHATSAPP_WEBHOOK_SECRET;
-
-    const rawBody = (req as any).rawBody || Buffer.from(JSON.stringify(req.body));
-    const sigCheck = verifyWhatsAppWebhookSignature({ rawBody, signature: hubSignature, appSecret });
-    if (!sigCheck.isValid) {
-      console.warn('[WhatsApp Webhook] Invalid HMAC-SHA256 signature rejected:', sigCheck.error);
-      res.status(403).json({ error: 'Invalid webhook signature' });
-      return;
+    const signature = req.headers['x-hub-signature-256'];
+    const appSecret = process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET;
+    const rawBody = (req as any).rawBody;
+    if (!Buffer.isBuffer(rawBody) || typeof signature !== 'string' || !appSecret ||
+        !verifyWhatsAppWebhookSignature({ rawBody, signature, appSecret, isProduction: true }).isValid) {
+      return res.status(403).json({ error: 'Invalid webhook signature' });
     }
-
-    // 2. Parse Inbound Message and Contacts
-    const entry = req.body.entry?.[0];
-    const change = entry?.changes?.[0]?.value;
-    const wabaId = entry?.id;
-    const phoneNumberId = change?.metadata?.phone_number_id;
-    const displayPhone = change?.metadata?.display_phone_number;
-
-    const message = change?.messages?.[0];
-    const contact = change?.contacts?.[0];
-    const statusUpdate = change?.statuses?.[0];
-
-    // 3. Strict Multi-Tenant Mapping (Do NOT use generic/default company)
-    const matchedCompanyId = await findCompanyByWhatsAppIdentifier({
-      phoneNumberId,
-      wabaId,
-      displayPhoneNumber: displayPhone,
-    });
-
-    if (!matchedCompanyId) {
-      console.warn(`[WhatsApp Webhook] Unmatched tenant for phone_number_id=${phoneNumberId}, waba_id=${wabaId}. Strict multi-tenant isolation prevents routing to generic company.`);
-      res.status(200).json({ status: 'ok', warning: 'UNMATCHED_TENANT_IGNORED' });
-      return;
+    let body: any;
+    try { body = JSON.parse(rawBody.toString('utf8')); }
+    catch { return res.status(400).json({ error: 'Invalid webhook payload' }); }
+    if (body?.object !== 'whatsapp_business_account' || !Array.isArray(body.entry)) {
+      return res.status(400).json({ error: 'Invalid WhatsApp event envelope' });
     }
-
-    // 4. Duplicate Webhook Processing Prevention (Idempotency)
-    const eventId = message?.id || (statusUpdate?.id ? `status_${statusUpdate.id}_${statusUpdate.status}` : undefined);
-    if (eventId && (await isWebhookEventProcessed(eventId))) {
-      console.log(`[WhatsApp Webhook] Idempotent duplicate event ignored: ${eventId}`);
-      res.status(200).json({ status: 'ok', duplicate: true, eventId });
-      return;
-    }
-
-    // Handle delivery status notifications
-    if (statusUpdate && eventId) {
-      console.log(`[WhatsApp Status] Message ${statusUpdate.id} status updated to: ${statusUpdate.status} (Company: ${matchedCompanyId})`);
-      await markWebhookEventProcessed(eventId, `whatsapp_status_${statusUpdate.status}`, matchedCompanyId);
-      res.status(200).json({ status: 'status_recorded', eventId });
-      return;
-    }
-
-    if (message && contact) {
-      const fromPhone = message.from;
-      const contactName = contact.profile?.name || `WhatsApp Client (+${fromPhone})`;
-
-      let textBody = '';
-      if (message.type === 'text') {
-        textBody = message.text?.body || '';
-      } else if (message.type === 'interactive') {
-        textBody = message.interactive?.button_reply?.title || message.interactive?.list_reply?.title || '[Interactive Response]';
-      } else if (message.type === 'button') {
-        textBody = message.button?.text || '[Button Click]';
-      } else if (message.type === 'image') {
-        textBody = `[Image Received: ${message.image?.caption || 'No caption'}]`;
-      } else if (message.type === 'document') {
-        textBody = `[Document: ${message.document?.filename || 'File'}]`;
-      } else {
-        textBody = `[${message.type || 'Media'} Message]`;
+    const eventKey = (parts: string[]) => 'WA-' + crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 60);
+    let processed = 0, unmatched = 0;
+    for (const entry of body.entry) {
+      if (!Array.isArray(entry?.changes)) continue;
+      for (const change of entry.changes) {
+        if (change?.field !== 'messages') continue;
+        const value = change.value;
+        const senderId = value?.metadata?.phone_number_id;
+        const companyId = await findCompanyByWhatsAppIdentifier({
+          phoneNumberId: senderId, wabaId: entry.id, displayPhoneNumber: value?.metadata?.display_phone_number,
+        });
+        if (!companyId) { unmatched++; continue; }
+        const company = await getCompanyById(companyId);
+        if (!company) { unmatched++; continue; }
+        for (const event of Array.isArray(value?.statuses) ? value.statuses : []) {
+          const { id, status, recipient_id, timestamp } = event || {};
+          if (typeof id !== 'string' || !id.trim() || id.length > 512 ||
+              typeof recipient_id !== 'string' || !/^[1-9][0-9]{7,14}$/.test(recipient_id) ||
+              !['sent', 'delivered', 'read', 'failed'].includes(status) ||
+              typeof timestamp !== 'string' || !/^[0-9]+$/.test(timestamp) ||
+              !Number.isSafeInteger(Number(timestamp)) || Number(timestamp) <= 0) continue;
+          const key = eventKey([companyId, senderId, id, recipient_id, status, timestamp]);
+          if (await isWebhookEventProcessed(key)) continue;
+          const outcome = await reconcileAutonomousWhatsAppDelivery({
+            companyId, senderId, messageId: id, recipientId: recipient_id, status, timestamp: Number(timestamp),
+          });
+          if (outcome === 'UNMATCHED') { unmatched++; continue; }
+          await markWebhookEventProcessed(key, 'whatsapp_status_' + status, companyId);
+          processed++;
+        }
+        for (const message of Array.isArray(value?.messages) ? value.messages : []) {
+          if (typeof message?.id !== 'string' || !message.id.trim() || message.id.length > 512 ||
+              typeof message.from !== 'string' || !/^[1-9][0-9]{7,14}$/.test(message.from)) continue;
+          const key = eventKey([companyId, senderId, message.id, 'inbound']);
+          if (await isWebhookEventProcessed(key)) continue;
+          const contact = (Array.isArray(value.contacts) ? value.contacts : []).find((c: any) => c?.wa_id === message.from);
+          const name = typeof contact?.profile?.name === 'string' && contact.profile.name.trim()
+            ? contact.profile.name.trim().slice(0, 200) : 'WhatsApp contact';
+          const text = message.type === 'text' ? message.text?.body :
+            message.type === 'interactive' ? (message.interactive?.button_reply?.title || message.interactive?.list_reply?.title) :
+            message.type === 'button' ? message.button?.text : '[' + String(message.type || 'Media') + ' message]';
+          const textBody = typeof text === 'string' ? text.slice(0, 4000) : '';
+          const leadId = 'lead_wa_' + key.slice(3, 55);
+          const intent = calculateMessageIntent(textBody, { service: 'WhatsApp Direct Inquiry', phone: message.from });
+          let saved = await getLeadById(leadId);
+          if (!saved) {
+            try {
+              saved = await createLead({
+                id: leadId, company_id: companyId, name, phone: '+' + message.from,
+                service: 'WhatsApp Direct Inquiry', stage: 'new', intent_score: intent.score ?? null,
+                source: 'WhatsApp Cloud Inbound', notes: 'Inbound text: ' + textBody,
+              });
+            } catch (err) {
+              // A concurrent delivery may already have inserted the deterministic lead ID.
+              saved = await getLeadById(leadId);
+              if (!saved) throw err;
+            }
+          }
+          if (saved.company_id !== companyId || saved.phone !== '+' + message.from) throw new Error('WHATSAPP_INBOUND_LEAD_CONFLICT');
+          await markWebhookEventProcessed(key, 'whatsapp_inbound_message', companyId);
+          processed++;
+        }
       }
-
-      console.log(`[WhatsApp Inbound] Received message ${message.id} from ${contactName} (${fromPhone}) for company ${matchedCompanyId}: ${textBody}`);
-
-      const intentAnalysis = calculateMessageIntent(textBody, {
-        service: 'WhatsApp Direct Inquiry',
-        phone: fromPhone,
-      });
-
-      const matchedCompany = matchedCompanyId ? await getCompanyById(matchedCompanyId) : null;
-      const compName = matchedCompany?.name || 'Our Team';
-
-      // Auto-ingest lead into database for the matched company tenant
-      await createLead({
-        company_id: matchedCompanyId,
-        name: contactName,
-        company: 'WhatsApp Inbound Inquiry',
-        phone: `+${fromPhone}`,
-        service: 'WhatsApp Direct Inquiry',
-        budget: 'Pending Discussion',
-        stage: 'new',
-        intent_score: intentAnalysis.score ?? null,
-        source: 'WhatsApp Cloud Inbound',
-        notes: `Inbound text: "${textBody}" [Provider Message ID: ${message.id}]${intentAnalysis.reasons.length > 0 ? ` [Intent Signals: ${intentAnalysis.reasons.join(', ')}]` : ''}`,
-        ai_suggested_reply: `Namaste ${contactName}! ${compName} has received your message. A dedicated consultant will reply right here on WhatsApp shortly.`,
-      }).catch((e) => console.warn('Failed to save inbound WhatsApp lead:', e));
-
-      // Mark webhook event processed
-      await markWebhookEventProcessed(message.id, 'whatsapp_inbound_message', matchedCompanyId);
-
-      // Push instant Telegram alert
-      sendTelegramPushAlert(
-        `💬 *NEW WHATSAPP INBOUND MESSAGE!*\n\n🏢 *Tenant:* \`${matchedCompanyId}\`\n👤 *Client:* ${contactName}\n📞 *Phone:* \`+${fromPhone}\`\n📝 *Message:* "${textBody}"\n🆔 *Message ID:* \`${message.id}\`\n\n⚡ Ingested into CRM lead pipeline automatically.`
-      ).catch(() => {});
     }
-
-    res.status(200).json({ status: 'ok' });
-  } catch (err: any) {
-    console.warn('[WhatsApp Webhook] Handler error:', err?.message);
-    res.status(200).json({ status: 'handled_with_error' });
+    // Do not send tenant message contents or phone numbers to a shared Telegram destination.
+    return res.status(200).json({ status: 'ok', processed, unmatched });
+  } catch {
+    return res.status(503).json({ status: 'retry_required' });
   }
 });
 
