@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Saved draft editing — 2026-12-14 IST
+
+Application commits: 25b86a3, b9b835c, 46b7126, 0a72693, 9604591. Calendar draft editing and schedule correction implemented. 19/19 isolated targeted checks passed; permanent regression commit blocked, full build/test, MySQL and browser acceptance pending. Original task baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Content approval — 2026-12-14 IST
 
 Six application commits: 2b48a3c, 9cbb004, d3399aa, 68da1d4, 4156a9c, 4376e3e. Regression commit 04455f0. 18/18 targeted mocked handler checks passed. Full build/test, MySQL and browser acceptance pending. Original task baseline remains 69/93; consult IMPLEMENTATION_STATE.md and GAP_REGISTER.md before continuing.
