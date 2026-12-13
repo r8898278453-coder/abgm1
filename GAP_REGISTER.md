@@ -1,5 +1,14 @@
 # Gap Register
 
+## Campaign-linked draft evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-P1-CAMP-BIND | c749c87, 8a91ce8: linked draft creation through canonical API and confirmed campaign identity | 12/12 isolated mocked checks passed; MySQL relational persistence and browser acceptance pending |
+| GAP-P2-E2E-SYNC | c749c87: confirmed linked draft added to shared workspace content state | Full build and end-to-end validation pending |
+
+Original baseline remains 69/93 validated, 24 remaining. No original task closure claimed. Linked drafts require review before scheduling and are not external ad campaigns.
+
 ## Saved post refresh evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
