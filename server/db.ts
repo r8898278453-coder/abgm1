@@ -3783,6 +3783,53 @@ export async function getInvoiceByOrderId(orderId: string, companyId?: string): 
   return found || null;
 }
 
+/** One immutable ledger receipt per provider payment, without inferred tax or plan data. */
+export async function recordCapturedRazorpayReceipt(input: {
+  companyId: string; paymentId: string; amountPaise: number;
+  orderId?: string; paymentLinkId?: string;
+}): Promise<DbInvoice> {
+  if (!input.companyId || !/^pay_[A-Za-z0-9]+$/.test(input.paymentId) ||
+      !Number.isSafeInteger(input.amountPaise) || input.amountPaise <= 0 ||
+      input.amountPaise > 9999999999) throw new Error('INVALID_CAPTURED_PAYMENT');
+  const id = 'RZP-' + crypto.createHash('sha256').update(input.paymentId).digest('hex').slice(0, 60);
+  const amount = input.amountPaise / 100;
+  const receipt: DbInvoice = {
+    id, company_id: input.companyId, date: new Date().toISOString().slice(0, 10),
+    plan: 'Captured payment receipt (tax not allocated)',
+    amount, gst_amount: 0, total_amount: amount,
+    payment_method: 'Razorpay (verified capture)', payment_id: input.paymentId,
+    order_id: input.orderId, payment_link_id: input.paymentLinkId,
+    status: 'Paid', created_at: new Date().toISOString(),
+  };
+  const confirm = (row: any): DbInvoice => {
+    if (!row || row.company_id !== input.companyId || row.payment_id !== input.paymentId ||
+        Math.round(Number(row.total_amount) * 100) !== input.amountPaise ||
+        row.status !== 'Paid') throw new Error('PAYMENT_LEDGER_CONFLICT');
+    return { ...row, amount: Number(row.amount), gst_amount: Number(row.gst_amount), total_amount: Number(row.total_amount) };
+  };
+  const db = await getDbPool();
+  if (db) {
+    // The deterministic primary key prevents duplicate inserts across concurrent webhook workers.
+    const [legacy]: any = await db.query('SELECT * FROM invoices WHERE payment_id = ? LIMIT 2', [input.paymentId]);
+    if (legacy.length > 1) throw new Error('PAYMENT_LEDGER_CONFLICT');
+    if (legacy.length === 1) return confirm(legacy[0]);
+    await db.query(
+      `INSERT INTO invoices (id, company_id, date, plan, amount, gst_amount, total_amount,
+       payment_method, payment_id, order_id, payment_link_id, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id`,
+      [id, receipt.company_id, receipt.date, receipt.plan, amount, 0, amount,
+       receipt.payment_method, input.paymentId, input.orderId || null, input.paymentLinkId || null, 'Paid']);
+    const [rows]: any = await db.query('SELECT * FROM invoices WHERE id = ? LIMIT 1', [id]);
+    return confirm(rows[0]);
+  }
+  assertNotProductionFallback('recordCapturedRazorpayReceipt');
+  const existing = inMemoryInvoices.filter(inv => inv.payment_id === input.paymentId || inv.id === id);
+  if (existing.length > 1) throw new Error('PAYMENT_LEDGER_CONFLICT');
+  if (existing.length === 1) return confirm(existing[0]);
+  inMemoryInvoices.unshift(receipt);
+  return { ...receipt };
+}
+
 export async function createInvoice(invoice: Partial<DbInvoice> & { company_id: string }): Promise<DbInvoice> {
   // Duplicate prevention check: Check if an invoice with matching payment_id or order_id already exists
   if (invoice.payment_id) {
