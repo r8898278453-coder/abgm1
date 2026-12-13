@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Campaign-linked drafts — 2026-12-14 IST
+
+Application commit c749c87; regression commit 8a91ce8. Campaign Manager now creates real linked review drafts and synchronizes confirmed company/campaign records. 12/12 isolated mocked handler checks passed. Full build/test, MySQL and browser acceptance pending. Original task baseline remains 69/93; see IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Saved post refresh — 2026-12-14 IST
 
 Application commits a8c31e2, 2e49516, d2e4ea5, 6a62409; regression commit 2e6dc03. Manual saved post refresh across Calendar, Content Studio and Campaigns now uses central workspace-scoped state. 11/11 isolated mocked checks passed. Full build/test, DB and browser acceptance pending; original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
