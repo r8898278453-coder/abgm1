@@ -189,6 +189,61 @@ async function runMetaWhatsAppTests() {
   assert(Boolean(savedLead && savedLead.notes?.includes(inboundMsgId)), 'Inbound lead must persist provider message ID in CRM database');
   console.log('  ✅ Test 6 Passed: Provider message ID properly persisted in database records.');
 
+  // Provider response contracts: no live network or real credentials are used.
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({}), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+    const missingReceipt = await publishToFacebookPage({
+      pageId: 'test-page', accessToken: 'test-token', message: 'Regression test',
+    });
+    assert(!missingReceipt.success && missingReceipt.status === 'UNKNOWN', 'Successful HTTP status without provider ID is unconfirmed');
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'Upstream failure' } }), {
+      status: 503, headers: { 'Content-Type': 'application/json' },
+    });
+    const uncertain = await publishToFacebookPage({
+      pageId: 'test-page', accessToken: 'test-token', message: 'Regression test',
+    });
+    assert(!uncertain.success && uncertain.status === 'UNKNOWN', 'HTTP 503 must not be treated as definitive rejection');
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'Permission denied' } }), {
+      status: 403, headers: { 'Content-Type': 'application/json' },
+    });
+    const rejected = await publishToFacebookPage({
+      pageId: 'test-page', accessToken: 'test-token', message: 'Regression test',
+    });
+    assert(!rejected.success && rejected.status === 'FAILED', 'HTTP 403 is a definitive rejection');
+
+    let instagramCalls = 0;
+    globalThis.fetch = async () => new Response(JSON.stringify(++instagramCalls === 1 ? { id: 'test-container' } : {}), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+    const instagramMissingReceipt = await publishToInstagram({
+      instagramId: 'test-account', accessToken: 'test-token',
+      caption: 'Regression test', imageUrl: 'https://example.com/test.jpg',
+    });
+    assert(!instagramMissingReceipt.success && instagramMissingReceipt.status === 'UNKNOWN', 'Instagram container ID is not a publication receipt');
+    assert(instagramCalls === 2, 'Instagram test must reach final publication request');
+
+    globalThis.fetch = async () => { throw new Error('Mock connection failure'); };
+    const disconnected = await publishToFacebookPage({
+      pageId: 'test-page', accessToken: 'test-token', message: 'Regression test',
+    });
+    assert(!disconnected.success && disconnected.status === 'UNKNOWN', 'Transport failure requires reconciliation');
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ id: 'test-provider-receipt' }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+    const confirmed = await publishToFacebookPage({
+      pageId: 'test-page', accessToken: 'test-token', message: 'Regression test',
+    });
+    assert(confirmed.success && confirmed.id === 'test-provider-receipt', 'Valid provider receipt must be preserved');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
   console.log('\n🎉 ALL META & WHATSAPP INTEGRATION TESTS PASSED PERFECTLY!\n');
 }
 
