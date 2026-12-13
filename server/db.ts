@@ -3127,11 +3127,12 @@ export async function updatePublishingRecord(
       }
 
       setValues.push(id);
-      await db.query(`UPDATE publishing_records SET ${setClauses.join(', ')} WHERE id = ?`, setValues);
-      return true;
+      const [result]: any = await db.query(`UPDATE publishing_records SET ${setClauses.join(', ')} WHERE id = ?`, setValues);
+      return result.affectedRows > 0;
     }
   } catch (err: any) {
     handleDbError('updatePublishingRecord', err);
+    throw err;
   }
 
   assertNotProductionFallback('updatePublishingRecord');
