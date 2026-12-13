@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Content Studio saves — 2026-12-14 IST
+
+Application commits a8f9e3c, c07a661, fc4cee3, df4d107; regression commit ea70579. Confirmed-only scheduling and accurate media mapping implemented. 10/10 isolated mocked checks passed. Full build/test, MySQL and browser acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Campaign binding transactions — 2026-12-14 IST
 
 Application commits 360a4ee, 548df57; regression commit 87aa4ad. Linked creation and campaign deletion share a tenant-scoped parent row transaction lock. Ten isolated mocked/in-memory checks passed. Real MySQL concurrency, full build/test and browser acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
