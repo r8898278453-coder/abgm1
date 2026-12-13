@@ -43,6 +43,7 @@ interface CampaignsViewProps {
   onUpdateCampaigns?: (campaigns: any[]) => void;
   onAddNewPost?: (post: any) => void;
   onPublishPost?: (postId: string) => void;
+  onVerifyPost?: (postId: string) => Promise<void>;
   onDeletePost?: (postId: string) => void;
 }
 
@@ -76,7 +77,19 @@ export function summarizeReportedAdCampaigns(campaigns: ExternalAdCampaign[]) {
 export const CampaignsView: React.FC<CampaignsViewProps> = ({
   companyId,
   posts = [],
+  onVerifyPost,
 }) => {
+  const [verifyingPostId, setVerifyingPostId] = useState<string | null>(null);
+  const verificationInFlight = useRef(false);
+  const handleVerifyPost = async (postId: string) => {
+    if (!companyId || !onVerifyPost || verificationInFlight.current || !posts.some(p => p.id === postId && p.status === 'unknown')) return;
+    verificationInFlight.current = true;
+    setVerifyingPostId(postId);
+    try { await onVerifyPost(postId); } finally {
+      verificationInFlight.current = false;
+      setVerifyingPostId(null);
+    }
+  };
   const [activeTab, setActiveTab] = useState<'internal' | 'external_ads' | 'attribution'>('internal');
   const [internalCampaigns, setInternalCampaigns] = useState<InternalCampaign[]>([]);
   const [externalCampaigns, setExternalCampaigns] = useState<ExternalAdCampaign[]>([]);
@@ -510,14 +523,24 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                       {(() => {
                         const linkedPosts = (posts || []).filter((p: any) => p.campaignId === camp.id || p.campaign_id === camp.id);
                         return linkedPosts.length > 0 ? (
-                          <div className="flex items-center justify-between text-[11px] bg-indigo-50/80 rounded-xl px-3 py-1.5 border border-indigo-100">
-                            <span className="font-semibold text-indigo-950 flex items-center gap-1.5">
-                              <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-pulse"></span>
-                              {linkedPosts.length} Content {linkedPosts.length === 1 ? 'Post' : 'Posts'} Linked
-                            </span>
-                            <span className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">
-                              Bound Execution
-                            </span>
+                          <div className="space-y-2 text-[11px] bg-indigo-50/80 rounded-xl px-3 py-2 border border-indigo-100">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-indigo-950">{linkedPosts.length} Content {linkedPosts.length === 1 ? 'Post' : 'Posts'} Linked</span>
+                              <span className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">Bound Execution</span>
+                            </div>
+                            {linkedPosts.map(post => (
+                              <div key={post.id} className="flex items-center justify-between gap-2 border-t border-indigo-100 pt-2">
+                                <span className="min-w-0 truncate">{post.title || post.id}</span>
+                                <span className="uppercase font-semibold">{post.status}</span>
+                                {post.status === 'unknown' && onVerifyPost && (
+                                  <button type="button" disabled={!!verifyingPostId || !companyId}
+                                    onClick={() => { void handleVerifyPost(post.id); }}
+                                    className="text-indigo-700 font-bold disabled:opacity-50">
+                                    {verifyingPostId === post.id ? 'Checking…' : 'Verify Status'}
+                                  </button>
+                                )}
+                              </div>
+                            ))}
                           </div>
                         ) : null;
                       })()}
