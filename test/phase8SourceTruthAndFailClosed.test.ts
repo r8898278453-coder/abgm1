@@ -1454,6 +1454,71 @@ async function main() {
     assert.ok(!route.includes('sendTelegramPushAlert('));
   });
 
+  await runTest('WhatsApp service eligibility is scoped, time limited and respects sticky opt-outs', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function isWhatsAppOptOut');
+    const end = source.indexOf('/**\n * Reserve one autonomous initial follow-up per lead', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replaceAll('export ', '')
+      .replace('(text: string): boolean', '(text)')
+      .replace('(companyId: string, senderId: string, recipientId: string, leadId: string, timestamp: number, optedOut: boolean): Promise<void>', '(companyId, senderId, recipientId, leadId, timestamp, optedOut)')
+      .replace('(companyId: string, senderId: string, recipientId: string, leadId: string, now = Math.floor(Date.now() / 1000)): Promise<boolean>', '(companyId, senderId, recipientId, leadId, now = Math.floor(Date.now() / 1000))')
+      .replace('let state: { lastInboundAt: number; leadId: string; optedOut: boolean } | undefined', 'let state')
+      .replaceAll(': any', '');
+    const make = new Function('env', 'const {getDbPool,assertNotProductionFallback,inMemoryWhatsAppServiceWindows}=env;\n' + code +
+      '\nreturn {isWhatsAppOptOut,recordWhatsAppServiceEvidence,hasWhatsAppServiceEligibility};');
+    const now = Math.floor(Date.now()/1000);
+    for (const sql of [false,true]) {
+      const memory = new Map<string, any>();
+      const rows = new Map<string, any>();
+      const helpers = make({ inMemoryWhatsAppServiceWindows: memory,
+        assertNotProductionFallback: () => { if (sql) throw new Error('fallback'); },
+        getDbPool: async () => sql ? { query: async (q: string, args: any[]) => {
+          const key = JSON.stringify(args.slice(0,3));
+          if (q.startsWith('INSERT')) {
+            const old = rows.get(key);
+            rows.set(key, { last_inbound_at: Math.max(old?.last_inbound_at || 0,args[3]),
+              lead_id: !old || args[3] > old.last_inbound_at ? args[4] : old.lead_id,
+              opted_out: Math.max(old?.opted_out || 0,args[5]) });
+            return [{}];
+          }
+          if (q.startsWith('SELECT')) return [rows.has(key) ? [rows.get(key)] : []];
+          throw new Error('unexpected query');
+        } } : null });
+      const { isWhatsAppOptOut: optOut, recordWhatsAppServiceEvidence: record, hasWhatsAppServiceEligibility: eligible } = helpers;
+      const ids = ['c1','123','919820012345'];
+      assert.equal(await eligible(...ids,'l1',now),false);
+      await record(...ids,'l1',now-60,false);
+      assert.equal(await eligible(...ids,'l1',now),true);
+      assert.equal(await eligible(...ids,'l1',now-61),false);
+      assert.equal(await eligible(...ids,'l1',now-60+86399),true);
+      assert.equal(await eligible(...ids,'l1',now-60+86400),false);
+      assert.equal(await eligible('c2',ids[1],ids[2],'l1',now),false);
+      assert.equal(await eligible(ids[0],'456',ids[2],'l1',now),false);
+      assert.equal(await eligible(ids[0],ids[1],'919999999999','l1',now),false);
+      await record(...ids,'l2',now-30,false);
+      assert.equal(await eligible(...ids,'l1',now),false);
+      assert.equal(await eligible(...ids,'l2',now),true);
+      await record(...ids,'older',now-90,false);
+      assert.equal(await eligible(...ids,'l2',now),true);
+      await record(...ids,'stop',now-100,true);
+      assert.equal(await eligible(...ids,'l2',now),false);
+      await record(...ids,'new',now,false);
+      assert.equal(await eligible(...ids,'new',now),false);
+      assert.equal(optOut(' STOP! '),true);
+      assert.equal(optOut('unsubscribe'),true);
+      assert.equal(optOut('do not contact me'),true);
+      assert.equal(optOut('Please stop by our office'),false);
+      await assert.rejects(() => record(...ids,'future',now+3600,false),/INVALID_WHATSAPP_SERVICE_EVIDENCE/);
+      await assert.rejects(() => record(...ids,'bad',0,false),/INVALID_WHATSAPP_SERVICE_EVIDENCE/);
+    }
+    const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const route = api.slice(api.indexOf("app.post('/api/whatsapp/webhook',"),api.indexOf('// ---------------- META SOCIAL DIRECT DISPATCH'));
+    assert.ok(route.includes('await recordWhatsAppServiceEvidence'));
+    assert.ok(route.includes("message.type === 'text' && textBody.trim()"));
+    assert.ok(route.indexOf("if (optedOut) {") < route.indexOf("await createLead({"));
+  });
+
   await runTest('Durable autonomous WhatsApp claim prevents duplicate initial followups', async () => {
     const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export async function claimAutonomousWhatsAppDispatch(');
@@ -1540,7 +1605,7 @@ async function main() {
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end).replaceAll('export ', '').replace('value: unknown): string | null', 'value)')
       .replace('action: DbAutonomousAction', 'action').replace('code: string, message: string', 'code, message').replaceAll(' as const', '');
-    const make = new Function('env', 'const {getAllLeads,resolveWhatsAppCredentials,getCompanyById,isGlobalEmergencyStopActive,claimAutonomousWhatsAppDispatch,sendWhatsAppCloudMessage}=env;\n' +
+    const make = new Function('env', 'const {getAllLeads,resolveWhatsAppCredentials,getCompanyById,isGlobalEmergencyStopActive,claimAutonomousWhatsAppDispatch,hasWhatsAppServiceEligibility,sendWhatsAppCloudMessage}=env;\n' +
       code + '\nreturn {normalizeAutonomousRecipient,dispatchApprovedLeadFollowup};');
     const base = { id: 'a1', company_id: 'c1', approval_status: 'approved',
       payload: { leadId: 'l1', recipientPhone: '+91 98200 12345', message: 'Thank you for your inquiry.' },
@@ -1548,12 +1613,14 @@ async function main() {
     const lead = { id: 'l1', company_id: 'c1', stage: 'new', phone: '+919820012345' };
     const setup = (opts: any = {}) => {
       const sent: any[] = [];
+      let eligibilityChecks = 0;
       const adapter = make({
         getAllLeads: async () => opts.leads ?? [lead],
         resolveWhatsAppCredentials: async () => ({ configured: !opts.missing, phoneNumberId: opts.sender || '123' }),
         getCompanyById: async () => ({ autopilot_enabled: !opts.paused }),
         isGlobalEmergencyStopActive: () => !!opts.emergency,
         claimAutonomousWhatsAppDispatch: async () => !opts.duplicate,
+        hasWhatsAppServiceEligibility: async () => !opts.ineligible && !(opts.revoked && ++eligibilityChecks > 1),
         sendWhatsAppCloudMessage: async (_creds: any, payload: any) => { sent.push(payload); return opts.response ?? { success: true, messageId: 'wamid.fixture' }; },
       });
       return { ...adapter, sent, run: (patch: any = {}) => adapter.dispatchApprovedLeadFollowup({ ...base, ...patch }) };
@@ -1577,7 +1644,7 @@ async function main() {
       assert.equal(t.sent.length, 0);
     }
     for (const opts of [{ leads: [{ ...lead, company_id: 'c2' }] }, { leads: [{ ...lead, stage: 'won' }] },
-      { leads: [] }, { missing: true }, { sender: '../invalid' }, { paused: true }, { emergency: true }, { duplicate: true }]) {
+      { leads: [] }, { missing: true }, { sender: '../invalid' }, { paused: true }, { emergency: true }, { duplicate: true }, { ineligible: true }, { revoked: true }]) {
       t = setup(opts);
       assert.equal((await t.run()).status, 'BLOCKED');
       assert.equal(t.sent.length, 0);
@@ -2308,7 +2375,8 @@ async function main() {
   console.log('\n--- 6. Canonical Table & Index Registry Verification ---');
 
   await runTest('CANONICAL_REQUIRED_TABLES includes durable provider watermark schema', async () => {
-    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 32);
+    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 33);
+    assert(CANONICAL_REQUIRED_TABLES.includes('whatsapp_service_windows'));
     assert(CANONICAL_REQUIRED_TABLES.includes('autonomous_whatsapp_dispatch_claims'));
     assert(CANONICAL_REQUIRED_TABLES.includes('whatsapp_delivery_receipts'));
     assert(CANONICAL_REQUIRED_TABLES.includes('external_ad_sync_watermarks'));
