@@ -3848,7 +3848,7 @@ export async function createInvoice(invoice: Partial<DbInvoice> & { company_id: 
   const now = new Date();
   const dateFormatted = invoice.date || now.toISOString().split('T')[0];
   const yearMonth = now.toISOString().replace(/-/g, '').slice(0, 6);
-  const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+  const randomSuffix = crypto.randomBytes(12).toString('hex');
   const invoiceId = invoice.id || `INV-${yearMonth}-${randomSuffix}`;
   
   const baseAmount = Number(invoice.amount || 0);
@@ -3886,11 +3886,7 @@ export async function createInvoice(invoice: Partial<DbInvoice> & { company_id: 
           id, company_id, date, plan, amount, gst_amount, total_amount,
           payment_method, payment_id, order_id, payment_link_id,
           customer_name, customer_email, customer_phone, status, hsn_code, pdf_url
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE
-          status = VALUES(status),
-          payment_id = VALUES(payment_id),
-          order_id = VALUES(order_id)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           newInvoice.id,
           newInvoice.company_id,
@@ -3911,16 +3907,20 @@ export async function createInvoice(invoice: Partial<DbInvoice> & { company_id: 
           newInvoice.pdf_url || null,
         ]
       );
+      const confirmed = await getInvoiceById(newInvoice.id);
+      if (!confirmed || confirmed.company_id !== newInvoice.company_id) throw new Error('INVOICE_WRITE_NOT_CONFIRMED');
+      return confirmed;
     }
   } catch (err: any) {
     handleDbError('createInvoice', err);
+    throw err;
   }
 
   assertNotProductionFallback('createInvoice');
   // Update in-memory store
   const existingIdx = inMemoryInvoices.findIndex((inv) => inv.id === newInvoice.id);
   if (existingIdx >= 0) {
-    inMemoryInvoices[existingIdx] = newInvoice;
+    throw new Error('INVOICE_ID_CONFLICT');
   } else {
     inMemoryInvoices.unshift(newInvoice);
   }
