@@ -1,4 +1,5 @@
 import assert from 'assert';
+import { readFileSync } from 'node:fs';
 import crypto from 'crypto';
 import {
   executePublishingJob,
@@ -292,8 +293,35 @@ async function runPhase3AcceptanceTests() {
   setGlobalEmergencyStop(false);
   console.log('  ✅ Test 9 Passed: Global emergency stop kill switch immediately halts cycles and execution.');
 
+  // Regression: a generated autonomous post must never enter the ordinary scheduler.
+  const engineSource = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+  const publishBranch = engineSource.split("} else if (action.action_type === 'publish_post') {")[1]
+    ?.split("} else if (action.action_type === 'adjust_campaign') {")[0] || '';
+  assert.match(publishBranch, /status: 'draft'/);
+  assert.doesNotMatch(publishBranch, /status: 'scheduled'/);
+  assert.match(publishBranch, /PUBLISHING_OUTCOME_UNCONFIRMED/);
+
+  const publishAction = await createAutonomousAction({
+    company_id: testCompanyId,
+    action_type: 'publish_post',
+    payload: { title: 'Autonomous regression', caption: 'Test only', platforms: ['unsupported_test_provider'] },
+    approval_status: 'approved',
+    execution_state: 'idle',
+    verification_state: 'unverified',
+  });
+  const publishFailure = await executeAutonomousAction(publishAction.id, {
+    userId: testUserId, companyId: testCompanyId,
+  });
+  assert.strictEqual(publishFailure.status, 'FAILED');
+  assert.strictEqual(publishFailure.code, 'PUBLISHING_PROVIDER_FAILED');
+  const persistedFailure = await getAutonomousActionById(publishAction.id);
+  assert.strictEqual(persistedFailure?.execution_state, 'failed');
+  assert.strictEqual(persistedFailure?.verification_state, 'failed');
+  assert.strictEqual(persistedFailure?.provider_response?.status, 'FAILED');
+  console.log('  ✅ Autonomous publishing isolation and failure persistence regression passed.');
+
   console.log('\n=========================================================================');
-  console.log('🎉 ALL 9 PHASE 3 REAL EXECUTION ACCEPTANCE TESTS PASSED PERFECTLY!');
+  console.log('🎉 ALL PHASE 3 REAL EXECUTION ACCEPTANCE TESTS PASSED PERFECTLY!');
   console.log('=========================================================================\n');
 }
 
