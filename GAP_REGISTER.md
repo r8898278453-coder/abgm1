@@ -1,5 +1,13 @@
 # Gap Register
 
+## Audit positive resolution evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | c9f52a7, d3d2a5a, bed1d1d: matching tracked subjects, valid future scheduling and verified domain evidence | 13/13 isolated engine checks and 4/4 mocked evidence-read checks passed; full build, database and browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No original task closure claimed. SEO/low-rating closure and legacy issues without subject identity remain pending; stored evidence is not a fresh provider verification.
+
 ## Audit lifecycle evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
