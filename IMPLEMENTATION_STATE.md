@@ -1,5 +1,12 @@
 # Implementation State
 
+## 2026-12-14 IST — Content approval and scheduling transitions (acceptance pending)
+
+- Status API verifies requested workspace and optional expected prior state; returns confirmed post/company/status on atomic update (2b48a3c). Client verifies response identity and state (9cbb004).
+- Calendar and Content Studio now expose Approve & Schedule and Return to Draft actions; update parent/local state only after confirmed transition (d3399aa, 68da1d4). Unknown outcomes cannot be edited via this workflow. Dashboard no longer offers direct publication of review drafts (4156a9c, 4376e3e). Manual backend publication and autonomous draft execution are not globally disabled by this UI change.
+- Added regression assertions in phase8SourceTruthAndFailClosed (04455f0). Executed 18/18 targeted scenarios using extracted committed handlers with mocked API/database dependencies (8 backend, 5 Calendar, 5 Content Studio). Full imported test suite, TypeScript/build, MySQL and browser acceptance pending.
+- Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). No original task closure claimed. Existing GAP-002 and GAP-P2-E2E-SYNC evidence updated.
+
 ## 2026-12-14 IST — Scheduling correctness checkpoint (acceptance pending)
 
 - Scheduler now resolves explicit offsets and legacy India wall-clock dates deterministically, rejects invalid dates/hours/minutes, missing time, mismatched date/datetime and malformed explicit time; legacy Immediate can fall back to a valid slot (f6a075e).
