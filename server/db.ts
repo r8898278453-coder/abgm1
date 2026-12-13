@@ -2824,7 +2824,7 @@ export async function createContentPost(post: Omit<DbContentPost, 'id'> & { id?:
     headline: post.headline || '',
     caption: post.caption,
     cta: post.cta || '',
-    image_url: post.image_url || 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=600&q=80',
+    image_url: post.image_url || undefined,
     video_url: post.video_url || undefined,
     status: post.status || 'scheduled',
     scheduled_date: post.scheduled_date || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
