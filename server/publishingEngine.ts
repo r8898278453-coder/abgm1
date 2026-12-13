@@ -598,10 +598,20 @@ export async function executePublishingJob(
     return { ...skippedScheduled(), message: 'Only posts with unknown outcomes require reconciliation.' };
   }
 
+  // Unknown outcomes may only be inspected by reconciliation, even when force is requested.
+  // An absent ledger for one channel is not permission to dispatch it again.
+  if (post.status === 'unknown' && !options?.reconcileOnly) {
+    return {
+      ...skippedScheduled(),
+      status: 'UNKNOWN', overallStatus: 'UNKNOWN', finalPostStatus: 'unknown',
+      message: 'Previous publishing outcome is unconfirmed. Verify status before any new dispatch.',
+    };
+  }
+
   const idempotencyKey = `pub_${post.id}`;
 
-  // 1. Check if post is already marked published
-  if (post.status === 'published' && !options?.force) {
+  // A published post is terminal; force never bypasses this guard.
+  if (post.status === 'published') {
     return {
       postId: post.id,
       companyId,
