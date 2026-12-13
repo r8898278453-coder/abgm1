@@ -1,5 +1,14 @@
 # Gap Register
 
+## Content retry identity evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-002 | 1528c1f, 295378d, 858dfeb, 640bad5, f8ebcab, 84b9889: tenant-scoped save keys and duplicate handling | 9/9 isolated mocked checks passed; real MySQL concurrency and full acceptance pending |
+| GAP-P2-E2E-SYNC | 640bad5: reuse pending save identity on retry | Browser acceptance pending; keys are session-local |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No original task closure claimed. Retry keys do not survive full client reload and deleted content has no request tombstone.
+
 ## Content Studio save evidence — 2026-12-14 IST
 
 | Existing gap | Implementation evidence | Acceptance status |
