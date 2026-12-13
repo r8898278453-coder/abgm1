@@ -31,6 +31,7 @@ import { executePublishingJob } from './publishingEngine';
 // Global emergency stop state, persisted atomically on the shared application filesystem.
 const EMERGENCY_STOP_FILE = path.join(process.cwd(), 'uploads', '.emergency_stop.json');
 let globalEmergencyStop = false;
+let emergencyStopPersistenceFailed = false;
 
 // Per-company action execution rate limiter (max 10 actions per minute per company)
 const companyActionTimestamps = new Map<string, number[]>();
@@ -43,15 +44,18 @@ export function setGlobalEmergencyStop(stopped: boolean): boolean {
     fs.writeFileSync(temporaryFile, JSON.stringify({ globalEmergencyStop: stopped, updatedAt: new Date().toISOString() }), { flag: 'wx' });
     fs.renameSync(temporaryFile, EMERGENCY_STOP_FILE);
     globalEmergencyStop = stopped;
+    emergencyStopPersistenceFailed = false;
     return stopped;
   } catch (err) {
     globalEmergencyStop = true;
+    emergencyStopPersistenceFailed = true;
     try { fs.unlinkSync(temporaryFile); } catch {}
     throw Object.assign(new Error('Emergency stop persistence failed; execution remains paused in this process.'), { status: 503 });
   }
 }
 
 export function isGlobalEmergencyStopActive(): boolean {
+  if (emergencyStopPersistenceFailed) return true;
   try {
     const raw = fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
