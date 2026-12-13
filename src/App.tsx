@@ -1046,6 +1046,8 @@ export default function App() {
                 <>
                   {renderedTab === 'dashboard' && (
                     <DashboardView
+                      key={`dashboard:${activeCompanyId}:${workspaceLoadGeneration.current}`}
+                      companyId={activeCompanyId || undefined}
                       business={business}
                       growthScore={growthScore}
                       auditItems={auditItems}
