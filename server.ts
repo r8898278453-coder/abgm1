@@ -3829,6 +3829,10 @@ app.patch(['/api/content-posts/:id/status', '/api/posts/:id/status'], async (req
       return;
     }
 
+    if (req.body?.companyId !== undefined && req.body.companyId !== realCompanyId) {
+      res.status(403).json({ success: false, error: 'Post workspace does not match the request.' });
+      return;
+    }
     const company = await getCompanyById(realCompanyId);
     if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to update this content post' });
@@ -3838,6 +3842,10 @@ app.patch(['/api/content-posts/:id/status', '/api/posts/:id/status'], async (req
     const post = await getPostById(id);
     if (!post || post.company_id !== realCompanyId) {
       res.status(404).json({ success: false, error: 'Content post not found' });
+      return;
+    }
+    if (req.body?.expectedStatus !== undefined && req.body.expectedStatus !== post.status) {
+      res.status(409).json({ success: false, error: 'Post state changed; refresh before updating.' });
       return;
     }
     const editableStatuses = ['draft', 'pending_approval', 'scheduled'];
@@ -3853,7 +3861,7 @@ app.patch(['/api/content-posts/:id/status', '/api/posts/:id/status'], async (req
       res.status(409).json({ success: false, error: 'Post state changed; refresh before updating.' });
       return;
     }
-    res.json({ success: true, message: `Post status updated to ${status} in MySQL` });
+    res.json({ success: true, postId: id, companyId: realCompanyId, status, message: `Post status updated to ${status} in MySQL` });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
   }
