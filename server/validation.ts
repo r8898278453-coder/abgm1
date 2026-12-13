@@ -248,7 +248,8 @@ export const createPostSchema = z.object({
     .string()
     .trim()
     .max(64)
-    .default('google'),
+    .optional(),
+  platforms: z.array(z.enum(['google', 'facebook', 'instagram', 'whatsapp', 'telegram'])).min(1).max(5).optional(),
   caption: z
     .string()
     .trim()
@@ -257,17 +258,28 @@ export const createPostSchema = z.object({
   headline: z.string().trim().max(255).optional(),
   title: z.string().trim().max(255).optional(),
   type: z.string().trim().max(64).optional().default('offer'),
+  cta: z.string().trim().max(500).optional(),
   image_url: z.string().trim().max(1000).optional(),
+  imageUrl: z.string().trim().max(1000).optional(),
+  video_url: z.string().trim().max(1000).optional(),
+  videoUrl: z.string().trim().max(1000).optional(),
   status: z
     .enum(['draft', 'pending_approval', 'scheduled'])
     .optional()
     .default('scheduled'),
-  scheduled_time: z.string().trim().max(64).optional().default('Immediate'),
+  scheduled_time: z.string().trim().max(64).optional(),
+  scheduledTime: z.string().trim().max(64).optional(),
+  scheduledDate: z.string().trim().max(64).optional(),
+  time_slot: z.string().trim().max(64).optional(),
+  timeSlot: z.string().trim().max(64).optional(),
+  reel_script: z.array(z.object({ scene: z.string().max(1000), visual: z.string().max(4000), audio: z.string().max(4000) })).max(20).optional(),
+  reelScript: z.array(z.object({ scene: z.string().max(1000), visual: z.string().max(4000), audio: z.string().max(4000) })).max(20).optional(),
   scheduled_date: z.string().trim().max(64).optional(),
   hashtags: z.union([z.string(), z.array(z.string())]).optional(),
   campaign_id: z.string().trim().max(64).optional(),
   campaignId: z.string().trim().max(64).optional(),
   company_id: z.string().trim().max(64).optional(),
+  companyId: z.string().trim().max(64).optional(),
 });
 
 // 8. Razorpay Payment Verification Schema (Signature strictly required)
