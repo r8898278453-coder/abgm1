@@ -589,16 +589,17 @@ export async function executePublishingJob(
 
     // Determine final state based on provider results
     const anySuccess = platformResults.some((r) => r.status === 'PUBLISHED');
+    const allSucceeded = platformResults.length > 0 && platformResults.every((r) => r.status === 'PUBLISHED');
     const anyUnknown = platformResults.some((r) => r.status === 'UNKNOWN');
     const allFailed = platformResults.length > 0 && platformResults.every((r) => r.status === 'FAILED');
 
     let finalStatus: 'published' | 'failed' | 'unknown' = 'failed';
     let overallJobStatus: 'PUBLISHED' | 'FAILED' | 'UNKNOWN' = 'FAILED';
 
-    if (anyUnknown || pausedDuringDispatch) {
+    if (anyUnknown || pausedDuringDispatch || (anySuccess && !allSucceeded)) {
       finalStatus = 'unknown';
       overallJobStatus = 'UNKNOWN';
-    } else if (anySuccess) {
+    } else if (allSucceeded) {
       finalStatus = 'published';
       overallJobStatus = 'PUBLISHED';
     } else if (allFailed) {
@@ -621,8 +622,8 @@ export async function executePublishingJob(
 
     const message = overallJobStatus === 'UNKNOWN'
       ? `Publishing not fully confirmed. Confirmed channels: ${successPlatforms.join(', ') || 'none'}. Pending or failed channels: ${failedPlatforms.join('; ')}. Reconciliation required.`
-      : anySuccess
-      ? `Successfully published to: ${successPlatforms.join(', ')}.` + (failedPlatforms.length > 0 ? ` Non-critical provider notices: ${failedPlatforms.join('; ')}` : '')
+      : allSucceeded
+      ? `Successfully published to: ${successPlatforms.join(', ')}.`
       : `Publishing failed for all requested channels: ${failedPlatforms.join('; ')}. Post status set to ${finalStatus.toUpperCase()}.`;
 
     return {
