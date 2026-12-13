@@ -409,13 +409,14 @@ export async function createContentPostApi(post: Partial<ContentPost> & { compan
   }
 }
 
-export async function updatePostStatusApi(postId: string, status: string, companyId?: string): Promise<boolean> {
+export async function updatePostStatusApi(postId: string, status: string, companyId?: string, expectedStatus?: ContentPost['status']): Promise<boolean> {
+  if (!companyId) return false;
   try {
-    const res = await apiRequest<{ success: boolean }>(`/api/content-posts/${encodeURIComponent(postId)}/status`, {
+    const res = await apiRequest<{ success: boolean; postId: string; companyId: string; status: string }>(`/api/content-posts/${encodeURIComponent(postId)}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status, companyId }),
+      body: JSON.stringify({ status, companyId, expectedStatus }),
     });
-    return Boolean(res.success);
+    return res.success === true && res.postId === postId && res.companyId === companyId && res.status === status;
   } catch (err) {
     console.warn('Failed to update post status in MySQL:', err);
     return false;
