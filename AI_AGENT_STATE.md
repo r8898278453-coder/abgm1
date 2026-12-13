@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Content save retry — 2026-12-14 IST
+
+Application commits 1528c1f, 295378d, 858dfeb, 640bad5, f8ebcab; regression commit 84b9889. Tenant-scoped keyed save and session-local retry identity implemented. 9/9 isolated mocked checks passed. Full build/test, MySQL concurrency and browser acceptance pending; no persistent client key or deletion tombstone. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Content Studio saves — 2026-12-14 IST
 
 Application commits a8f9e3c, c07a661, fc4cee3, df4d107; regression commit ea70579. Confirmed-only scheduling and accurate media mapping implemented. 10/10 isolated mocked checks passed. Full build/test, MySQL and browser acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
