@@ -155,6 +155,10 @@ export default function App() {
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isInitialLoadRef = useRef<boolean>(true);
   const pendingCompanySaves = useRef(new Map<string, Promise<void>>());
+  const dirtySettingsRef = useRef<{ companyId: string; generation: number; payload: any; inFlight?: Promise<boolean> } | null>(null);
+  const settingsBaselineRef = useRef<string | null>(null);
+  const workspaceTransitionRef = useRef(false);
+  const [isWorkspaceTransitioning, setIsWorkspaceTransitioning] = useState(false);
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGeneration = useRef(0);
   const dashboardPublishInFlight = useRef(new Set<string>());
@@ -238,6 +242,7 @@ export default function App() {
     setPostActionError(null);
     setIsLoadingCompanyData(true);
     isInitialLoadRef.current = true;
+    settingsBaselineRef.current = null;
     setGrowthScore(freshBlankGrowthScore);
     setAuditItems([]);
     setReviews([]);
@@ -383,36 +388,84 @@ export default function App() {
     }
   };
 
-  // Switch company handler - cleanly resets timers and loads fresh company data
-  const handleSelectCompany = (companyId: string) => {
+  // Switch company handler - save dirty settings before leaving the current workspace.
+  const flushWorkspaceSettings = async (): Promise<boolean> => {
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
-    const comp = companies.find((c) => c.id === companyId);
-    if (!comp) return;
-    setActiveCompanyId(companyId);
-    setStoredActiveCompanyId(companyId);
-    setIsLiveMode(true);
-    loadCompanyData(comp);
+    // New edits during a save replace the dirty snapshot. Drain until the latest is confirmed.
+    while (dirtySettingsRef.current) {
+      const snapshot = dirtySettingsRef.current;
+      if (snapshot.companyId !== activeCompanyIdRef.current ||
+          snapshot.generation !== workspaceLoadGeneration.current) return false;
+      if (!snapshot.inFlight) {
+        let confirmed = false;
+        const work = queueCompanySettingsSave(pendingCompanySaves.current, snapshot.companyId, async () => {
+          if (dirtySettingsRef.current !== snapshot) return;
+          if (snapshot.companyId !== activeCompanyIdRef.current ||
+              snapshot.generation !== workspaceLoadGeneration.current) return;
+          confirmed = await saveCompanyData(snapshot.companyId, snapshot.payload);
+        });
+        snapshot.inFlight = work.then(() => confirmed, () => false).finally(() => {
+          snapshot.inFlight = undefined;
+        });
+      }
+      const saved = await snapshot.inFlight;
+      if (dirtySettingsRef.current !== snapshot) continue;
+      if (!saved) {
+        setSaveStatus('error');
+        return false;
+      }
+      dirtySettingsRef.current = null;
+      setSaveStatus('saved');
+    }
+    return true;
   };
 
-  // New company created handler
-  const handleCompanyCreated = (newComp: CompanyRecord) => {
-    if (autoSaveTimerRef.current) {
-      clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
+  const runWorkspaceTransition = async (transition: () => void | Promise<void>, allowDiscard = false) => {
+    if (workspaceTransitionRef.current) return;
+    workspaceTransitionRef.current = true;
+    setIsWorkspaceTransitioning(true);
+    try {
+      if (!await flushWorkspaceSettings()) {
+        setPostActionError('Unsaved settings could not be saved. Retry before leaving this workspace.');
+        if (!allowDiscard || !window.confirm('Settings could not be saved. Sign out and discard unsaved changes?')) return;
+        dirtySettingsRef.current = null;
+      }
+      await transition();
+    } finally {
+      workspaceTransitionRef.current = false;
+      setIsWorkspaceTransitioning(false);
     }
-    setCompanies((prev) => [...prev, newComp]);
-    setActiveCompanyId(newComp.id);
-    setStoredActiveCompanyId(newComp.id);
+  };
+
+  const handleSelectCompany = (companyId: string) => {
+    const comp = companies.find(c => c.id === companyId);
+    if (!comp) return;
+    void runWorkspaceTransition(async () => {
+      setActiveCompanyId(companyId);
+      setStoredActiveCompanyId(companyId);
+      setIsLiveMode(true);
+      await loadCompanyData(comp);
+    });
+  };
+
+  const handleCompanyCreated = (newComp: CompanyRecord) => {
+    // The new record already exists on the server even if the old workspace cannot be saved.
+    setCompanies(prev => [...prev.filter(c => c.id !== newComp.id), newComp]);
     setIsCreateCompanyOpen(false);
-    setIsLiveMode(true);
-    loadCompanyData(newComp);
+    void runWorkspaceTransition(async () => {
+      setActiveCompanyId(newComp.id);
+      setStoredActiveCompanyId(newComp.id);
+      setIsLiveMode(true);
+      await loadCompanyData(newComp);
+    });
   };
 
   // User Logout
   const handleLogout = () => {
+    void runWorkspaceTransition(async () => {
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -421,6 +474,8 @@ export default function App() {
     activeCompanyIdRef.current = null;
     setWorkspaceLoadError(null);
     setPostActionError(null);
+    dirtySettingsRef.current = null;
+    settingsBaselineRef.current = null;
     clearStoredSession();
     setUser(null);
     setCompanies([]);
@@ -437,25 +492,12 @@ export default function App() {
     setCampaigns([]);
     setLeads([]);
     setActions([]);
+    }, true);
   };
 
-  // Debounced auto-save: persist editable settings only, in request order per company.
+  // Debounced auto-save: retain the latest dirty snapshot until server confirmation.
   useEffect(() => {
     if (!activeCompanyId || isLoadingCompanyData || workspaceLoadError || !isLiveMode) return;
-    if (isInitialLoadRef.current) {
-      // The first ready render is a confirmed server snapshot, not a user edit.
-      // Do not suppress real edits for an arbitrary time window after loading.
-      isInitialLoadRef.current = false;
-      return;
-    }
-
-    const companyIdToSave = activeCompanyId;
-    const generation = workspaceLoadGeneration.current;
-    let disposed = false;
-    const isCurrent = () => !disposed &&
-      activeCompanyIdRef.current === companyIdToSave &&
-      workspaceLoadGeneration.current === generation;
-
     const payload = {
       business,
       audit_items: auditItems.map(({ id, resolved }) => ({ id, resolved })),
@@ -463,48 +505,32 @@ export default function App() {
       knowledge_base: { documents: knowledgeDocs, faqs: knowledgeFaqs },
       engine_settings: { approvalSettings, isHolidayPaused },
     };
-
+    const fingerprint = JSON.stringify(payload);
+    if (isInitialLoadRef.current) {
+      isInitialLoadRef.current = false;
+      settingsBaselineRef.current = fingerprint;
+      return;
+    }
+    if (settingsBaselineRef.current === fingerprint) return;
+    settingsBaselineRef.current = fingerprint;
+    dirtySettingsRef.current = {
+      companyId: activeCompanyId,
+      generation: workspaceLoadGeneration.current,
+      payload: JSON.parse(fingerprint),
+    };
     setSaveStatus('saving');
     const timer = setTimeout(() => {
       if (autoSaveTimerRef.current === timer) autoSaveTimerRef.current = null;
-      if (!isCurrent()) return;
-
-      void queueCompanySettingsSave(pendingCompanySaves.current, companyIdToSave, async () => {
-        // A superseded queued snapshot must never be dispatched.
-        if (!isCurrent()) return;
-        try {
-          const saved = await saveCompanyData(companyIdToSave, payload);
-          if (!isCurrent()) return;
-          if (!saved) throw new Error('Company settings were not saved');
-          setSaveStatus('saved');
-          setTimeout(() => {
-            if (isCurrent()) setSaveStatus(current => current === 'saved' ? 'idle' : current);
-          }, 2000);
-        } catch (err) {
-          console.warn(`Auto-save failed for company ${companyIdToSave}:`, err);
-          if (isCurrent()) setSaveStatus('error');
-        }
-      });
+      void flushWorkspaceSettings();
     }, 1500);
     autoSaveTimerRef.current = timer;
-
     return () => {
-      disposed = true;
       clearTimeout(timer);
       if (autoSaveTimerRef.current === timer) autoSaveTimerRef.current = null;
     };
   }, [
-    auditItems,
-    campaigns,
-    activeCompanyId,
-    isLoadingCompanyData,
-    workspaceLoadError,
-    isLiveMode,
-    business,
-    knowledgeDocs,
-    knowledgeFaqs,
-    approvalSettings,
-    isHolidayPaused,
+    auditItems, campaigns, activeCompanyId, isLoadingCompanyData, workspaceLoadError,
+    isLiveMode, business, knowledgeDocs, knowledgeFaqs, approvalSettings, isHolidayPaused,
   ]);
 
   // Factory reset to clean slate for real business onboarding
@@ -815,6 +841,12 @@ export default function App() {
       />
 
 
+      {isWorkspaceTransitioning && (
+        <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/30">
+          <div className="rounded-xl bg-white p-4 text-sm font-semibold shadow-lg">Saving settings and switching workspace…</div>
+        </div>
+      )}
+
       {/* Main View Shell with Bento Spacing */}
       <div className="flex-1 flex max-w-7xl w-full mx-auto px-3 sm:px-6 py-6 gap-6 items-start">
         {/* Left Navigation Sidebar */}
@@ -898,7 +930,7 @@ export default function App() {
               <p className="text-sm font-semibold text-rose-700">{workspaceLoadError}</p>
               <button className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm" onClick={() => {
                 const comp = companies.find(c => c.id === activeCompanyId);
-                if (comp) void loadCompanyData(comp);
+                if (comp) handleSelectCompany(comp.id);
                 else handleLogout();
               }}>{activeCompanyId && companies.some(c => c.id === activeCompanyId) ? 'Retry workspace load' : 'Sign in again'}</button>
             </div>
@@ -908,6 +940,12 @@ export default function App() {
                 <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-white p-3 text-sm text-rose-700">
                   <span>{postActionError}</span>
                   <button type="button" className="font-semibold" onClick={() => setPostActionError(null)}>Dismiss</button>
+                </div>
+              )}
+              {saveStatus === 'error' && (
+                <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-white p-3 text-sm text-rose-700">
+                  <span>Settings have not been saved.</span>
+                  <button type="button" disabled={isWorkspaceTransitioning} onClick={() => { void flushWorkspaceSettings(); }} className="font-semibold">Retry save</button>
                 </div>
               )}
               {/* Active View Router */}
@@ -997,7 +1035,7 @@ export default function App() {
                       onDeleteReview={handleDeleteReview}
                       onRefreshReviews={() => {
                         const comp = companies.find((c) => c.id === activeCompanyId);
-                        if (comp) loadCompanyData(comp);
+                        if (comp) handleSelectCompany(comp.id);
                       }}
                     />
                   )}
