@@ -509,6 +509,7 @@ export async function dispatchApprovedLeadFollowup(action: DbAutonomousAction) {
   // Provider acceptance is not a delivery receipt or evidence of conversion.
   return { status: 'EXECUTED' as const, providerResponse: {
     provider: 'meta_whatsapp_cloud_api', leadId, messageId: response.messageId,
+    senderId: creds.phoneNumberId, recipientId: recipient,
     dispatchStatus: 'ACCEPTED', deliveryStatus: 'UNCONFIRMED', verified: true,
   } };
 }
