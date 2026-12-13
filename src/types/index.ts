@@ -90,6 +90,7 @@ export interface BusinessProfile {
 export interface AuditItem {
   id: string;
   evidence?: string;
+  recommendation?: string;
   status?: string;
   timestamp?: string;
   requestedAt?: string;
