@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Scheduler — 2026-12-14 IST
+
+Application commits f6a075e, 31e54d0, c712c01; regression commit 266bb4f. Scheduler resolves India wall-clock and explicit-offset schedules, rejects invalid timestamps and validates scheduling transitions. 18/18 isolated scheduler scenarios passed; full build/test, API/DB/browser/live cron acceptance pending. Original task baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Calendar — 2026-12-14 IST
 
 Source 9b870c0; regression test ddb0d98. Replaced static fabricated Calendar roster with saved posts, future review drafts and truthful partial-save reporting. Eight isolated mocked checks passed; full tests/build/MySQL/browser pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md; do not count the checkpoint as an original task closure.
