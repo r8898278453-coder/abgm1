@@ -24,6 +24,11 @@ export interface AuditItemWithEvidence {
   resolved: boolean;
   status: AuditItemLifecycleStatus;
   remediationType?: 'automated' | 'manual';
+  requestedAt?: string;
+  requestedBy?: string;
+  resolvedAt?: string | null;
+  lifecycleHistory?: { status: AuditItemLifecycleStatus; timestamp: string; evidence: string }[];
+
   benchmark?: {
     claim: string;
     source: string;
@@ -269,4 +274,53 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   return auditItems;
+}
+
+/** Merge current evidence with the stored issue lifecycle. Absence alone is not proof of resolution. */
+export function mergeAuditLifecycle(
+  companyId: string,
+  fresh: AuditItemWithEvidence[],
+  previous: AuditItemWithEvidence[],
+  observedAt: string,
+  request?: { auditId: string; actorId: string }
+): AuditItemWithEvidence[] {
+  const prefixes = ['gmb_unlinked', 'gmb_verified', 'reviews_unreplied', 'reviews_low_rating',
+    'seo_outside_3pack', 'seo_perimeter_drop', 'content_no_scheduled', 'leads_uncontacted', 'website_missing'];
+  const known = new Set(prefixes.map(prefix => 'aud_' + prefix + '_' + companyId));
+  const prior = new Map(previous.filter(item => item && known.has(item.id)).map(item => [item.id, item]));
+  const current = new Map(fresh.map(item => [item.id, item]));
+  const output: AuditItemWithEvidence[] = [];
+  const append = (item: AuditItemWithEvidence, old?: AuditItemWithEvidence, force = false) => {
+    const history = Array.isArray(old?.lifecycleHistory) ? old.lifecycleHistory.slice(-19) : [];
+    if (force || !history.length || history[history.length - 1].status !== item.status) {
+      history.push({ status: item.status, timestamp: observedAt, evidence: item.evidence });
+    }
+    output.push({ ...item, lifecycleHistory: history });
+  };
+  for (const item of fresh) {
+    const old = prior.get(item.id);
+    const requested = request?.auditId === item.id && !item.resolved;
+    const carryRequest = !item.resolved && old && !old.resolved && old.requestedAt;
+    append({
+      ...item,
+      status: requested || carryRequest ? 'MANUAL_ACTION_REQUIRED' : item.status,
+      requestedAt: requested ? observedAt : carryRequest ? old?.requestedAt : undefined,
+      requestedBy: requested ? request?.actorId : carryRequest ? old?.requestedBy : undefined,
+      resolvedAt: item.resolved ? old?.resolvedAt || observedAt : null,
+    }, old, requested === true && !carryRequest);
+  }
+  // Only the explicit positive Google Places condition currently verifies a missing setup issue.
+  // Other absent issues need fresh positive evidence before they can be closed.
+  const googleVerified = current.get('aud_gmb_verified_' + companyId)?.resolved === true;
+  for (const [id, old] of prior) {
+    if (current.has(id) || id === 'aud_gmb_verified_' + companyId) continue;
+    const verified = id === 'aud_gmb_unlinked_' + companyId && googleVerified;
+    append({ ...old, timestamp: observedAt, resolved: verified,
+      status: verified ? 'RESOLVED' : 'REVERIFYING',
+      resolvedAt: verified ? old.resolvedAt || observedAt : null,
+      evidence: verified ? 'Verified Google Places integration and place ID recorded' :
+        'Issue not present in the latest scan; positive resolution evidence not yet confirmed.',
+    }, old);
+  }
+  return output;
 }
