@@ -3423,7 +3423,7 @@ export async function commitExternalAdCampaignSnapshot(
     throw new Error('INVALID_AD_SNAPSHOT');
   }
   const checkFresh = (rows: DbExternalAdCampaign[]) => {
-    if (rows.some(row => row.fetched_at && Date.parse(row.fetched_at) > stamp)) {
+    if (rows.some(row => row.fetched_at && Date.parse(row.fetched_at) >= stamp)) {
       throw new Error('STALE_AD_SNAPSHOT');
     }
   };
