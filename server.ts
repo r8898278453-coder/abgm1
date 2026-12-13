@@ -24,6 +24,7 @@ import {
   getAllCompanies,
   getUserCompanies,
   getCompanyById,
+  setCompanyAutopilotEnabled,
   createCompany,
   findCompanyByPublicFormToken,
   getCompanyDataPayload,
@@ -6442,42 +6443,45 @@ app.post('/api/autonomous/kill-switch', async (req, res) => {
       return;
     }
 
-    const { companyId, emergencyStop, autopilotEnabled } = req.body;
+    const { companyId, emergencyStop, autopilotEnabled } = req.body || {};
+    const globalChange = emergencyStop !== undefined;
+    const companyChange = autopilotEnabled !== undefined;
+    // A request changes one switch only. Reject mixed requests before any side effects.
+    if (globalChange === companyChange ||
+        (globalChange && typeof emergencyStop !== 'boolean') ||
+        (companyChange && (typeof autopilotEnabled !== 'boolean' || typeof companyId !== 'string' || !companyId.trim()))) {
+      res.status(400).json({ success: false, error: 'Provide exactly one boolean switch and a company ID for autopilot.' });
+      return;
+    }
 
-    if (emergencyStop !== undefined) {
+    if (globalChange) {
       if (!user.is_platform_admin) {
         res.status(403).json({ success: false, error: 'Only platform administrators can trigger global emergency stop.' });
         return;
       }
-      setGlobalEmergencyStop(Boolean(emergencyStop));
+      const confirmed = setGlobalEmergencyStop(emergencyStop);
+      if (confirmed !== emergencyStop) throw new Error('Emergency stop state was not confirmed.');
+      res.json({ success: true, globalEmergencyStop: confirmed });
+      return;
     }
 
-    if (companyId && autopilotEnabled !== undefined) {
-      const authCheck = await verifyCompanyWorkspaceAccess(user, companyId);
-      if (!authCheck.authorized) {
-        res.status(authCheck.status).json({ success: false, error: authCheck.error });
-        return;
-      }
-      const company = authCheck.company;
-      if (company) {
-        company.autopilot_enabled = Boolean(autopilotEnabled);
-        try {
-          const db = await getDbPool();
-          if (db) {
-            await db.query('UPDATE companies SET autopilot_enabled = ? WHERE id = ?', [company.autopilot_enabled ? 1 : 0, companyId]);
-          }
-        } catch {}
-      }
+    const authCheck = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!authCheck.authorized) {
+      res.status(authCheck.status).json({ success: false, error: authCheck.error });
+      return;
     }
-
-    res.json({
-      success: true,
-      globalEmergencyStop: isGlobalEmergencyStopActive(),
-      autopilotEnabled: companyId ? Boolean(autopilotEnabled) : undefined,
-      message: 'Autonomous kill switch / autopilot settings updated successfully.',
-    });
+    const confirmed = await setCompanyAutopilotEnabled(companyId, autopilotEnabled);
+    if (confirmed === null) {
+      res.status(404).json({ success: false, error: 'Company not found' });
+      return;
+    }
+    if (confirmed !== autopilotEnabled) {
+      res.status(409).json({ success: false, error: 'Autopilot state changed concurrently. Refresh before retrying.' });
+      return;
+    }
+    res.json({ success: true, autopilotEnabled: confirmed, globalEmergencyStop: isGlobalEmergencyStopActive() });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    res.status(err?.status || 500).json({ success: false, error: err?.message || 'Switch update failed.' });
   }
 });
 
