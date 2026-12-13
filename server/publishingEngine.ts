@@ -196,6 +196,20 @@ async function dispatchPlatformWithRetry(
     idempotency_key: idempotencyKey,
   });
 
+  // An unconfirmed ledger write is never a verified provider result.
+  const ledgerUnknown = (attemptsMade: number): ProviderDispatchResult => ({
+    platform, success: false, status: 'UNKNOWN', errorType: 'TIMEOUT_UNKNOWN',
+    errorMessage: 'Publishing record update could not be confirmed; reconciliation required.',
+    attemptsMade,
+  });
+  const persistRecord = async (updates: Partial<DbPublishingRecord>): Promise<boolean> => {
+    try {
+      return await updatePublishingRecord(record.id, updates);
+    } catch {
+      return false;
+    }
+  };
+
   let currentAttempt = 0;
   let lastErrorType: ErrorCategory = 'PERMANENT';
   let lastErrorMessage = '';
@@ -204,7 +218,7 @@ async function dispatchPlatformWithRetry(
 
   while (currentAttempt <= MAX_DEFAULT_RETRIES) {
     currentAttempt++;
-    await updatePublishingRecord(record.id, { attempt_count: currentAttempt });
+    if (!await persistRecord({ attempt_count: currentAttempt })) return ledgerUnknown(currentAttempt - 1);
 
     try {
       if (platform === 'facebook') {
@@ -222,9 +236,13 @@ async function dispatchPlatformWithRetry(
           imageUrl: post.image_url,
         });
 
-        if (fbRes.success && fbRes.id) {
+        if (fbRes.success && typeof fbRes.id === 'string' && fbRes.id.trim()) {
           providerSuccess = true;
-          providerPostId = fbRes.id;
+          providerPostId = fbRes.id.trim();
+          break;
+        } else if (fbRes.success) {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
           break;
         } else {
           const classified = classifyProviderError(fbRes.error || 'Facebook publishing failed');
@@ -248,9 +266,13 @@ async function dispatchPlatformWithRetry(
           videoUrl: post.video_url,
         });
 
-        if (igRes.success && igRes.id) {
+        if (igRes.success && typeof igRes.id === 'string' && igRes.id.trim()) {
           providerSuccess = true;
-          providerPostId = igRes.id;
+          providerPostId = igRes.id.trim();
+          break;
+        } else if (igRes.success) {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
           break;
         } else {
           const classified = classifyProviderError(igRes.error || 'Instagram publishing failed');
@@ -282,9 +304,13 @@ async function dispatchPlatformWithRetry(
           mediaType: post.image_url ? 'image' : undefined,
         });
 
-        if (waRes.success && waRes.messageId) {
+        if (waRes.success && typeof waRes.messageId === 'string' && waRes.messageId.trim()) {
           providerSuccess = true;
-          providerPostId = waRes.messageId;
+          providerPostId = waRes.messageId.trim();
+          break;
+        } else if (waRes.success) {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
           break;
         } else {
           const classified = classifyProviderError(waRes.error || 'WhatsApp delivery failed');
@@ -295,9 +321,13 @@ async function dispatchPlatformWithRetry(
       } else if (platform === 'telegram') {
         const text = `🚀 <b>[AUTONOMOUS PUBLISHED POST]</b>\n\n<b>Title:</b> ${post.title}\n${post.headline ? '<b>Headline:</b> ' + post.headline + '\n' : ''}\n<b>Caption:</b>\n${post.caption}\n\n<b>Channels:</b> ${(post.platforms || []).join(', ')}`;
         const tgRes = await sendTelegramAlert(text);
-        if (tgRes.success && tgRes.messageId) {
+        if (tgRes.success && typeof tgRes.messageId === 'string' && tgRes.messageId.trim()) {
           providerSuccess = true;
-          providerPostId = tgRes.messageId;
+          providerPostId = tgRes.messageId.trim();
+          break;
+        } else if (tgRes.success) {
+          lastErrorType = 'TIMEOUT_UNKNOWN';
+          lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
           break;
         } else {
           const classified = classifyProviderError(tgRes.error || 'Telegram alert failed');
@@ -344,13 +374,13 @@ async function dispatchPlatformWithRetry(
 
   // Update publishing record with final provider outcome
   if (providerSuccess && providerPostId) {
-    await updatePublishingRecord(record.id, {
+    if (!await persistRecord({
       status: 'PUBLISHED',
       provider_post_id: providerPostId,
       published_at: new Date().toISOString(),
       error_message: null,
       error_type: null,
-    });
+    })) return ledgerUnknown(currentAttempt);
 
     return {
       platform,
@@ -362,11 +392,11 @@ async function dispatchPlatformWithRetry(
   }
 
   const finalStatus: ProviderStatus = lastErrorType === 'TIMEOUT_UNKNOWN' ? 'UNKNOWN' : 'FAILED';
-  await updatePublishingRecord(record.id, {
+  if (!await persistRecord({
     status: finalStatus,
     error_type: lastErrorType,
     error_message: lastErrorMessage,
-  });
+  })) return ledgerUnknown(currentAttempt);
 
   return {
     platform,
