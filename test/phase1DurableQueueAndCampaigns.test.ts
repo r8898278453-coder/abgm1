@@ -22,7 +22,7 @@ import {
   getKeywordObservationHistory,
 } from '../server/db';
 import { executeJob, tickJobQueue } from '../server/jobQueueService';
-import { runSchedulerTick } from '../server/scheduler';
+import { runSchedulerTick, resolveScheduledTimestamp, isScheduledTimePassed } from '../server/scheduler';
 
 async function runTest(name: string, fn: () => Promise<void>) {
   try {
@@ -601,6 +601,30 @@ async function main() {
     const summary = await tickJobQueue('batch_worker_unit', 5);
     assert.ok(summary.processedCount >= 0);
     assert.ok(summary.timestamp);
+  });
+
+  await runTest('Content schedules use deterministic India wall-clock time and reject invalid dates', async () => {
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '5:30 PM'), Date.parse('2026-12-14T12:00:00Z'));
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '12:00 AM'), Date.parse('2026-12-13T18:30:00Z'));
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '12:00 PM'), Date.parse('2026-12-14T06:30:00Z'));
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '2026-12-14 10:00:00'), Date.parse('2026-12-14T04:30:00Z'));
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '2026-12-14T10:00:00-04:00'), Date.parse('2026-12-14T14:00:00Z'));
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', 'Immediate', '11:00 AM'), Date.parse('2026-12-14T05:30:00Z'));
+    assert.strictEqual(resolveScheduledTimestamp('2026-02-30', '11:00 AM'), null);
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '24:00'), null);
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '10:60'), null);
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '13:00 PM'), null);
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', '2026-12-13 10:00:00'), null);
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14'), null);
+    assert.strictEqual(resolveScheduledTimestamp('2026-12-14', 'bad', '10:00 AM'), null);
+    const originalNow = Date.now;
+    try {
+      Date.now = () => Date.parse('2026-12-14T11:59:59Z');
+      assert.strictEqual(isScheduledTimePassed('2026-12-14', '5:30 PM'), false);
+      Date.now = () => Date.parse('2026-12-14T12:00:00Z');
+      assert.strictEqual(isScheduledTimePassed('2026-12-14', '5:30 PM'), true);
+      assert.strictEqual(isScheduledTimePassed('2020-02-30', '10:00 AM'), false);
+    } finally { Date.now = originalNow; }
   });
 
   await runTest('runSchedulerTick coordinates auto-publishing and durable queue without errors', async () => {
