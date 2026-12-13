@@ -1227,6 +1227,86 @@ async function main() {
     assert.ok(api.includes('paymentLinkId, leadId: linkedLeadId'));
   });
 
+  await runTest('Revenue routes reject failed reads and never infer spend from planned budgets', async () => {
+    const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const extract = (prefix: string) => {
+      const start = source.indexOf(prefix);
+      const end = source.indexOf('\n});', start) + 4;
+      assert.ok(start >= 0 && end > start);
+      return source.slice(start, end).replaceAll('err: any', 'err').replace(' as string | undefined', '');
+    };
+    const code = [extract("app.get('/api/companies/:id/revenue-attribution'"), extract("app.get('/api/revenue-attribution'")].join('\n');
+    const make = new Function('env',
+      'const {app,getAuthUserFromRequest,getCompanyById,resolveUserCompanyId,getAllLeads,getInvoicesByCompany,calculateRevenueAttribution}=env;\n' + code);
+    const setup = (overrides: Record<string, any> = {}) => {
+      const routes: Record<string, any> = {};
+      const reads: string[] = [];
+      const calculations: any[] = [];
+      make({
+        app: { get: (path: string, handler: any) => { routes[path] = handler; } },
+        getAuthUserFromRequest: async () => ({ id: 'u' }),
+        getCompanyById: async () => ({ user_id: 'u' }),
+        resolveUserCompanyId: async () => ({ companyId: 'c1' }),
+        getAllLeads: async (id: string) => { reads.push(id); return []; },
+        getInvoicesByCompany: async (id: string) => { reads.push(id); return []; },
+        calculateRevenueAttribution: (input: any) => { calculations.push(input); return { companyId: input.companyId, totalRevenue: 0, overallRoi: 'UNAVAILABLE' }; },
+        ...overrides,
+      });
+      return { reads, calculations, run: async (path: string) => {
+        let status = 200;
+        let result: any;
+        const res = { status: (n: number) => { status = n; return res; }, json: (v: any) => { result = v; } };
+        await routes[path]({ params: { id: 'c1' }, query: { companyId: 'c1' } }, res);
+        return { status, result };
+      } };
+    };
+    for (const path of ['/api/companies/:id/revenue-attribution', '/api/revenue-attribution']) {
+      let t = setup();
+      const result = await t.run(path);
+      assert.equal(result.result.success, true);
+      assert.equal(result.result.attribution.overallRoi, 'UNAVAILABLE');
+      assert.deepEqual(t.reads, ['c1', 'c1']);
+      assert.ok(!('totalCost' in t.calculations[0]));
+      assert.ok(!('costBySource' in t.calculations[0]));
+      for (const method of ['getAllLeads', 'getInvoicesByCompany']) {
+        t = setup({ [method]: async () => { throw new Error('offline'); } });
+        assert.equal((await t.run(path)).status, 500);
+        assert.equal(t.calculations.length, 0);
+      }
+    }
+    const foreign = setup({ getCompanyById: async () => ({ user_id: 'foreign' }) });
+    assert.equal((await foreign.run('/api/companies/:id/revenue-attribution')).status, 403);
+    assert.equal(foreign.reads.length, 0);
+  });
+
+  await runTest('Revenue API client rejects cross-tenant and invalid metrics', async () => {
+    const source = readFileSync(new URL('../src/services/authService.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function fetchRevenueAttributionApi(');
+    const end = source.indexOf('export async function fetchCompanyDomainsApi', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace('export async function fetchRevenueAttributionApi(companyId?: string): Promise<RevenueAttributionResult | null>', 'async function fetchRevenueAttributionApi(companyId)')
+      .replace('<{ success: boolean; attribution: RevenueAttributionResult }>', '');
+    const make = new Function('apiRequest', code + '\nreturn fetchRevenueAttributionApi;');
+    const valid = { companyId: 'c1', totalRevenue: 100, customers: 1, totalLeads: 2, conversionRate: 50,
+      verifiedInvoicesCount: 1, attributionStatus: 'VERIFIED', sourcesList: [], revenueBySource: {},
+      overallRoi: 'UNAVAILABLE', totalSpend: null };
+    const good = make(async () => ({ success: true, attribution: valid }));
+    assert.deepEqual(await good('c1'), valid);
+    for (const patch of [{ companyId: 'c2' }, { totalRevenue: NaN }, { conversionRate: 101 },
+      { customers: 3 }, { totalSpend: -1 }, { overallRoi: 'fake' }]) {
+      const client = make(async () => ({ success: true, attribution: { ...valid, ...patch } }));
+      assert.equal(await client('c1'), null);
+    }
+    assert.equal(await make(async () => ({ success: false, attribution: valid }))('c1'), null);
+    assert.equal(await make(async () => { throw new Error('offline'); })('c1'), null);
+    const dashboard = readFileSync(new URL('../src/components/DashboardView.tsx', import.meta.url), 'utf8');
+    assert.ok(dashboard.includes('Revenue and ROI unavailable'));
+    assert.ok(dashboard.includes('return () => { current = false; };'));
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    assert.ok(app.includes('dashboard:') && app.includes('companyId={activeCompanyId || undefined}'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
