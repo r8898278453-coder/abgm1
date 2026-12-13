@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Content save retry checkpoint
+
+- Add tenant-scoped keyed content saves, conflict detection and session-local reuse of keys after unconfirmed responses (1528c1f, 295378d, 858dfeb, 640bad5, f8ebcab).
+- Add replay regression cases (84b9889). Nine isolated mocked checks passed; full application acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Content Studio save checkpoint
 
 - Replace optimistic scheduled records with confirmed-only saves and view-local concurrent request exclusion (a8f9e3c).
