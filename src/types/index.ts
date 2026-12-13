@@ -89,6 +89,9 @@ export interface BusinessProfile {
 
 export interface AuditItem {
   id: string;
+  evidence?: string;
+  status?: string;
+  timestamp?: string;
   title: string;
   category: 'google' | 'seo' | 'reviews' | 'social' | 'content' | 'website';
   severity: 'critical' | 'important' | 'recommended' | 'good';
