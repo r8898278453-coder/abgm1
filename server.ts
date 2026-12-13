@@ -3858,7 +3858,13 @@ app.delete(['/api/content-posts/:id', '/api/posts/:id'], async (req, res) => {
       return;
     }
 
-    await deleteContentPost(id, realCompanyId);
+    if (!await deleteContentPost(id, realCompanyId)) {
+      res.status(409).json({
+        success: false,
+        error: 'Post cannot be deleted because its state changed or it has publishing history.',
+      });
+      return;
+    }
     res.json({ success: true, message: 'Content post deleted from MySQL' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
@@ -3925,7 +3931,7 @@ app.get(['/api/content-posts/:id/publishing-history', '/api/posts/:id/publishing
       return;
     }
 
-    const records = await getPublishingRecordsByPostId(id);
+    const records = (await getPublishingRecordsByPostId(id)).filter(record => record.company_id === realCompanyId);
     res.json({ success: true, records });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
