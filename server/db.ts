@@ -3005,27 +3005,28 @@ export async function updateContentPostStatus(
 }
 
 export async function deleteContentPost(postId: string, companyId?: string): Promise<boolean> {
+  if (!companyId) return false;
+  // Provider outcomes and their audit history must survive content management.
   try {
     const db = await getDbPool();
     if (db) {
-      if (companyId) {
-        await db.query('DELETE FROM content_posts WHERE id = ? AND company_id = ?', [postId, companyId]);
-      } else {
-        await db.query('DELETE FROM content_posts WHERE id = ?', [postId]);
-      }
-      return true;
+      const [result]: any = await db.query(
+        "DELETE FROM content_posts WHERE id = ? AND company_id = ? AND status IN ('draft', 'pending_approval', 'scheduled') AND NOT EXISTS (SELECT 1 FROM publishing_records WHERE post_id = ?)",
+        [postId, companyId, postId]
+      );
+      return result.affectedRows === 1;
     }
   } catch (err: any) {
     handleDbError('deleteContentPost', err);
+    throw err;
   }
 
   assertNotProductionFallback('deleteContentPost');
-  const idx = inMemoryContentPosts.findIndex((p) => p.id === postId && (!companyId || p.company_id === companyId));
-  if (idx >= 0) {
-    inMemoryContentPosts.splice(idx, 1);
-    return true;
-  }
-  return false;
+  const idx = inMemoryContentPosts.findIndex((p) => p.id === postId && p.company_id === companyId &&
+    ['draft', 'pending_approval', 'scheduled'].includes(p.status));
+  if (idx < 0 || inMemoryPublishingRecords.some(record => record.post_id === postId)) return false;
+  inMemoryContentPosts.splice(idx, 1);
+  return true;
 }
 
 // ---------------- CONTENT PUBLISHING RECORDS & IDEMPOTENCY ---------------- //
