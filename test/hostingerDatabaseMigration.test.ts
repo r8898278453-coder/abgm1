@@ -37,6 +37,8 @@ class MockMySqlConnection {
   public queueIdempotencyIndex = false;
   public duplicateQueueKeys = false;
   public rankIdentityColumn = false;
+  public invoiceLeadColumn: { DATA_TYPE: string; CHARACTER_MAXIMUM_LENGTH: number; IS_NULLABLE: string } | null = null;
+  public invoiceLeadAlterCount = 0;
   public globalDomainIndex: Array<{ COLUMN_NAME: string; NON_UNIQUE: number; SUB_PART: number | null }> = [];
   public duplicateDomainHosts = false;
   public legacyDomainHost = false;
@@ -121,6 +123,14 @@ class MockMySqlConnection {
       return [tableRows, []];
     }
 
+    if (cleanSql.includes("TABLE_NAME = 'invoices'") && cleanSql.includes("COLUMN_NAME = 'lead_id'") && cleanSql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+      return [this.invoiceLeadColumn ? [{ COLUMN_NAME: 'lead_id', ...this.invoiceLeadColumn }] : [], []];
+    }
+    if (cleanSql.startsWith('ALTER TABLE invoices ADD COLUMN lead_id')) {
+      this.invoiceLeadAlterCount++;
+      this.invoiceLeadColumn = { DATA_TYPE: 'varchar', CHARACTER_MAXIMUM_LENGTH: 64, IS_NULLABLE: 'YES' };
+      return [[], []];
+    }
     if (cleanSql.includes("COLUMN_NAME = 'target_place_id'") && cleanSql.includes('INFORMATION_SCHEMA.COLUMNS')) {
       return [this.rankIdentityColumn ? [{
         COLUMN_NAME: 'target_place_id', DATA_TYPE: 'varchar', CHARACTER_MAXIMUM_LENGTH: 128, IS_NULLABLE: 'YES',
@@ -436,6 +446,27 @@ async function runAllTests() {
       assert.ok(report.missingIndexes?.includes('custom_domains.uq_custom_domain_host'));
     } finally {
       pool.conn.globalDomainIndex = saved;
+    }
+    assert.equal((await verifySchema(pool as any)).status, 'READY');
+  });
+
+  await runTest('Invoice lead binding migration is repeatable and schema drift is rejected', async () => {
+    const migration = MIGRATIONS.find(m => m.name === '011_invoice_verified_lead_binding');
+    assert.ok(migration);
+    const conn = new MockMySqlConnection();
+    await migration.up(conn as any);
+    await migration.up(conn as any);
+    assert.equal(conn.invoiceLeadAlterCount, 1);
+    conn.invoiceLeadColumn = { DATA_TYPE: 'int', CHARACTER_MAXIMUM_LENGTH: 0, IS_NULLABLE: 'NO' };
+    await assert.rejects(() => migration.up(conn as any), /INVOICE_LEAD_BINDING_COLUMN_INVALID/);
+    const original = pool.conn.invoiceLeadColumn;
+    try {
+      pool.conn.invoiceLeadColumn = null;
+      const missing = await verifySchema(pool as any);
+      assert.equal(missing.status, 'MIGRATION_REQUIRED');
+      assert.ok(missing.missingColumns?.includes('invoices.lead_id'));
+    } finally {
+      pool.conn.invoiceLeadColumn = original;
     }
     assert.equal((await verifySchema(pool as any)).status, 'READY');
   });
