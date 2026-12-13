@@ -792,7 +792,7 @@ export async function executeAutonomousAction(
           status: 'BLOCKED', verificationState: 'unavailable', code: result.code, message: result.message,
         };
       }
-      const providerResp = result.providerResponse;
+      let providerResp = result.providerResponse;
       const saved = await updateAutonomousAction(actionId, {
         execution_state: 'executed', verification_state: 'verified',
         provider_response: providerResp, executed_at: new Date().toISOString(), error: null,
@@ -800,6 +800,8 @@ export async function executeAutonomousAction(
       if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
         throw new Error('WHATSAPP_ACTION_STATE_NOT_CONFIRMED');
       }
+      // The confirmed readback may already contain an early signed delivery receipt.
+      providerResp = saved.provider_response || providerResp;
       if (action.recommendation_id) await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
       await recordAutonomousAuditLog({
         company_id: action.company_id, action_id: actionId,
@@ -810,7 +812,7 @@ export async function executeAutonomousAction(
       return {
         actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
         status: 'EXECUTED', verificationState: 'verified', code: 'EXECUTION_SUCCESS',
-        message: 'WhatsApp dispatch accepted by Meta; delivery and conversion remain unconfirmed.',
+        message: 'WhatsApp dispatch accepted by Meta. Delivery: ' + (providerResp.deliveryStatus || 'UNCONFIRMED') + '. Conversion remains unconfirmed.',
         providerResponse: providerResp, affectedMetric: 'WhatsApp dispatch acceptance',
       };
     } else if (action.action_type === 'publish_post') {
