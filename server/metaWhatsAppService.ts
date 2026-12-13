@@ -62,6 +62,7 @@ export interface InstagramPublishOptions {
   caption: string;
   imageUrl?: string;
   videoUrl?: string;
+  canPublish?: () => Promise<boolean>;
 }
 
 /**
@@ -379,14 +380,24 @@ export async function publishToInstagram(options: InstagramPublishOptions): Prom
     });
 
     const containerData = await containerRes.json();
-    if (!containerRes.ok || !containerData.id) {
+    if (!containerRes.ok || containerData.error || typeof containerData.id !== 'string' || !containerData.id.trim()) {
       return {
         success: false,
         error: containerData.error?.message || 'Failed to initialize Instagram media container',
       };
     }
 
-    const creationId = containerData.id;
+    const creationId = containerData.id.trim();
+
+    // A container is not a published post. Revalidate before the final external write.
+    if (options.canPublish) {
+      let allowed = false;
+      try { allowed = await options.canPublish(); } catch { /* fail closed */ }
+      if (!allowed) return {
+        success: false, status: 'SKIPPED_NOT_ELIGIBLE',
+        error: 'Instagram publication paused before final media dispatch.',
+      };
+    }
 
     // Step 2: Publish Media Container
     const publishRes = await fetch(`https://graph.facebook.com/v21.0/${instagramId}/media_publish`, {
