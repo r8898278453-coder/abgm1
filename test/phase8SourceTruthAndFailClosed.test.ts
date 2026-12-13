@@ -1491,6 +1491,26 @@ async function main() {
     assert.equal((await runPages([page([])])).campaignsCount, 0);
     assert.equal((await runPages([page(['11'])], { data: [row], paging: { next: 'https://graph.facebook.com/?access_token=fixture-secret' } })).status, 'PROVIDER_ERROR');
     assert.equal(saved.length, 0);
+    let unblock!: () => void;
+    const hold = new Promise<void>(resolve => { unblock = resolve; });
+    let commits = 0;
+    let listingCalls = 0;
+    const concurrent = make({
+      getCompanyIntegration: async () => ({ credentials: { accessToken: 'fixture', adAccountId: '123' } }),
+      commitExternalAdCampaignSnapshot: async () => { commits++; return []; },
+      AbortSignal,
+      fetch: async () => { listingCalls++; await hold; return { ok: true, json: async () => ({ data: [] }) }; },
+    });
+    const adapter = new concurrent.MetaAdsAdapter();
+    const first = adapter.syncCampaigns('c1');
+    assert.equal((await adapter.syncCampaigns('c1')).status, 'PROVIDER_ERROR');
+    const independent = adapter.syncCampaigns('c2');
+    unblock();
+    assert.equal((await first).status, 'SUCCESS');
+    assert.equal((await independent).status, 'SUCCESS');
+    assert.equal(commits, 2);
+    assert.equal(listingCalls, 2);
+    assert.equal((await adapter.syncCampaigns('c1')).status, 'SUCCESS');
     const cleaned = t.sanitizeAdMetricEvidence({ data: [{ ...row, access_token: 'fixture-secret' }],
       paging: { next: 'https://example.com/?access_token=fixture-secret' } });
     assert.ok(!cleaned.includes('fixture-secret'));
