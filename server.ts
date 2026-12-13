@@ -141,7 +141,7 @@ import {
   calculateGrowthIntelligenceScore,
   toGrowthScorePayload,
 } from './server/growthScoreEngine';
-import { generateEvidenceBasedAudit, mergeAuditLifecycle } from './server/auditEngine';
+import { generateEvidenceBasedAudit, mergeAuditLifecycle, collectAuditResolutionEvidence, type AuditEngineInputs } from './server/auditEngine';
 import {
   buildStructuredEvidence,
   buildEvidenceGroundedPrompt,
@@ -2457,14 +2457,21 @@ async function readCurrentCompanyAudit(id: string) {
   ]);
   const googlePlacesVerified = Boolean(company.google_place_id && integrations.some(i =>
     ['google_business', 'google'].includes(i.provider) && i.status === 'verified' && i.credentials?.apiKey));
-  return generateEvidenceBasedAudit({
+  const now = Date.now();
+  const upcomingScheduledPostIds = contentPosts.filter(post => {
+    if (post.company_id !== id || post.status !== 'scheduled') return false;
+    const timestamp = resolveScheduledTimestamp(post.scheduled_date, post.scheduled_time, post.time_slot);
+    return timestamp !== null && timestamp >= now;
+  }).map(post => post.id);
+  const inputs: AuditEngineInputs = {
     companyId: id, businessProfile: payload.business, reviews, contentPosts, leads,
-    rankObservations: rankObservations as any, googlePlacesVerified,
+    rankObservations: rankObservations as any, googlePlacesVerified, upcomingScheduledPostIds,
     customDomainVerified: domains.some(d => d.status === 'active' && d.ssl_status === 'active' && Boolean(d.verified_at)),
-  });
+  };
+  return { items: generateEvidenceBasedAudit(inputs), resolution: collectAuditResolutionEvidence(inputs) };
 }
 
-function auditResponse(id: string, items: Awaited<ReturnType<typeof readCurrentCompanyAudit>>) {
+function auditResponse(id: string, items: Awaited<ReturnType<typeof readCurrentCompanyAudit>>['items']) {
   return { success: true, companyId: id, auditItems: items,
     totalIssues: items.filter(i => !i.resolved).length,
     resolvedIssues: items.filter(i => i.resolved).length, timestamp: new Date().toISOString() };
@@ -2478,9 +2485,9 @@ app.get('/api/companies/:id/audit', async (req, res) => {
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
     const observedAt = new Date().toISOString();
-    const fresh = await readCurrentCompanyAudit(id);
+    const { items: fresh, resolution } = await readCurrentCompanyAudit(id);
     const payload = await getCompanyDataPayload(id);
-    const items = mergeAuditLifecycle(id, fresh, Array.isArray(payload?.audit_items) ? payload.audit_items : [], observedAt);
+    const items = mergeAuditLifecycle(id, fresh, Array.isArray(payload?.audit_items) ? payload.audit_items : [], observedAt, undefined, resolution);
     res.json(auditResponse(id, items));
   } catch { res.status(503).json({ success: false, error: 'Audit evidence could not be confirmed.' }); }
 });
@@ -2493,11 +2500,11 @@ app.post('/api/companies/:id/audit/scan', async (req, res) => {
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
     const observedAt = new Date().toISOString();
-    const items = await readCurrentCompanyAudit(id);
+    const { items, resolution } = await readCurrentCompanyAudit(id);
     const saved = await mutateCompanyDataPayload(id, current => {
       const previous = Array.isArray(current.audit_items) ? current.audit_items : [];
       if (previous.some(item => Date.parse(item?.timestamp) > Date.parse(observedAt))) return null;
-      return { ...current, audit_items: mergeAuditLifecycle(id, items, previous, observedAt) };
+      return { ...current, audit_items: mergeAuditLifecycle(id, items, previous, observedAt, undefined, resolution) };
     });
     if (!saved) { res.status(409).json({ success: false, error: 'Audit changed during scan. Run a fresh audit.' }); return; }
     res.json(auditResponse(id, saved.audit_items));
@@ -2513,13 +2520,13 @@ app.post('/api/companies/:id/audit/:auditId/resolve', async (req, res) => {
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
     const observedAt = new Date().toISOString();
-    const items = await readCurrentCompanyAudit(id);
+    const { items, resolution } = await readCurrentCompanyAudit(id);
     const issue = items.find(item => item.id === auditId && !item.resolved);
     if (!issue) { res.status(409).json({ success: false, error: 'Issue is no longer current. Run a fresh audit.' }); return; }
     const saved = await mutateCompanyDataPayload(id, current => {
       const previous = Array.isArray(current.audit_items) ? current.audit_items : [];
       if (previous.some(item => Date.parse(item?.timestamp) > Date.parse(observedAt))) return null;
-      return { ...current, audit_items: mergeAuditLifecycle(id, items, previous, observedAt, { auditId, actorId: user.id }) };
+      return { ...current, audit_items: mergeAuditLifecycle(id, items, previous, observedAt, { auditId, actorId: user.id }, resolution) };
     });
     if (!saved) { res.status(409).json({ success: false, error: 'Audit changed during request. Run a fresh audit.' }); return; }
     const updatedEntry = saved.audit_items.find(item => item.id === auditId);
