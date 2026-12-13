@@ -10,6 +10,7 @@ import {
   updateContentPostStatus,
   getCompanyById,
   getCompanyIntegration,
+  getInternalCampaigns,
 } from './db';
 import {
   resolveMetaSocialCredentials,
@@ -586,9 +587,14 @@ export async function executePublishingJob(
     executedAt: new Date().toISOString(),
   });
   const scheduledEligible = async (): Promise<boolean> => {
+    // Reconciliation reads receipts and must remain available even when a campaign is paused.
     try {
       if (options?.scheduledGuard && (post.status !== 'scheduled' || !await options.scheduledGuard(post))) return false;
       if (options?.dispatchGuard && !await options.dispatchGuard(post)) return false;
+      if (!options?.reconcileOnly && post.campaign_id && post.status !== 'published' && post.status !== 'unknown') {
+        const campaigns = await getInternalCampaigns(companyId);
+        if (!campaigns.some(c => c.id === post.campaign_id && c.company_id === companyId && c.status === 'active')) return false;
+      }
       return true;
     } catch { return false; }
   };
