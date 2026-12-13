@@ -2562,6 +2562,35 @@ async function main() {
     assert.ok(!autoSave.includes('audit_items'));
     assert.ok(!autoSave.includes('auditItems'));
     assert.ok(app.includes("a.severity === 'critical' && !a.resolved"));
+
+    const auditGetStart = server.indexOf("app.get('/api/companies/:id/audit',");
+    const auditGetEnd = server.indexOf('\n});', auditGetStart);
+    assert.ok(auditGetStart >= 0 && auditGetEnd > auditGetStart);
+    const getRoute = server.slice(auditGetStart, auditGetEnd);
+    const getHandler = getRoute.slice(getRoute.indexOf('async (req, res) =>')) + '\n}';
+    const runGet = new Function('env', 'const {getAuthUserFromRequest,verifyCompanyWorkspaceAccess,readCurrentCompanyAudit,getCompanyDataPayload,mergeAuditLifecycle,auditResponse}=env;\nreturn ' + getHandler);
+    for (const mode of ['current', 'newer saved audit', 'failed evidence']) {
+      let status = 200;
+      let merged = 0;
+      let result: any;
+      const res = { status: (value: number) => { status = value; return res; }, json: (value: any) => { result = value; } };
+      const handler = runGet({
+        getAuthUserFromRequest: async () => ({ id: 'u1' }),
+        verifyCompanyWorkspaceAccess: async () => ({ authorized: true }),
+        readCurrentCompanyAudit: async () => {
+          if (mode === 'failed evidence') throw new Error('unavailable');
+          return { items: [], resolution: {} };
+        },
+        getCompanyDataPayload: async () => ({ audit_items: [{ timestamp: mode === 'newer saved audit' ? '9999-01-01T00:00:00Z' : '2000-01-01T00:00:00Z' }] }),
+        mergeAuditLifecycle: () => { merged++; return auditItems; },
+        auditResponse: () => ({ success: true, auditItems }),
+      });
+      await handler({ params: { id: 'c1' } }, res);
+      assert.equal(status, mode === 'current' ? 200 : mode === 'newer saved audit' ? 409 : 503);
+      assert.equal(merged, mode === 'current' ? 1 : 0);
+      assert.equal(result.success, mode === 'current');
+    }
+
   });
 
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
