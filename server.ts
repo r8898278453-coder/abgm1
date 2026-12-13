@@ -49,6 +49,7 @@ import {
   getContentPostCompanyId,
   createContentPost,
   updateContentPostStatus,
+  updateContentDraft,
   deleteContentPost,
   getPublishingRecordsByPostId,
   getGoogleProfileCache,
@@ -216,6 +217,7 @@ import {
   createReviewSchema,
   createCompanySchema,
   createPostSchema,
+  updateContentDraftSchema,
   verifyRazorpayPaymentSchema,
   generateAiContentSchema,
   rankScanSchema,
@@ -3796,6 +3798,34 @@ app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), a
     res.status(201).json({ success: true, post: newPost });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
+  }
+});
+
+// Edit a saved review draft; scheduled posts must first be returned to draft.
+app.patch(['/api/content-posts/:id/draft', '/api/posts/:id/draft'], validateBody(updateContentDraftSchema), async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
+    const post = await getPostById(req.params.id);
+    if (!post) { res.status(404).json({ success: false, error: 'Content post not found' }); return; }
+    const { companyId, expectedStatus, title, caption, scheduledDate, timeSlot } = req.body;
+    const company = await getCompanyById(post.company_id);
+    if (post.company_id !== companyId || !company || (company.user_id !== user.id && !user.is_platform_admin)) {
+      res.status(403).json({ success: false, error: 'Draft workspace access denied' }); return;
+    }
+    if (post.status !== expectedStatus || !['draft', 'pending_approval'].includes(post.status)) {
+      res.status(409).json({ success: false, error: 'Draft state changed; refresh before editing' }); return;
+    }
+    if (resolveScheduledTimestamp(scheduledDate, timeSlot, timeSlot) === null) {
+      res.status(400).json({ success: false, error: 'Invalid schedule date or time' }); return;
+    }
+    const fields = { title, caption, scheduled_date: scheduledDate, scheduled_time: timeSlot, time_slot: timeSlot };
+    if (!await updateContentDraft(post.id, companyId, expectedStatus, fields)) {
+      res.status(409).json({ success: false, error: 'Draft edit not confirmed; refresh the workspace' }); return;
+    }
+    res.json({ success: true, postId: post.id, companyId, status: expectedStatus, title, caption, scheduledDate, timeSlot });
+  } catch {
+    res.status(500).json({ success: false, error: 'Draft edit could not be confirmed' });
   }
 });
 
