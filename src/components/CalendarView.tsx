@@ -37,6 +37,20 @@ interface CalendarViewProps {
   onAddNewPost?: (post: ContentPost) => void;
 }
 
+// Templates are proposals, not generated AI content or provider-confirmed publications.
+export function buildCalendarDrafts(now = new Date()): Array<Partial<ContentPost>> {
+  const dateAfter = (days: number) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() + days);
+    return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+  };
+  return [
+    { title: 'Business introduction', type: 'announcement', platforms: ['google'], caption: 'Introduce your business and explain how customers can contact you.', scheduledDate: dateAfter(2), timeSlot: '10:00 AM', status: 'draft' },
+    { title: 'Frequently asked question', type: 'educational', platforms: ['instagram'], caption: 'Answer a common customer question with a helpful tip and an approved image.', scheduledDate: dateAfter(9), timeSlot: '05:00 PM', status: 'draft' },
+    { title: 'Service spotlight', type: 'service', platforms: ['google'], caption: 'Describe a service you offer, using accurate details and an approved call to action.', scheduledDate: dateAfter(16), timeSlot: '11:30 AM', status: 'draft' },
+  ];
+}
+
 export const CalendarView: React.FC<CalendarViewProps> = ({
   posts,
   companyId,
@@ -46,7 +60,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onAddNewPost,
 }) => {
   const [localPosts, setLocalPosts] = useState<ContentPost[]>(posts || []);
-  const [selectedPlatform, setSelectedPlatform] = useState<'all' | 'google' | 'instagram' | 'whatsapp'>('all');
+  const [selectedPlatform, setSelectedPlatform] = useState<'all' | 'google' | 'instagram' | 'whatsapp' | 'facebook'>('all');
   const [isPlanning, setIsPlanning] = useState(false);
   const [planSuccessToast, setPlanSuccessToast] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -57,20 +71,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   useEffect(() => {
     setLocalPosts(posts || []);
   }, [posts]);
-
-  // Generate a reactive 30-day schedule array
-  const [items, setItems] = useState([
-    { day: 'Mon, Sep 1', platform: 'google', title: 'Weekly Diagnostic Slot Announcement', time: '10:00 AM', status: 'published' },
-    { day: 'Wed, Sep 3', platform: 'instagram', title: 'Reel: Slow MacBook SSD Fix', time: '05:30 PM', status: 'published' },
-    { day: 'Fri, Sep 5', platform: 'google', title: 'Weekend 30-Min Fast Diagnostic Offer', time: '11:00 AM', status: 'scheduled' },
-    { day: 'Sat, Sep 6', platform: 'whatsapp', title: 'Broadcast: Student Upgrade Concession', time: '12:00 PM', status: 'scheduled' },
-    { day: 'Mon, Sep 8', platform: 'google', title: 'FAQ: Liquid Spill Emergency Steps', time: '10:30 AM', status: 'draft' },
-    { day: 'Wed, Sep 10', platform: 'instagram', title: 'Before & After: Gaming Rig Dust Cleaning', time: '06:00 PM', status: 'draft' },
-    { day: 'Fri, Sep 12', platform: 'google', title: 'Ganesh Chaturthi Festive Tech Offer', time: '09:30 AM', status: 'draft' },
-    { day: 'Sat, Sep 13', platform: 'whatsapp', title: 'Festive VIP Priority Booking Link', time: '11:00 AM', status: 'draft' },
-    { day: 'Tue, Sep 16', platform: 'instagram', title: 'Customer Story: Saved 45k on Motherboard', time: '04:00 PM', status: 'draft' },
-    { day: 'Fri, Sep 19', platform: 'google', title: 'Original Chargers & Batteries Stock Update', time: '11:30 AM', status: 'draft' },
-  ]);
 
   const handlePublishPost = async (postId: string) => {
     const post = localPosts.find(p => p.id === postId);
@@ -141,91 +141,36 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     }
   };
 
+  const planningInFlight = React.useRef(false);
   const handlePlanNextMonth = async () => {
+    if (!companyId || planningInFlight.current) return;
+    planningInFlight.current = true;
     setIsPlanning(true);
     setActionError(null);
-
-    const plannedMilestones: Array<{
-      title: string;
-      type: ContentPost['type'];
-      platforms: ('google' | 'facebook' | 'instagram' | 'whatsapp')[];
-      headline: string;
-      caption: string;
-      scheduledDate: string;
-      timeSlot: string;
-    }> = [
-      {
-        title: 'Navratri Special Corporate Laptop Health Check',
-        type: 'offer',
-        platforms: ['google'],
-        headline: '🌟 Navratri Corporate Tech Checkup: Free Sanitization & 25% Off SSDs',
-        caption: 'Keep your team machines humming during festive demand. On-site pickup & 4-hour turnaround for corporate offices across Navi Mumbai.',
-        scheduledDate: '2026-09-22',
-        timeSlot: '10:00 AM',
-      },
-      {
-        title: 'Reel: Why Free Antivirus Fails Small Businesses',
-        type: 'educational',
-        platforms: ['instagram'],
-        headline: '🛡️ Is Free Antivirus Actually Costing You Sensitive Customer Data?',
-        caption: 'Watch how ransomware sneaks past free browser extensions. Secure your business workstations before festive peak!',
-        scheduledDate: '2026-09-24',
-        timeSlot: '05:00 PM',
-      },
-      {
-        title: 'VIP Alert: Flash Screen Replacement Voucher (20% Off)',
-        type: 'offer',
-        platforms: ['whatsapp'],
-        headline: '⚡ VIP WhatsApp Flash: 20% Off Original Screen Replacements',
-        caption: 'Exclusive 48-hour voucher for saved contacts. Genuine parts, ultrasonic cleaning, 90-day written warranty included.',
-        scheduledDate: '2026-09-26',
-        timeSlot: '11:30 AM',
-      },
-    ];
-
+    setPlanSuccessToast(null);
+    const proposed = buildCalendarDrafts();
+    let saved = 0;
+    let failed = 0;
+    let skipped = 0;
     try {
-      // Save newly planned milestones directly to MySQL
-      for (const item of plannedMilestones) {
-        try {
-          const created = await createContentPostApi({
-            ...item,
-            companyId,
-            status: 'scheduled',
-          });
-          if (created) {
-            setLocalPosts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
-            onAddNewPost?.(created);
-          }
-        } catch (e) {
-          console.warn('Could not auto-insert planned post into MySQL:', e);
+      for (const item of proposed) {
+        if (localPosts.some(p => p.title === item.title && p.scheduledDate === item.scheduledDate)) {
+          skipped++;
+          continue;
         }
+        try {
+          const created = await createContentPostApi({ ...item, companyId, status: 'draft' });
+          if (!created?.id || created.status !== 'draft') { failed++; continue; }
+          saved++;
+          setLocalPosts(prev => [created, ...prev.filter(p => p.id !== created.id)]);
+          onAddNewPost?.(created);
+        } catch { failed++; }
       }
-
-      setItems([
-        { day: 'Mon, Sep 1', platform: 'google', title: 'Weekly Diagnostic Slot Announcement', time: '10:00 AM', status: 'published' },
-        { day: 'Wed, Sep 3', platform: 'instagram', title: 'Reel: Slow MacBook SSD Fix', time: '05:30 PM', status: 'published' },
-        { day: 'Fri, Sep 5', platform: 'google', title: 'Weekend 30-Min Fast Diagnostic Offer', time: '11:00 AM', status: 'scheduled' },
-        { day: 'Sat, Sep 6', platform: 'whatsapp', title: 'Broadcast: Student Upgrade Concession', time: '12:00 PM', status: 'scheduled' },
-        { day: 'Mon, Sep 8', platform: 'google', title: 'FAQ: Liquid Spill Emergency Steps', time: '10:30 AM', status: 'scheduled' },
-        { day: 'Wed, Sep 10', platform: 'instagram', title: 'Before & After: Gaming Rig Dust Cleaning', time: '06:00 PM', status: 'scheduled' },
-        { day: 'Fri, Sep 12', platform: 'google', title: 'Ganesh Chaturthi Festive Tech Offer', time: '09:30 AM', status: 'scheduled' },
-        { day: 'Sat, Sep 13', platform: 'whatsapp', title: 'Festive VIP Priority Booking Link', time: '11:00 AM', status: 'scheduled' },
-        { day: 'Tue, Sep 16', platform: 'instagram', title: 'Customer Story: Saved 45k on Motherboard', time: '04:00 PM', status: 'scheduled' },
-        { day: 'Fri, Sep 19', platform: 'google', title: 'Original Chargers & Batteries Stock Update', time: '11:30 AM', status: 'scheduled' },
-        { day: 'Mon, Sep 22', platform: 'google', title: 'Navratri Special Corporate Laptop Health Check', time: '10:00 AM', status: 'scheduled' },
-        { day: 'Wed, Sep 24', platform: 'instagram', title: 'Reel: Why Free Antivirus Fails Small Businesses', time: '05:00 PM', status: 'scheduled' },
-        { day: 'Fri, Sep 26', platform: 'whatsapp', title: 'VIP Alert: Flash Screen Replacement Voucher (20% Off)', time: '11:30 AM', status: 'scheduled' },
-        { day: 'Sun, Sep 28', platform: 'google', title: 'Dussehra Mega Upgrade Offer & Zero EMI options', time: '09:00 AM', status: 'scheduled' },
-        { day: 'Wed, Oct 1', platform: 'instagram', title: 'Video: Data Recovery Demo from Dead Hard Drive', time: '06:30 PM', status: 'scheduled' },
-        { day: 'Sat, Oct 4', platform: 'google', title: 'Diwali Pre-Booking for SME Annual Maintenance AMC', time: '10:30 AM', status: 'scheduled' },
-        { day: 'Tue, Oct 7', platform: 'whatsapp', title: 'Diwali Greetings & Client Appreciation Tech Voucher', time: '12:00 PM', status: 'scheduled' },
-      ]);
-      setPlanSuccessToast('✨ AI Content Engine planned 30 days of balanced content and saved posts to MySQL!');
-      setTimeout(() => setPlanSuccessToast(null), 6000);
-    } catch (err: any) {
-      console.error('Failed to plan month:', err);
-      setActionError(`Planning error: ${err?.message || 'Server error'}`);
+      if (saved) setPlanSuccessToast(`${saved} template draft(s) saved for review; nothing automatically scheduled.`);
+      if (failed) setActionError(`${failed} draft save(s) not confirmed. Refresh before retrying.`);
+      else if (skipped === proposed.length) setPlanSuccessToast('Matching drafts already exist for these dates.');
     } finally {
+      planningInFlight.current = false;
       setIsPlanning(false);
     }
   };
@@ -233,11 +178,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const filteredPosts = localPosts.filter((post) => {
     if (selectedPlatform === 'all') return true;
     return post.platforms?.some((p) => p.toLowerCase().includes(selectedPlatform));
-  });
-
-  const filteredItems = items.filter((item) => {
-    if (selectedPlatform === 'all') return true;
-    return item.platform === selectedPlatform;
   });
 
   return (
@@ -252,11 +192,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </h1>
             <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-2xs">
               <Database className="w-3 h-3 text-emerald-600" />
-              MySQL Synced
+              Workspace posts
             </span>
           </div>
           <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
-            Auto-balanced publishing schedule factoring in local festivals (Ganesh Utsav, Diwali), seasonality & competitor moves.
+            View saved content and create template drafts for the next 30 days. Review before publishing.
           </p>
         </div>
 
@@ -270,7 +210,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </button>
           <button
             onClick={handlePlanNextMonth}
-            disabled={isPlanning}
+            disabled={isPlanning || !companyId}
             className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs w-fit disabled:opacity-50"
           >
             {isPlanning ? (
@@ -278,7 +218,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>{isPlanning ? 'Saving to MySQL...' : 'Plan Next 30 Days with AI'}</span>
+            <span>{isPlanning ? 'Saving to MySQL...' : 'Create 3 Template Drafts'}</span>
           </button>
         </div>
       </div>
@@ -319,7 +259,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-2 text-xs">
           <span className="text-slate-500 font-bold">Filter Channel:</span>
-          {(['all', 'google', 'instagram', 'whatsapp'] as const).map((plat) => (
+          {(['all', 'google', 'instagram', 'whatsapp', 'facebook'] as const).map((plat) => (
             <button
               key={plat}
               onClick={() => setSelectedPlatform(plat)}
@@ -484,57 +424,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         </div>
       )}
 
-      {/* 30-Day Master Roster Bento Card */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-4">
-        <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-          September 2026 Strategic Plan & Local Festivities
-        </h2>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {filteredItems.map((item, idx) => (
-            <div
-              key={idx}
-              className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs flex flex-col justify-between space-y-3 hover:border-indigo-300 transition shadow-2xs"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-900 text-sm">{item.day}</span>
-                <div className="flex items-center gap-2">
-                  <span className="text-slate-500 flex items-center gap-1 font-medium">
-                    <Clock className="w-3 h-3 text-slate-400" /> {item.time}
-                  </span>
-                  <span
-                    className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider ${
-                      item.status === 'published'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : item.status === 'scheduled'
-                        ? 'bg-indigo-100 text-indigo-800'
-                        : 'bg-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {item.status}
-                  </span>
-                </div>
-              </div>
-
-              <div className="text-sm font-semibold text-slate-800">
-                {item.title}
-              </div>
-
-              <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between">
-                <span className="text-[11px] text-indigo-700 uppercase font-bold">
-                  Channel: {item.platform}
-                </span>
-                <button
-                  onClick={() => onNavigate('content')}
-                  className="text-[11px] text-indigo-600 hover:text-indigo-800 font-bold"
-                >
-                  Create & Schedule in MySQL →
-                </button>
-              </div>
-            </div>
-          ))}
+      {filteredPosts.length === 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 text-sm text-slate-600">
+          No saved posts match this channel. Create a creative or save template drafts for review.
         </div>
-      </div>
+      )}
 
       {/* Full-Screen Creative Preview Modal */}
       {selectedPreviewPost && (
