@@ -951,6 +951,106 @@ async function main() {
     assert.ok(app.includes('updateLeadStageApi(leadId, stage, companyId)'));
   });
 
+  await runTest('Razorpay webhook reconciles captured merchant payments without fabricated ledger or subscription data', async () => {
+    const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const start = source.indexOf("app.post('/api/razorpay/webhook'");
+    const end = source.indexOf('\n});', start) + 4;
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replaceAll('(req as any)', 'req')
+      .replaceAll('err: any', 'err')
+      .replaceAll('resource: string, id: string', 'resource, id')
+      .replace('let confirmedSubscription: any', 'let confirmedSubscription')
+      .replace('let storedSubscription: Awaited<ReturnType<typeof getSubscriptionByCompany>>', 'let storedSubscription')
+      .replaceAll(': string | undefined', '')
+      .replaceAll('(p: any)', '(p)')
+      .replace("const statuses: Record<string, 'active' | 'past_due' | 'cancelled' | 'expired'>", 'const statuses');
+    const make = new Function('env',
+      'const {app,Buffer,process,verifyRazorpayWebhookSignature,getCompanyById,getCompanyIntegration,crypto,isWebhookEventProcessed,fetch,AbortSignal,getSubscriptionByCompany,getLeadById,recordCapturedRazorpayReceipt,updateLeadStatus,upsertSubscription,markWebhookEventProcessed}=env; const console={warn:()=>{}};\n' + code);
+    const payment = { id: 'pay_fixture', amount: 10000, currency: 'INR', status: 'captured', order_id: 'order_fixture', notes: { companyId: 'c1' } };
+    const link = { id: 'plink_fixture', status: 'paid', currency: 'INR', amount: 10000, amount_paid: 10000,
+      notes: { companyId: 'c1', leadId: 'l1' }, payments: [{ payment_id: payment.id, amount: payment.amount }] };
+    const captured = { event: 'payment.captured', payload: { payment: { entity: payment } } };
+    const paidLink = { event: 'payment_link.paid', payload: { ...captured.payload, payment_link: { entity: link } } };
+    const setup = (overrides: Record<string, any> = {}) => {
+      let handler!: (req: any, res: any) => Promise<void>;
+      const events: string[] = [];
+      const receipts: any[] = [];
+      const leads: any[] = [];
+      const subscriptions: any[] = [];
+      const calls: string[] = [];
+      make({
+        app: { post: (_p: string, fn: typeof handler) => { handler = fn; } },
+        Buffer, process: { env: { RAZORPAY_WEBHOOK_SECRET: 'fixture' } },
+        verifyRazorpayWebhookSignature: () => ({ isValid: true }),
+        getCompanyById: async () => ({ id: 'c1' }),
+        getCompanyIntegration: async () => ({ credentials: { keyId: 'rzp_live_fixture', keySecret: 'fixture' } }),
+        crypto: { createHash: () => ({ update: () => ({ digest: () => 'f'.repeat(64) }) }) },
+        isWebhookEventProcessed: async () => false,
+        fetch: async (url: string) => { calls.push(url); return { ok: true, json: async () =>
+          url.includes('/payment_links/') ? link : url.includes('/subscriptions/') ? { id: 'sub_fixture', status: 'cancelled' } : payment }; },
+        AbortSignal,
+        getSubscriptionByCompany: async () => ({ company_id: 'c1', razorpay_subscription_id: 'sub_fixture', plan_id: 'pro', amount: 1499 }),
+        getLeadById: async () => ({ company_id: 'c1' }),
+        recordCapturedRazorpayReceipt: async (v: any) => { events.push('receipt'); receipts.push(v); },
+        updateLeadStatus: async (...args: any[]) => { events.push('lead'); leads.push(args); return true; },
+        upsertSubscription: async (v: any) => { events.push('sub'); subscriptions.push(v); return v; },
+        markWebhookEventProcessed: async () => { events.push('mark'); },
+        ...overrides,
+      });
+      return { events, receipts, leads, subscriptions, calls,
+        run: async (body: any = captured, raw = true) => {
+          let status = 200;
+          let result: any;
+          const res = { status: (n: number) => { status = n; return res; }, json: (v: any) => { result = v; } };
+          await handler({ rawBody: raw ? Buffer.from(JSON.stringify(body)) : undefined, headers: { 'x-razorpay-signature': 'fixture' } }, res);
+          return { status, result };
+        } };
+    };
+    let t = setup();
+    assert.equal((await t.run(captured, false)).status, 400);
+    t = setup({ verifyRazorpayWebhookSignature: () => ({ isValid: false }) });
+    assert.equal((await t.run()).status, 400);
+    assert.deepEqual(t.events, []);
+    t = setup();
+    assert.equal((await t.run({ event: captured.event, payload: { payment: { entity: { ...payment, notes: {} } } } })).status, 422);
+    assert.equal(t.calls.length, 0);
+    t = setup({ getCompanyIntegration: async () => null });
+    assert.equal((await t.run()).status, 422);
+    t = setup({ fetch: async () => ({ ok: true, json: async () => ({ ...payment, status: 'authorized' }) }) });
+    assert.equal((await t.run()).status, 422);
+    assert.deepEqual(t.events, []);
+    t = setup();
+    assert.equal((await t.run()).status, 200);
+    assert.deepEqual(t.events, ['receipt', 'mark']);
+    assert.equal(t.receipts[0].amountPaise, 10000);
+    t = setup();
+    assert.equal((await t.run(paidLink)).status, 200);
+    assert.deepEqual(t.events, ['receipt', 'lead', 'mark']);
+    assert.deepEqual(t.leads[0], ['l1', 'won', 'c1']);
+    t = setup({ getLeadById: async () => ({ company_id: 'foreign' }) });
+    assert.equal((await t.run(paidLink)).status, 422);
+    assert.deepEqual(t.events, []);
+    t = setup({ recordCapturedRazorpayReceipt: async () => { throw new Error('database'); } });
+    assert.equal((await t.run()).status, 503);
+    assert.deepEqual(t.events, []);
+    t = setup({ markWebhookEventProcessed: async () => { throw new Error('database'); } });
+    assert.equal((await t.run()).status, 503);
+    t = setup({ isWebhookEventProcessed: async () => true });
+    assert.equal((await t.run()).result.duplicate, true);
+    assert.equal(t.calls.length, 0);
+    t = setup();
+    assert.equal((await t.run({ event: 'subscription.cancelled', payload: { subscription: { entity: { id: 'sub_fixture', notes: { companyId: 'c1' } } } } })).status, 200);
+    assert.equal(t.subscriptions[0].plan_id, 'pro');
+    assert.equal(t.subscriptions[0].status, 'cancelled');
+    assert.equal(t.receipts.length, 0);
+    const db = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const receipt = db.slice(db.indexOf('export async function recordCapturedRazorpayReceipt('), db.indexOf('export async function createInvoice('));
+    assert.ok(receipt.includes('ON DUPLICATE KEY UPDATE id = id'));
+    assert.ok(receipt.includes('PAYMENT_LEDGER_CONFLICT'));
+    assert.ok(!code.includes('comp_aaditech_main'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
