@@ -1,5 +1,14 @@
 # Gap Register
 
+## Calendar evidence update — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-002 | 9b870c0, ddb0d98: saved-post calendar, future template drafts, truthful save outcomes | 8/8 targeted mocked checks passed; full suite, MySQL and browser pending |
+| GAP-P2-E2E-SYNC | 9b870c0: confirmed record callbacks, empty state, Facebook filtering | Browser acceptance pending |
+
+Original baseline remains 69/93 validated, 24 remaining. No additional original task or closure claimed. Template creation is not an AI planner, and matching draft detection is not database-level idempotency.
+
 ## Current verification checkpoint — 2026-12-14 IST
 
 The historic evidence grades below describe earlier validation, not validation of the current HEAD. Original 93-task baseline carried forward: 69 validated, 24 remaining (10 in progress / 13 planned / 1 blocked). No new closure claimed.
