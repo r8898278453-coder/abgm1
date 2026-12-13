@@ -827,6 +827,8 @@ export async function createPaymentLinkApi(payload: {
 }): Promise<{
   success: boolean;
   shortUrl?: string;
+  paymentLinkId?: string;
+  companyId?: string;
   upiUri?: string;
   method?: string;
   amount?: number;
