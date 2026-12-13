@@ -1,5 +1,12 @@
 # Implementation State
 
+## 2026-12-14 IST — Campaign binding transaction checkpoint (acceptance pending)
+
+- Content creation and campaign deletion now acquire the same tenant-scoped campaign parent row lock inside MySQL transactions. Creation validates campaign existence at the persistence boundary, confirms insertion and commits; deletion checks linked content after locking the parent. Both roll back and release connections on error. In-memory creation checks tenant campaign identity. Failed content insertion no longer falls back to an in-memory success after a database error (360a4ee).
+- Content creation API returns a conflict for stale campaign binding and an unconfirmed-save response for persistence errors (548df57). Permanent invalid campaign binding tests added (87aa4ad).
+- Executed 10/10 isolated checks against extracted committed database functions: four mocked creation transaction paths, four mocked deletion transaction paths and two in-memory binding checks. Confirmed expected lock/commit/rollback/release sequence. This does not prove actual concurrent MySQL locking, full build, imported test suite or browser acceptance.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). Existing GAP-P1-CAMP-BIND evidence updated; no original task closure claimed.
+
 ## 2026-12-14 IST — Campaign lifecycle and publishing eligibility (acceptance pending)
 
 - Canonical publishing engine checks tenant-owned linked campaign active status before new dispatch, including subsequent eligibility checks. Paused, completed, draft, missing or foreign campaigns defer dispatch; receipt reconciliation remains available (d078c88).
