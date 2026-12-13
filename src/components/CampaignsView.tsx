@@ -40,6 +40,7 @@ interface CampaignsViewProps {
   campaigns?: any[];
   posts?: any[];
   companyId?: string;
+  onRefreshPosts?: () => Promise<boolean>;
   onUpdateCampaigns?: (campaigns: any[]) => void;
   onAddNewPost?: (post: any) => void;
   onPublishPost?: (postId: string) => void;
@@ -78,6 +79,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   companyId,
   posts = [],
   onVerifyPost,
+  onRefreshPosts,
 }) => {
   const [verifyingPostId, setVerifyingPostId] = useState<string | null>(null);
   const verificationInFlight = useRef(false);
@@ -100,6 +102,23 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [feedbackToast, setFeedbackToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+
+  const [refreshingPosts, setRefreshingPosts] = useState(false);
+  const refreshPostsInFlight = React.useRef(false);
+  const handleRefreshPosts = async () => {
+    if (!companyId || !onRefreshPosts || refreshPostsInFlight.current || verifyingPostId || loading || syncing) return;
+    refreshPostsInFlight.current = true;
+    setRefreshingPosts(true);
+    try {
+      const ok = await onRefreshPosts();
+      setFeedbackToast({ type: ok ? 'success' : 'error', message: ok ? 'Linked post records refreshed.' : 'Post refresh not confirmed. Try again.' });
+    } catch {
+      setFeedbackToast({ type: 'error', message: 'Post refresh could not be confirmed.' });
+    } finally {
+      refreshPostsInFlight.current = false;
+      setRefreshingPosts(false);
+    }
+  };
 
   // New Internal Campaign Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -296,6 +315,14 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
           </p>
         </div>
 
+        {onRefreshPosts && (
+            <button type="button" onClick={() => { void handleRefreshPosts(); }}
+              disabled={!companyId || refreshingPosts || Boolean(verifyingPostId || loading || syncing)}
+              className="flex items-center gap-1.5 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">
+              <RefreshCw className={`w-4 h-4 ${refreshingPosts ? 'animate-spin' : ''}`} />
+              {refreshingPosts ? 'Refreshing…' : 'Refresh Posts'}
+            </button>
+          )}
         {/* Tab switcher */}
         <div className="flex items-center gap-1 bg-white p-1.5 rounded-2xl border border-slate-200 text-xs shadow-xs">
           <button
