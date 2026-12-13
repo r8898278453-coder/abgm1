@@ -95,6 +95,7 @@ import {
   getAutonomousAuditLogsByCompany,
   recordAutonomousAuditLog,
   reconcileAutonomousWhatsAppDelivery,
+  persistWhatsAppDeliveryReceipt,
   getCompanyPostsByCampaignId,
   enqueueJob,
   getJobsByCompany,
@@ -5367,10 +5368,11 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
               !Number.isSafeInteger(Number(timestamp)) || Number(timestamp) <= 0) continue;
           const key = eventKey([companyId, senderId, id, recipient_id, status, timestamp]);
           if (await isWebhookEventProcessed(key)) continue;
-          const outcome = await reconcileAutonomousWhatsAppDelivery({
-            companyId, senderId, messageId: id, recipientId: recipient_id, status, timestamp: Number(timestamp),
-          });
-          if (outcome === 'UNMATCHED') { unmatched++; continue; }
+          const receipt = { companyId, senderId, messageId: id, recipientId: recipient_id, status, timestamp: Number(timestamp) };
+          await persistWhatsAppDeliveryReceipt(receipt);
+          const outcome = await reconcileAutonomousWhatsAppDelivery(receipt);
+          // A durable receipt is independently recoverable even if the action has not been saved.
+          if (outcome === 'UNMATCHED') unmatched++;
           await markWebhookEventProcessed(key, 'whatsapp_status_' + status, companyId);
           processed++;
         }
