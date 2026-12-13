@@ -328,6 +328,60 @@ async function runPhase3AcceptanceTests() {
   }
   console.log('  ✅ Google local post response and duplicate prevention regression passed.');
 
+  // Reconciliation must use GET against the saved receipt and never create a new post.
+  const pendingGooglePost = await createContentPost({
+    company_id: testCompanyId, caption: 'Google reconciliation regression',
+    platforms: ['google'], status: 'unknown',
+  });
+  const googleReceipt = 'accounts/12345/locations/67890/localPosts/reconcile-test';
+  await createPublishingRecord({
+    post_id: pendingGooglePost.id, company_id: testCompanyId, platform: 'google',
+    status: 'UNKNOWN', provider_post_id: googleReceipt, attempt_count: 1, max_attempts: 3,
+    idempotency_key: 'pub_' + pendingGooglePost.id + '_google',
+  });
+  const fetchBeforeReconcile = globalThis.fetch;
+  let reconcileCalls = 0;
+  let reconcileState = 'PROCESSING';
+  let responseName = googleReceipt;
+  try {
+    globalThis.fetch = async (input, init) => {
+      reconcileCalls++;
+      assert.strictEqual(String(input), 'https://mybusiness.googleapis.com/v4/' + googleReceipt);
+      assert.strictEqual(init?.method, 'GET');
+      assert.strictEqual(init?.body, undefined);
+      return new Response(JSON.stringify({ name: responseName, state: reconcileState }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const processing = await executePublishingJob(pendingGooglePost, { reconcileOnly: true });
+    assert.strictEqual(processing.overallStatus, 'UNKNOWN');
+    reconcileState = 'LIVE';
+    responseName = googleReceipt + '-mismatch';
+    const mismatch = await executePublishingJob(pendingGooglePost, { reconcileOnly: true });
+    assert.strictEqual(mismatch.overallStatus, 'UNKNOWN');
+    responseName = googleReceipt;
+    const live = await executePublishingJob(pendingGooglePost, { reconcileOnly: true });
+    assert.strictEqual(live.overallStatus, 'PUBLISHED');
+    assert.strictEqual((await getPostById(pendingGooglePost.id))?.status, 'published');
+    const reconciled = await getPublishingRecordsByPostId(pendingGooglePost.id);
+    assert.strictEqual(reconciled.length, 1);
+    assert.strictEqual(reconciled[0].provider_post_id, googleReceipt);
+    assert.strictEqual(reconciled[0].status, 'PUBLISHED');
+    assert.strictEqual(reconciled[0].attempt_count, 1);
+    const noReceiptPost = await createContentPost({
+      company_id: testCompanyId, caption: 'No receipt regression',
+      platforms: ['google', 'facebook'], status: 'unknown',
+    });
+    const noReceipt = await executePublishingJob(noReceiptPost, { reconcileOnly: true });
+    assert.strictEqual(noReceipt.overallStatus, 'UNKNOWN');
+    assert.strictEqual((await getPublishingRecordsByPostId(noReceiptPost.id)).length, 0);
+    assert.strictEqual(reconcileCalls, 3);
+  } finally {
+    globalThis.fetch = fetchBeforeReconcile;
+  }
+  console.log('  ✅ Google GET-only reconciliation and resource identity regression passed.');
+
+
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
   // =========================================================================
