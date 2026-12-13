@@ -110,17 +110,23 @@ export async function registerUser(data: {
 
 export async function checkAuthSession(): Promise<AuthUser | null> {
   const token = getStoredToken();
-  if (!token) return null;
+  if (!token) {
+    clearStoredSession();
+    return null;
+  }
 
   try {
     const res = await apiRequest<{ success: boolean; user: AuthUser }>('/api/auth/me');
-    if (res.success && res.user) {
+    // Do not let a late response restore or clear a different login.
+    if (getStoredToken() !== token) return null;
+    if (res.success === true && res.user && typeof res.user.id === 'string' && res.user.id.trim()) {
       localStorage.setItem(USER_KEY, JSON.stringify(res.user));
       return res.user;
     }
   } catch {
-    clearStoredSession();
+    // An unverified session must not unlock the workspace.
   }
+  if (getStoredToken() === token) clearStoredSession();
   return null;
 }
 
