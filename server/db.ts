@@ -3681,9 +3681,11 @@ export async function getInvoicesByCompany(companyId: string): Promise<DbInvoice
           created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
         }));
       }
+      throw new Error('INVALID_INVOICE_QUERY_RESULT');
     }
   } catch (err: any) {
     handleDbError('getInvoicesByCompany', err);
+    throw err;
   }
 
   assertNotProductionFallback('getInvoicesByCompany');
