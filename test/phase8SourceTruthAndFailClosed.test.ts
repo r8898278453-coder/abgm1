@@ -2212,6 +2212,45 @@ async function main() {
     }
   });
 
+  await runTest('Campaign linked drafts synchronize only confirmed tenant and campaign identities', async () => {
+    const source = readFileSync(new URL('../src/components/CampaignsView.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const handleCreateLinkedDraft');
+    const end = source.indexOf('  const handleCreateInternalCampaign', start);
+    assert.ok(start >= 0 && end > start);
+    const make = new Function('env',
+      'const {companyId,linkedDraft,onAddNewPost,mounted,linkedDraftInFlight,campaignMutation,loading,syncing,internalCampaigns,setFeedbackToast,setSavingLinkedDraft,loadGeneration,createContentPostApi,setLinkedDraft}=env;\n' +
+      source.slice(start, end) + '\nreturn handleCreateLinkedDraft;');
+    for (const mode of ['confirmed', 'unconfirmed', 'wrong company', 'wrong campaign', 'wrong status', 'stale workspace', 'foreign campaign']) {
+      let calls = 0;
+      let callbacks = 0;
+      let closed = false;
+      const generation = { current: 1 };
+      const handle = make({
+        companyId: 'c1',
+        linkedDraft: { campaignId: 'ca1', title: 'Campaign post', caption: 'Review this draft', platform: 'google', scheduledDate: '2026-12-21', timeSlot: '17:30' },
+        onAddNewPost: () => { callbacks++; }, mounted: { current: true }, linkedDraftInFlight: { current: false },
+        campaignMutation: { current: false }, loading: false, syncing: false,
+        internalCampaigns: [{ id: 'ca1', companyId: mode === 'foreign campaign' ? 'c2' : 'c1' }],
+        setFeedbackToast: () => {}, setSavingLinkedDraft: () => {}, loadGeneration: generation,
+        createContentPostApi: async (payload: any) => {
+          calls++;
+          assert.equal(payload.status, 'draft');
+          assert.equal(payload.companyId, 'c1');
+          assert.equal(payload.campaignId, 'ca1');
+          if (mode === 'stale workspace') generation.current++;
+          if (mode === 'unconfirmed') return null;
+          return { id: 'p1', companyId: mode === 'wrong company' ? 'c2' : 'c1',
+            campaignId: mode === 'wrong campaign' ? 'ca2' : 'ca1', status: mode === 'wrong status' ? 'scheduled' : 'draft' };
+        },
+        setLinkedDraft: (value: unknown) => { closed = value === null; },
+      });
+      await handle();
+      assert.equal(calls, mode === 'foreign campaign' ? 0 : 1);
+      assert.equal(callbacks, mode === 'confirmed' ? 1 : 0);
+      assert.equal(closed, mode === 'confirmed');
+    }
+  });
+
   await runTest('Post refresh accepts authoritative empty lists and discards stale responses', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const handleRefreshContentPosts');
