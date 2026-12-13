@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Campaign binding transactions — 2026-12-14 IST
+
+Application commits 360a4ee, 548df57; regression commit 87aa4ad. Linked creation and campaign deletion share a tenant-scoped parent row transaction lock. Ten isolated mocked/in-memory checks passed. Real MySQL concurrency, full build/test and browser acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Campaign lifecycle — 2026-12-14 IST
 
 Application commits d078c88, e4d5388, c4e6661, a2a714c; regression commit fe6660d. Active campaign eligibility integrated with canonical dispatch and linked records protected from campaign deletion. 14/14 isolated targeted checks passed; full build/test, MySQL concurrency, browser and provider acceptance pending. Original baseline remains 69/93; see IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
