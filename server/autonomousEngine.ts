@@ -837,12 +837,17 @@ export async function executeAutonomousAction(
         throw new Error('Content post does not belong to the action workspace or no longer exists.');
       }
       if (!targetPost) {
+        const currentCompany = await getCompanyById(action.company_id);
+        if (!currentCompany?.autopilot_enabled || isGlobalEmergencyStopActive()) {
+          throw new Error('PUBLISHING_DISPATCH_PAUSED');
+        }
         targetPost = await createContentPost({
           company_id: action.company_id,
           title: payload.title || `Autonomous Post: ${payload.keyword || 'Local Update'}`,
           platforms: Array.isArray(payload.platforms) ? payload.platforms : ['google'],
           caption: payload.caption || `Top-rated services in ${company.city || 'your area'} from ${company.name}.`,
-          status: 'scheduled',
+          // Keep newly generated posts out of the scheduler until this action dispatches.
+          status: 'draft',
           scheduled_date: new Date().toISOString().split('T')[0],
           scheduled_time: `${new Date().toISOString().split('T')[0]} 10:00:00`,
           time_slot: '10:00 AM',
@@ -909,12 +914,15 @@ export async function executeAutonomousAction(
         };
       } else {
         const errorDetails = pubResult.message || 'All target platforms failed or unconfigured.';
-        await updateAutonomousAction(actionId, {
+        const saved = await updateAutonomousAction(actionId, {
           execution_state: 'failed',
-          verification_state: 'failed',
+          verification_state: pubResult.overallStatus === 'FAILED' ? 'failed' : 'unavailable',
           error: errorDetails,
           provider_response: { platformResults: pubResult.platformResults, status: pubResult.overallStatus },
-        });
+        }, { ...action, execution_state: 'executing' });
+        if (!saved || saved.execution_state !== 'failed') {
+          throw new Error('PUBLISHING_ACTION_STATE_NOT_CONFIRMED');
+        }
 
         await recordAutonomousAuditLog({
           company_id: action.company_id,
@@ -932,8 +940,8 @@ export async function executeAutonomousAction(
           companyId: action.company_id,
           lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
           status: 'FAILED',
-          verificationState: 'failed',
-          code: 'PUBLISHING_PROVIDER_FAILED',
+          verificationState: saved.verification_state,
+          code: pubResult.overallStatus === 'FAILED' ? 'PUBLISHING_PROVIDER_FAILED' : 'PUBLISHING_OUTCOME_UNCONFIRMED',
           message: `Publishing failed: ${errorDetails}`,
           providerResponse: { platformResults: pubResult.platformResults },
         };
