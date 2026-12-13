@@ -3797,7 +3797,11 @@ app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), a
 
     res.status(201).json({ success: true, post: newPost });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    if (err?.message === 'CAMPAIGN_BINDING_INVALID') {
+      res.status(409).json({ success: false, error: 'Campaign no longer exists in this workspace. Refresh before saving.' });
+      return;
+    }
+    res.status(503).json({ success: false, error: 'Content save could not be confirmed. Refresh before retrying.' });
   }
 });
 
