@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Comparable SEO and rating remediation
+
+- Require newer matching provider ranking observations and verified rating observations for remaining audit conditions; exclude center node from perimeter issues (ca807a9).
+- Add permanent regression cases (0eba5b0); 18 isolated engine checks passed. Full acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Audit resolution evidence
 
 - Preserve review and CRM subject identity and close issues only on matching positive evidence (c9f52a7).
