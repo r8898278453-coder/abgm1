@@ -24,6 +24,7 @@ export interface AuditItemWithEvidence {
   resolved: boolean;
   status: AuditItemLifecycleStatus;
   remediationType?: 'automated' | 'manual';
+  subjectIds?: string[];
   requestedAt?: string;
   requestedBy?: string;
   resolvedAt?: string | null;
@@ -48,7 +49,41 @@ export interface AuditEngineInputs {
   campaigns?: any[] | null;
   customDomainVerified?: boolean;
   googlePlacesVerified?: boolean;
+  upcomingScheduledPostIds?: string[];
   overrideTimestamp?: string;
+}
+
+export interface AuditResolutionEvidence {
+  confirmedReviewIds: string[];
+  progressedLeadIds: string[];
+  upcomingScheduledPostIds: string[];
+  verifiedDomain: boolean;
+}
+
+function hasConfirmedAuditReply(review: any): boolean {
+  const source = String(review.source || '').toLowerCase();
+  const status = review.reply_status || review.replyStatus;
+  const replied = review.replied === true || review.replied === 1;
+  if (source === 'google' || source === 'google_verified' || review.provenance_status === 'GOOGLE_VERIFIED') {
+    return replied && ['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
+  }
+  return replied && status !== 'FAILED';
+}
+
+export function collectAuditResolutionEvidence(inputs: AuditEngineInputs): AuditResolutionEvidence {
+  const scoped = (record: any) => record && typeof record.id === 'string' && record.id.length > 0 &&
+    (!record.company_id || record.company_id === inputs.companyId) &&
+    (!record.companyId || record.companyId === inputs.companyId);
+  return {
+    // For non-Google reviews, only a manual record can substantiate local reply completion.
+    confirmedReviewIds: (inputs.reviews || []).filter(r => scoped(r) && hasConfirmedAuditReply(r) &&
+      (['google', 'google_verified', 'manual', 'user_entered'].includes(String(r.source || '').toLowerCase()) ||
+       r.provenance_status === 'GOOGLE_VERIFIED')).map(r => r.id),
+    progressedLeadIds: (inputs.leads || []).filter(l => scoped(l) &&
+      ['contacted', 'qualified', 'opportunity', 'quotation', 'won', 'lost'].includes(l.stage)).map(l => l.id),
+    upcomingScheduledPostIds: Array.isArray(inputs.upcomingScheduledPostIds) ? inputs.upcomingScheduledPostIds : [],
+    verifiedDomain: inputs.customDomainVerified === true,
+  };
 }
 
 /**
@@ -105,19 +140,13 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   // 2. Reviews & Reputation Engagement
   const reviews = inputs.reviews || [];
   if (reviews.length > 0) {
-    const unreplied = reviews.filter(r => {
-      const source = String(r.source || '').toLowerCase();
-      const status = r.reply_status || r.replyStatus;
-      if (source === 'google' || source === 'google_verified' || r.provenance_status === 'GOOGLE_VERIFIED') {
-        return !r.replied || !['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
-      }
-      return !r.replied || status === 'FAILED';
-    });
+    const unreplied = reviews.filter(r => !hasConfirmedAuditReply(r));
     const lowRatingReviews = reviews.filter(r => typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating >= 1 && r.rating <= 3);
 
     if (unreplied.length > 0) {
       auditItems.push({
         id: `aud_reviews_unreplied_${inputs.companyId}`,
+        subjectIds: unreplied.map(r => r.id).filter(id => typeof id === 'string' && id.length > 0),
         issue: `${unreplied.length} customer review${unreplied.length > 1 ? 's' : ''} awaiting response`,
         title: 'Unanswered Customer Reviews in Queue',
         category: 'reviews',
@@ -205,9 +234,9 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
 
   // 4. Content Publishing Activity & Consistency
   const posts = inputs.contentPosts || [];
-  if (posts.length > 0) {
+  if (posts.length > 0 || Array.isArray(inputs.upcomingScheduledPostIds)) {
     const published = posts.filter((p) => p.status === 'published');
-    const scheduled = posts.filter((p) => p.status === 'scheduled');
+    const scheduled = Array.isArray(inputs.upcomingScheduledPostIds) ? inputs.upcomingScheduledPostIds : posts.filter(p => p.status === 'scheduled');
 
     if (scheduled.length === 0) {
       auditItems.push({
@@ -236,6 +265,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
     if (newLeads.length > 0) {
       auditItems.push({
         id: `aud_leads_uncontacted_${inputs.companyId}`,
+        subjectIds: newLeads.map(l => l.id).filter(id => typeof id === 'string' && id.length > 0),
         issue: `${newLeads.length} new inbound lead${newLeads.length > 1 ? 's' : ''} awaiting initial contact`,
         title: 'Uncontacted Inbound Leads in CRM',
         category: 'website',
@@ -282,7 +312,8 @@ export function mergeAuditLifecycle(
   fresh: AuditItemWithEvidence[],
   previous: AuditItemWithEvidence[],
   observedAt: string,
-  request?: { auditId: string; actorId: string }
+  request?: { auditId: string; actorId: string },
+  resolution?: AuditResolutionEvidence
 ): AuditItemWithEvidence[] {
   const prefixes = ['gmb_unlinked', 'gmb_verified', 'reviews_unreplied', 'reviews_low_rating',
     'seo_outside_3pack', 'seo_perimeter_drop', 'content_no_scheduled', 'leads_uncontacted', 'website_missing'];
@@ -303,22 +334,39 @@ export function mergeAuditLifecycle(
     const carryRequest = !item.resolved && old && !old.resolved && old.requestedAt;
     append({
       ...item,
+      subjectIds: item.subjectIds ? [...new Set([...(old && !old.resolved && Array.isArray(old.subjectIds) ? old.subjectIds : []), ...item.subjectIds])] : undefined,
       status: requested || carryRequest ? 'MANUAL_ACTION_REQUIRED' : item.status,
       requestedAt: requested ? observedAt : carryRequest ? old?.requestedAt : undefined,
       requestedBy: requested ? request?.actorId : carryRequest ? old?.requestedBy : undefined,
       resolvedAt: item.resolved ? old?.resolvedAt || observedAt : null,
     }, old, requested === true);
   }
-  // Only the explicit positive Google Places condition currently verifies a missing setup issue.
-  // Other absent issues need fresh positive evidence before they can be closed.
+  // Close only on positive evidence, including all previously tracked review/lead IDs.
+  // Missing/deleted records alone are never evidence of a fix.
   const googleVerified = current.get('aud_gmb_verified_' + companyId)?.resolved === true;
   for (const [id, old] of prior) {
     if (current.has(id) || id === 'aud_gmb_verified_' + companyId) continue;
-    const verified = id === 'aud_gmb_unlinked_' + companyId && googleVerified;
+    const subjects = Array.isArray(old.subjectIds) ? old.subjectIds : [];
+    const allConfirmed = (ids: string[] | undefined) => subjects.length > 0 && subjects.every(subject => ids?.includes(subject));
+    let proof: string | null = null;
+    if (id === 'aud_gmb_unlinked_' + companyId && googleVerified) proof = 'Verified Google Places integration and place ID recorded';
+    if (id === 'aud_reviews_unreplied_' + companyId && allConfirmed(resolution?.confirmedReviewIds)) {
+      proof = 'All previously tracked review records have confirmed replies for their source.';
+    }
+    if (id === 'aud_leads_uncontacted_' + companyId && allConfirmed(resolution?.progressedLeadIds)) {
+      proof = 'All previously tracked leads have left the new CRM stage; contact delivery is not verified.';
+    }
+    if (id === 'aud_content_no_scheduled_' + companyId && resolution?.upcomingScheduledPostIds.length) {
+      proof = 'At least one saved post has a valid upcoming schedule; publication is not verified.';
+    }
+    if (id === 'aud_website_missing_' + companyId && resolution?.verifiedDomain) {
+      proof = 'Active custom domain, active SSL and stored domain verification evidence recorded.';
+    }
+    const verified = proof !== null;
     append({ ...old, timestamp: observedAt, resolved: verified,
       status: verified ? 'RESOLVED' : 'REVERIFYING',
       resolvedAt: verified ? old.resolvedAt || observedAt : null,
-      evidence: verified ? 'Verified Google Places integration and place ID recorded' :
+      evidence: proof ||
         'Issue not present in the latest scan; positive resolution evidence not yet confirmed.',
     }, old);
   }
