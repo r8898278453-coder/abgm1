@@ -3753,22 +3753,37 @@ app.post(['/api/content-posts', '/api/posts'], validateBody(createPostSchema), a
       return;
     }
 
+    const selectedPlatforms = Array.isArray(platforms) ? [...new Set<string>(platforms)] : [channel || 'google'];
+    if (selectedPlatforms.some(p => !['google', 'facebook', 'instagram', 'whatsapp', 'telegram'].includes(p))) {
+      res.status(400).json({ success: false, error: 'Unsupported publishing platform' });
+      return;
+    }
+    const campaignId = req.body.campaign_id || req.body.campaignId || null;
+    if (campaignId) {
+      const campaigns = await getInternalCampaigns(resolved.companyId);
+      if (!campaigns.some(c => c.id === campaignId && c.company_id === resolved.companyId)) {
+        res.status(400).json({ success: false, error: 'Campaign does not belong to the selected workspace' });
+        return;
+      }
+    }
+    const date = scheduled_date || scheduledDate || new Date().toISOString().split('T')[0];
+    const slot = time_slot || timeSlot || '10:00 AM';
     const newPost = await createContentPost({
       company_id: resolved.companyId,
-      campaign_id: req.body.campaign_id || req.body.campaignId || null,
+      campaign_id: campaignId,
       title: title || 'New Campaign Post',
       type: type || 'offer',
-      platforms: Array.isArray(platforms) ? platforms : ['google'],
-      channel: channel || (Array.isArray(platforms) && platforms[0]) || 'google',
+      platforms: selectedPlatforms,
+      channel: selectedPlatforms[0],
       headline: headline || '',
       caption,
       cta: cta || '',
       image_url: image_url || imageUrl || 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=600&q=80',
       video_url: video_url || videoUrl || undefined,
       status: status || 'scheduled',
-      scheduled_date: scheduled_date || scheduledDate || new Date().toISOString().split('T')[0],
-      scheduled_time: scheduled_time || scheduledTime || `${new Date().toISOString().split('T')[0]} 10:00:00`,
-      time_slot: time_slot || timeSlot || '10:00 AM',
+      scheduled_date: date,
+      scheduled_time: scheduled_time || scheduledTime || slot,
+      time_slot: slot,
       hashtags: Array.isArray(hashtags) ? hashtags : [],
       reel_script: reel_script || reelScript || undefined,
     });
