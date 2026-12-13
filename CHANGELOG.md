@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Calendar checkpoint
+
+- Removed synthetic dated roster and false 30-day AI success claim; Calendar now shows saved workspace posts, creates three future template drafts, reports partial failures accurately, skips matching loaded drafts and supports Facebook filtering (9b870c0).
+- Added date rollover and review-draft regression tests (ddb0d98). Eight isolated mocked scenarios passed; full test suite and build remain unverified.
+
 ## [Unreleased] — 2026-12-14 IST
 
 ### Fixed
