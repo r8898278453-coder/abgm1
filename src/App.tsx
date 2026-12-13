@@ -41,6 +41,7 @@ import {
   replyToReviewApi,
   fetchCompanyPosts,
   publishContentPostApi,
+  reconcileContentPostApi,
   scanKeywordRankApi,
   apiRequest,
   refreshAllKeywordRanksApi,
@@ -688,22 +689,32 @@ export default function App() {
     setContentPosts(prev => prev.filter(p => p.id !== postId));
   };
 
-  // Dashboard is the only caller that has not already sent the publish request.
-  const handlePublishPost = async (postId: string) => {
+  // Dashboard and campaign verification share one authoritative request path.
+  const handlePublishPost = async (postId: string, verifyOnly = false) => {
     const companyId = activeCompanyId;
-    if (!companyId || !isCurrentPostWorkspace()) return;
+    const post = contentPosts.find(p => p.id === postId);
+    if (!companyId || !isCurrentPostWorkspace() || !post) return;
+    const reconcile = post.status === 'unknown';
+    if (verifyOnly && !reconcile) return;
+    if (!reconcile && !['draft', 'scheduled'].includes(post.status)) return;
     const key = JSON.stringify([companyId, postId]);
     if (dashboardPublishInFlight.current.has(key)) return;
     dashboardPublishInFlight.current.add(key);
     setPostActionError(null);
     try {
-      const response = await publishContentPostApi(postId, companyId);
+      const response = reconcile
+        ? await reconcileContentPostApi(postId, companyId)
+        : await publishContentPostApi(postId, companyId);
       if (!isCurrentPostWorkspace()) return;
       if (response.success && response.result?.overallStatus === 'PUBLISHED') {
         handleConfirmedPostPublished(postId);
       } else {
         if (response.result?.overallStatus === 'UNKNOWN') {
-          setContentPosts(prev => prev.map(p => p.id === postId ? { ...p, status: 'unknown' as const } : p));
+          handleConfirmedPostPublished(postId, 'unknown');
+        } else if (response.result?.overallStatus === 'FAILED') {
+          handleConfirmedPostPublished(postId, 'failed');
+        } else if (!reconcile && !response.result) {
+          handleConfirmedPostPublished(postId, 'unknown');
         }
         setPostActionError(response.result?.message || response.error || 'Publishing was not confirmed by the provider.');
       }
@@ -1154,7 +1165,7 @@ export default function App() {
                       companyId={activeCompanyId || undefined}
                       onUpdateCampaigns={setCampaigns}
                       onAddNewPost={handleAddNewPost}
-                      onPublishPost={handleConfirmedPostPublished}
+                      onVerifyPost={(postId) => handlePublishPost(postId, true)}
                       onDeletePost={handleConfirmedPostDeleted}
                     />
                   )}
