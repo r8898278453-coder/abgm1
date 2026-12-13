@@ -1,6 +1,6 @@
 import {
   getCompanyIntegration,
-  getExternalAdCampaigns,
+  getCurrentExternalAdCampaigns,
   commitExternalAdCampaignSnapshot,
   DbExternalAdCampaign,
 } from './db.js';
@@ -288,6 +288,6 @@ export async function syncExternalAdCampaigns(
 export async function getCompanyExternalAdCampaigns(
   companyId: string
 ): Promise<DbExternalAdCampaign[]> {
-  const rows = await getExternalAdCampaigns(companyId);
+  const rows = await getCurrentExternalAdCampaigns(companyId, 'meta_ads');
   return rows.map(row => ({ ...row, raw_metrics_json: sanitizeAdMetricEvidence(row.raw_metrics_json) }));
 }
