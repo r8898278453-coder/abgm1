@@ -38,56 +38,62 @@ export const AuditView: React.FC<AuditViewProps> = ({
   companyId,
   onRescanAudit,
 }) => {
-  const resolveItem = onResolveItem || onFixItem || (() => {});
   const [filter, setFilter] = useState<'all' | 'critical' | 'important' | 'recommended' | 'resolved'>('all');
   const [isScanning, setIsScanning] = useState(false);
   const [fixingItemId, setFixingItemId] = useState<string | null>(null);
   const [showTelemetryModal, setShowTelemetryModal] = useState(false);
 
-  const handleFix = async (item: AuditItem) => {
-    setFixingItemId(item.id);
-    try {
-      if (companyId) {
-        const data = await apiRequest<{ success: boolean; status: string }>(
-          `/api/companies/${encodeURIComponent(companyId)}/audit/${encodeURIComponent(item.id)}/resolve`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ action: item.category }),
-          }
-        );
-        if (data.success && data.status === 'RESOLVED') {
-          resolveItem(item.id);
-        }
-      }
+  const auditRequestInFlight = React.useRef(false);
+  const [auditNotice, setAuditNotice] = useState<string | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
 
-      if (item.category === 'reviews') onNavigate('reviews');
-      else if (item.category === 'content') onNavigate('content');
-      else if (item.category === 'seo') onNavigate('seo');
-      else if (item.category === 'google') onNavigate('google');
-    } catch (err) {
-      console.error('Failed to resolve audit item:', err);
+  const handleFix = async (item: AuditItem) => {
+    if (!companyId || !onRescanAudit || auditRequestInFlight.current || item.resolved) return;
+    auditRequestInFlight.current = true;
+    setFixingItemId(item.id);
+    setAuditError(null);
+    setAuditNotice(null);
+    try {
+      const data = await apiRequest<{ success: boolean; companyId: string; auditId: string; status: string; auditItems: AuditItem[]; message: string }>(
+        `/api/companies/${encodeURIComponent(companyId)}/audit/${encodeURIComponent(item.id)}/resolve`,
+        { method: 'POST' }
+      );
+      if (data.success !== true || data.companyId !== companyId || data.auditId !== item.id ||
+          data.status !== 'MANUAL_ACTION_REQUIRED' || !Array.isArray(data.auditItems) ||
+          !data.auditItems.some(a => a.id === item.id && a.resolved === false)) {
+        setAuditError('Remediation request not confirmed. Run a fresh audit.');
+        return;
+      }
+      onRescanAudit(data.auditItems);
+      setAuditNotice(data.message);
+    } catch {
+      setAuditError('Remediation request could not be confirmed. Run a fresh audit.');
     } finally {
+      auditRequestInFlight.current = false;
       setFixingItemId(null);
     }
   };
 
   const handleRescan = async () => {
+    if (!companyId || !onRescanAudit || auditRequestInFlight.current) return;
+    auditRequestInFlight.current = true;
     setIsScanning(true);
+    setAuditError(null);
+    setAuditNotice(null);
     try {
-      if (companyId) {
-        const data = await apiRequest<{ success: boolean; auditItems: AuditItem[] }>(
-          `/api/companies/${encodeURIComponent(companyId)}/audit/scan`,
-          {
-            method: 'POST',
-          }
-        );
-        if (data.success && data.auditItems) {
-          onRescanAudit?.(data.auditItems);
-        }
+      const data = await apiRequest<{ success: boolean; companyId: string; auditItems: AuditItem[] }>(
+        `/api/companies/${encodeURIComponent(companyId)}/audit/scan`, { method: 'POST' }
+      );
+      if (data.success !== true || data.companyId !== companyId || !Array.isArray(data.auditItems)) {
+        setAuditError('Audit scan not confirmed. Previous results retained.');
+        return;
       }
-    } catch (err) {
-      console.error('Failed to run audit scan on backend:', err);
+      onRescanAudit(data.auditItems);
+      setAuditNotice('Fresh evidence scan completed.');
+    } catch {
+      setAuditError('Audit evidence could not be confirmed. Previous results retained.');
     } finally {
+      auditRequestInFlight.current = false;
       setIsScanning(false);
     }
   };
@@ -147,7 +153,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
             AI Business Growth Audit
           </h1>
           <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
-            Continuous 360° health scan across Google Maps, Reviews, Local SEO, Content & Leads.
+            Evidence-based workspace health scan across Google Maps, Reviews, Local SEO, Content & Leads.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -162,14 +168,17 @@ export const AuditView: React.FC<AuditViewProps> = ({
           )}
           <button
             onClick={handleRescan}
-            disabled={isScanning}
+            disabled={isScanning || !!fixingItemId || !companyId}
             className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-2xl transition shadow-xs w-fit"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-            <span>{isScanning ? 'Scanning Business...' : 'Run Full AI Audit'}</span>
+            <span>{isScanning ? 'Scanning Business...' : 'Run Evidence Audit'}</span>
           </button>
         </div>
       </div>
+
+      {auditError && <p role="alert" className="text-sm text-rose-700 bg-rose-50 rounded-xl p-3">{auditError}</p>}
+      {auditNotice && <p role="status" className="text-sm text-slate-700 bg-slate-50 rounded-xl p-3">{auditNotice}</p>}
 
       {/* Growth Score & 7-Pillar Breakdown in Bento Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -428,7 +437,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
                   {item.title}
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {item.description}
+                  {item.description || item.evidence}
                 </p>
               </div>
 
@@ -436,12 +445,12 @@ export const AuditView: React.FC<AuditViewProps> = ({
               <div className="flex items-center gap-2 flex-shrink-0">
                 {item.resolved ? (
                   <span className="flex items-center gap-1.5 text-xs text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl">
-                    <Check className="w-3.5 h-3.5" /> Resolved with AI
+                    <Check className="w-3.5 h-3.5" /> Verified condition
                   </span>
                 ) : (
                   <button
                     onClick={() => handleFix(item)}
-                    disabled={fixingItemId === item.id}
+                    disabled={!!fixingItemId || isScanning || !companyId}
                     className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-2xl transition shadow-xs disabled:opacity-50"
                   >
                     {fixingItemId === item.id ? (
