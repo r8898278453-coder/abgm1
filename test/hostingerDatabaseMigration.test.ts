@@ -492,6 +492,27 @@ async function runAllTests() {
     assert.equal((await verifySchema(pool as any)).status, 'READY');
   });
 
+  await runTest('WhatsApp delivery receipt migration and readiness', async () => {
+    const migration = MIGRATIONS.find(m => m.name === '013_whatsapp_delivery_receipts');
+    assert.ok(migration);
+    const conn = new MockMySqlConnection();
+    await migration.up(conn as any);
+    await migration.up(conn as any);
+    assert.ok(conn.tables.has('whatsapp_delivery_receipts'));
+    assert.ok(CANONICAL_REQUIRED_TABLES.includes('whatsapp_delivery_receipts'));
+    assert.deepEqual(CANONICAL_EXPECTED_INDEXES.whatsapp_delivery_receipts, ['PRIMARY', 'idx_wa_receipt_company']);
+    assert.deepEqual(CANONICAL_EXPECTED_CONSTRAINTS.whatsapp_delivery_receipts, ['PRIMARY']);
+    pool.conn.tables.delete('whatsapp_delivery_receipts');
+    try {
+      const missing = await verifySchema(pool as any);
+      assert.equal(missing.status, 'MIGRATION_REQUIRED');
+      assert.ok(missing.missingTables?.includes('whatsapp_delivery_receipts'));
+    } finally {
+      pool.conn.tables.add('whatsapp_delivery_receipts');
+    }
+    assert.equal((await verifySchema(pool as any)).status, 'READY');
+  });
+
   // Test 5: Safe Production System Settings Seed
   await runTest('Safe system settings seed (zero fake business telemetry)', async () => {
     const seedRes = await seedSystemSettings(pool as any);
