@@ -119,6 +119,31 @@ async function runPhase3AcceptanceTests() {
   }
   console.log('  ✅ Prior uncertain attempts and missing provider receipts are not replayed.');
 
+  // Atomic publishing claim and authoritative tenant ownership.
+  const claimPost = await createContentPost({
+    company_id: testCompanyId,
+    title: 'Atomic publishing claim regression',
+    caption: 'Test only',
+    platforms: ['unsupported_test_provider'],
+    status: 'scheduled',
+  });
+  const wrongTenant = await executePublishingJob({ ...claimPost, company_id: 'wrong_tenant' });
+  assert.strictEqual(wrongTenant.overallStatus, 'FAILED');
+  assert.strictEqual((await getPostById(claimPost.id))?.status, 'scheduled');
+  const missingPost = await executePublishingJob({ ...claimPost, id: 'missing_' + claimPost.id });
+  assert.strictEqual(missingPost.overallStatus, 'FAILED');
+  const competingClaims = await Promise.all([
+    updateContentPostStatus(claimPost.id, 'publishing', testCompanyId, 'scheduled'),
+    updateContentPostStatus(claimPost.id, 'publishing', testCompanyId, 'scheduled'),
+  ]);
+  assert.strictEqual(competingClaims.filter(Boolean).length, 1);
+  const competingJob = await executePublishingJob(claimPost, { force: true });
+  assert.strictEqual(competingJob.overallStatus, 'IN_PROGRESS');
+  assert.strictEqual((await getPublishingRecordsByPostId(claimPost.id)).length, 0);
+  assert.strictEqual(await updateContentPostStatus(claimPost.id, 'failed', testCompanyId, 'scheduled'), false);
+  assert.strictEqual(await updateContentPostStatus(claimPost.id, 'failed', testCompanyId, 'publishing'), true);
+  console.log('  ✅ Tenant ownership and atomic publishing claims regression passed.');
+
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
   // =========================================================================
