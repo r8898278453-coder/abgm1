@@ -280,6 +280,7 @@ async function dispatchPlatformWithRetry(
           caption: `${post.headline ? post.headline + '\n\n' : ''}${post.caption}\n\n${(post.hashtags || []).join(' ')}`.trim(),
           imageUrl: post.image_url,
           videoUrl: post.video_url,
+          canPublish: canDispatch,
         });
 
         if (igRes.success && typeof igRes.id === 'string' && igRes.id.trim()) {
@@ -289,6 +290,10 @@ async function dispatchPlatformWithRetry(
         } else if (igRes.success) {
           lastErrorType = 'TIMEOUT_UNKNOWN';
           lastErrorMessage = 'Provider accepted the request without a valid confirmation ID.';
+          break;
+        } else if (igRes.status === 'SKIPPED_NOT_ELIGIBLE') {
+          paused = true;
+          lastErrorMessage = 'Instagram publication paused before final media dispatch.';
           break;
         } else if (igRes.status === 'UNKNOWN') {
           lastErrorType = 'TIMEOUT_UNKNOWN';
