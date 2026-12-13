@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-14 IST — Positive audit resolution evidence (acceptance pending)
+
+- Audit engine now tracks original review/lead subject IDs and retains them across unresolved scans. Review closure requires confirmed replies for all tracked subjects; CRM closure requires all tracked leads to leave the new stage, not proof of contact delivery. Deleted, foreign or substituted subjects cannot alone close an issue (c9f52a7).
+- Workspace audit routes supply explicit positive evidence for valid future scheduled posts, active verified custom domains with active SSL, review replies and CRM stages. All scan and remediation paths use the same evidence collector (d3d2a5a).
+- Permanent regressions added (bed1d1d). Executed 13 isolated engine/lifecycle checks and 4 mocked evidence-read checks against committed source; all 17 passed. Full imported test suite, TypeScript/build, real MySQL and browser/provider acceptance remain pending.
+- Limitations: historical issues without subject IDs may remain REVERIFYING; SEO and low-rating remediation still need explicit positive criteria. Stored Google reply status and domain verification are not fresh provider calls. Scheduled status is not proof of publication; CRM stage is not proof of outreach. No new original task closure claimed.
+- Original tracker baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). GAP-AUDIT-REMEDIATION updated.
+
 ## 2026-12-14 IST — Audit lifecycle continuity (acceptance pending)
 
 - Added canonical lifecycle merge retaining remediation request identity and up to 20 status/request events per issue. Fresh positive stored Google Places verification can close the previous setup issue; absence of other issues alone leaves them REVERIFYING; recurring issues reopen. Foreign historical issue IDs ignored (62525eb, 104197f).
