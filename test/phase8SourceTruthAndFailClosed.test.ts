@@ -1307,6 +1307,88 @@ async function main() {
     assert.ok(app.includes('dashboard:') && app.includes('companyId={activeCompanyId || undefined}'));
   });
 
+  await runTest('Ad spend requires tenant credentials, INR evidence and comparable reporting windows', async () => {
+    const source = readFileSync(new URL('../server/adCampaignService.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function readAdMetric');
+    const end = source.indexOf('// Registry of supported', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replaceAll('export ', '').replace(' implements AdProviderAdapter', '')
+      .replace('(value: unknown, integer = false): number | null', '(value, integer = false)')
+      .replace('(companyId: string): Promise<AdProviderSyncResult>', '(companyId)')
+      .replaceAll(': any', '').replaceAll(': DbExternalAdCampaign[]', '')
+      .replaceAll(': number | null', '').replaceAll(': string | null', '')
+      .replaceAll(": 'ACTIVE' | 'UNAVAILABLE'", '').replaceAll(": 'VERIFIED' | 'UNAVAILABLE'", '');
+    const make = new Function('env',
+      'const {getCompanyIntegration,upsertExternalAdCampaign,fetch}=env; const console={warn:()=>{},error:()=>{}};\n' +
+      code + '\nreturn {MetaAdsAdapter,readAdMetric};');
+    const row = { spend: '100.50', account_currency: 'INR', date_start: '2026-10-01', date_stop: '2026-10-31',
+      impressions: '1000', clicks: '20', actions: [{ action_type: 'purchase', value: '2' }],
+      action_values: [{ action_type: 'purchase', value: '300' }] };
+    const setup = (opts: any = {}) => {
+      const calls: string[] = [];
+      const saved: any[] = [];
+      const adapter = make({
+        getCompanyIntegration: async () => opts.missing ? null : { credentials: { accessToken: 'fixture', adAccountId: '123' } },
+        upsertExternalAdCampaign: async (v: any) => { saved.push(v); return { ...v, id: 'ext' + saved.length }; },
+        fetch: async (url: string) => {
+          calls.push(url);
+          if (url.includes('/campaigns?')) return { ok: true, json: async () => ({
+            data: [{ id: '1234', name: 'A', status: 'ACTIVE' }], ...(opts.paged ? { paging: { next: 'more' } } : {}) }) };
+          return { ok: !opts.failed, json: async () => ({ data: [{ ...row, ...opts.patch }] }) };
+        },
+      });
+      return { ...adapter, calls, saved };
+    };
+    let t = setup({ missing: true });
+    assert.equal((await new t.MetaAdsAdapter().syncCampaigns('c1')).status, 'NOT_CONFIGURED');
+    assert.equal(t.calls.length, 0);
+    t = setup({ paged: true });
+    assert.equal((await new t.MetaAdsAdapter().syncCampaigns('c1')).status, 'PROVIDER_ERROR');
+    assert.equal(t.saved.length, 0);
+    t = setup();
+    assert.equal((await new t.MetaAdsAdapter().syncCampaigns('c1')).status, 'SUCCESS');
+    assert.equal(t.saved[0].spend, 100.5);
+    assert.equal(t.saved[0].company_id, 'c1');
+    assert.equal(t.saved[0].roas, 2.99);
+    for (const patch of [{ account_currency: 'USD' }, { date_start: null }, { date_start: '2026-11-01' },
+      { spend: '100x' }, { spend: '-5' }]) {
+      t = setup({ patch });
+      await new t.MetaAdsAdapter().syncCampaigns('c1');
+      assert.equal(t.saved[0].spend, null);
+      assert.equal(t.saved[0].roas, null);
+    }
+    t = setup({ failed: true });
+    assert.equal((await new t.MetaAdsAdapter().syncCampaigns('c1')).status, 'PROVIDER_ERROR');
+    assert.equal(t.saved[0].spend, null);
+    assert.equal(t.readAdMetric('1.5', true), null);
+    assert.equal(t.readAdMetric('0'), 0);
+    assert.equal(t.readAdMetric(Infinity), null);
+    const ui = readFileSync(new URL('../src/components/CampaignsView.tsx', import.meta.url), 'utf8');
+    const sumStart = ui.indexOf('export function summarizeReportedAdCampaigns(');
+    const sumEnd = ui.indexOf('export const CampaignsView', sumStart);
+    assert.ok(sumStart >= 0 && sumEnd > sumStart);
+    const sumCode = ui.slice(sumStart, sumEnd).replace('export function', 'function')
+      .replace('campaigns: ExternalAdCampaign[]', 'campaigns').replaceAll('new Set<string>()', 'new Set()')
+      .replace('raw: any', 'raw').replace("field: 'spend' | 'impressions' | 'clicks' | 'revenue'", 'field')
+      .replace('values as number[]', 'values');
+    const sum = new Function(sumCode + '\nreturn summarizeReportedAdCampaigns;')();
+    const c1 = { provider: 'meta_ads', externalCampaignId: '1', fetchedAt: '2026-11-01',
+      rawMetricsJson: JSON.stringify({ data: [row] }), spend: 100.5, impressions: 1000, clicks: 20,
+      revenue: 300, revenueAttributionStatus: 'VERIFIED' };
+    const c2 = { ...c1, externalCampaignId: '2' };
+    assert.equal(sum([c1, c2]).spend, 201);
+    assert.equal(sum([c1, { ...c2, spend: 'UNAVAILABLE' }]).spend, null);
+    assert.equal(sum([c1, { ...c2, fetchedAt: 'different' }]).spend, null);
+    assert.equal(sum([c1, { ...c2, rawMetricsJson: JSON.stringify({ data: [{ ...row, date_start: '2026-09-01' }] }) }]).spend, null);
+    assert.equal(sum([c1, c1]).spend, null);
+    assert.equal(sum([c1, { ...c2, revenueAttributionStatus: 'UNAVAILABLE' }]).roas, null);
+    assert.equal(sum([]).spend, null);
+    assert.ok(ui.includes('attributionData.sourcesList.map'));
+    assert.ok(ui.includes('src.qualifiedLeads'));
+    assert.ok(ui.includes('src.won} won'));
+  });
+
   await runTest('Publishing callbacks synchronize confirmed results without duplicate provider requests', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  const postCallbackGeneration =');
