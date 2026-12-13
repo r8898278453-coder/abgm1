@@ -1315,14 +1315,16 @@ async function main() {
     const code = source.slice(start, end)
       .replaceAll('export ', '').replace(' implements AdProviderAdapter', '')
       .replace('(value: unknown, integer = false): number | null', '(value, integer = false)')
-      .replace('(companyId: string): Promise<AdProviderSyncResult>', '(companyId)')
+      .replaceAll('(companyId: string): Promise<AdProviderSyncResult>', '(companyId)')
+      .replace('private readonly activeCompanies', 'activeCompanies').replace('private async performSync', 'async performSync')
+      .replace(": Omit<DbExternalAdCampaign, 'id' | 'created_at' | 'updated_at'>[]", '')
       .replaceAll(': any[]', '').replaceAll(': any', '').replaceAll(': DbExternalAdCampaign[]', '')
       .replace('(raw: unknown): string | null', '(raw)').replace('raw as any', 'raw')
       .replace('const clean: Record<string, unknown>', 'const clean').replaceAll('new Set<string>()', 'new Set()')
       .replaceAll(': number | null', '').replaceAll(': string | null', '')
       .replaceAll(": 'ACTIVE' | 'UNAVAILABLE'", '').replaceAll(": 'VERIFIED' | 'UNAVAILABLE'", '');
     const make = new Function('env',
-      'const {getCompanyIntegration,upsertExternalAdCampaign,fetch,AbortSignal}=env; const console={warn:()=>{},error:()=>{}};\n' +
+      'const {getCompanyIntegration,commitExternalAdCampaignSnapshot,fetch,AbortSignal}=env; const console={warn:()=>{},error:()=>{}};\n' +
       code + '\nreturn {MetaAdsAdapter,readAdMetric,sanitizeAdMetricEvidence};');
     const row = { spend: '100.50', account_currency: 'INR', date_start: '2026-10-01', date_stop: '2026-10-31',
       impressions: '1000', clicks: '20', actions: [{ action_type: 'purchase', value: '2' }],
@@ -1332,7 +1334,7 @@ async function main() {
       const saved: any[] = [];
       const adapter = make({
         getCompanyIntegration: async () => opts.missing ? null : { credentials: { accessToken: 'fixture', adAccountId: '123' } },
-        upsertExternalAdCampaign: async (v: any) => { saved.push(v); return { ...v, id: 'ext' + saved.length }; },
+        commitExternalAdCampaignSnapshot: async (_company: string, _provider: string, _stamp: string, rows: any[]) => { saved.push(...rows); return rows.map((v, i) => ({ ...v, id: 'ext' + i })); },
         AbortSignal,
         fetch: async (url: string) => {
           calls.push(url);
@@ -1363,7 +1365,7 @@ async function main() {
     }
     t = setup({ failed: true });
     assert.equal((await new t.MetaAdsAdapter().syncCampaigns('c1')).status, 'PROVIDER_ERROR');
-    assert.equal(t.saved[0].spend, null);
+    assert.equal(t.saved.length, 0);
     assert.equal(t.readAdMetric('1.5', true), null);
     assert.equal(t.readAdMetric('0'), 0);
     assert.equal(t.readAdMetric(Infinity), null);
@@ -1378,7 +1380,7 @@ async function main() {
       let index = 0;
       const adapter = make({
         getCompanyIntegration: async () => ({ credentials: { accessToken: 'fixture-secret', adAccountId: '123' } }),
-        upsertExternalAdCampaign: async (v: any) => { saved.push(v); return { ...v, id: 'ext' + saved.length }; },
+        commitExternalAdCampaignSnapshot: async (_company: string, _provider: string, _stamp: string, rows: any[]) => { saved.push(...rows); return rows.map((v, i) => ({ ...v, id: 'ext' + i })); },
         AbortSignal,
         fetch: async (url: string, options: any) => {
           calls.push({ url, options });
@@ -1415,9 +1417,7 @@ async function main() {
     }
     assert.equal((await runPages([page([])])).campaignsCount, 0);
     assert.equal((await runPages([page(['11'])], { data: [row], paging: { next: 'https://graph.facebook.com/?access_token=fixture-secret' } })).status, 'PROVIDER_ERROR');
-    assert.equal(saved[0].spend, null);
-    assert.ok(!saved[0].raw_metrics_json.includes('fixture-secret'));
-    assert.equal(JSON.parse(saved[0].raw_metrics_json).paging.next, true);
+    assert.equal(saved.length, 0);
     const cleaned = t.sanitizeAdMetricEvidence({ data: [{ ...row, access_token: 'fixture-secret' }],
       paging: { next: 'https://example.com/?access_token=fixture-secret' } });
     assert.ok(!cleaned.includes('fixture-secret'));
