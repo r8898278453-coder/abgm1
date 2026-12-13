@@ -392,47 +392,26 @@ export async function executePublishingJob(
   postOrOptions: DbContentPost | { postId: string; companyId?: string; platform?: string; payload?: any; platforms?: string[] },
   options?: { force?: boolean; triggeredBy?: string }
 ): Promise<PublishingJobResult> {
-  let post: DbContentPost;
-  if ('postId' in postOrOptions && !('title' in postOrOptions)) {
-    const existing = await getPostById(postOrOptions.postId);
-    if (existing) {
-      post = {
-        ...existing,
-        platforms: postOrOptions.platform ? [postOrOptions.platform] : (postOrOptions.platforms || existing.platforms),
-        caption: postOrOptions.payload?.caption || existing.caption,
-        headline: postOrOptions.payload?.headline || existing.headline,
-      };
-    } else {
-      const resolvedCompId = postOrOptions.companyId || '';
-      post = {
-        id: postOrOptions.postId,
-        company_id: resolvedCompId,
-        title: 'Publishing Job',
-        type: 'general',
-        platforms: postOrOptions.platform ? [postOrOptions.platform] : (postOrOptions.platforms || ['facebook']),
-        channel: postOrOptions.platform || 'facebook',
-        caption: postOrOptions.payload?.caption || '',
-        headline: postOrOptions.payload?.headline || '',
-        status: 'scheduled',
-      };
-    }
-  } else {
-    post = postOrOptions as DbContentPost;
-  }
-
-  const companyId = post.company_id;
-  if (!companyId) {
+  const request = 'postId' in postOrOptions ? postOrOptions : null;
+  const postId = 'postId' in postOrOptions ? postOrOptions.postId : postOrOptions.id;
+  const requestedCompany = 'postId' in postOrOptions ? postOrOptions.companyId : postOrOptions.company_id;
+  const existing = await getPostById(postId);
+  if (!existing || !existing.company_id || !requestedCompany || existing.company_id !== requestedCompany) {
     return {
-      postId: post.id,
-      companyId: '',
-      status: 'FAILED',
-      overallStatus: 'FAILED',
-      finalPostStatus: 'failed',
+      postId, companyId: requestedCompany || '',
+      status: 'FAILED', overallStatus: 'FAILED', finalPostStatus: 'failed',
       platformResults: [],
-      message: 'Publishing job rejected: missing mandatory company_id tenant binding.',
+      message: 'Publishing job rejected: stored post and tenant binding could not be confirmed.',
       executedAt: new Date().toISOString(),
     };
   }
+  const post: DbContentPost = {
+    ...existing,
+    platforms: request?.platform ? [request.platform] : (request?.platforms || existing.platforms),
+    caption: request?.payload?.caption || existing.caption,
+    headline: request?.payload?.headline || existing.headline,
+  };
+  const companyId = post.company_id;
 
   const idempotencyKey = `pub_${post.id}`;
 
@@ -467,8 +446,16 @@ export async function executePublishingJob(
   activePublishingLocks.add(post.id);
 
   try {
-    // Set post status to 'publishing' while in flight
-    await updateContentPostStatus(post.id, 'publishing', companyId);
+    // The database claim, not the process-local mutex, excludes competing workers.
+    if (post.status === 'publishing' ||
+        !await updateContentPostStatus(post.id, 'publishing', companyId, post.status)) {
+      return {
+        postId: post.id, companyId, status: 'IN_PROGRESS', overallStatus: 'IN_PROGRESS',
+        finalPostStatus: post.status, platformResults: [],
+        message: 'Publishing claim unavailable: post is already executing or its state changed.',
+        executedAt: new Date().toISOString(),
+      };
+    }
 
     // Determine target platforms
     const rawPlatforms = Array.isArray(post.platforms) && post.platforms.length > 0
@@ -515,7 +502,14 @@ export async function executePublishingJob(
     }
 
     // Persist final status to content_posts table
-    await updateContentPostStatus(post.id, finalStatus, companyId);
+    if (!await updateContentPostStatus(post.id, finalStatus, companyId, 'publishing')) {
+      return {
+        postId: post.id, companyId, status: 'UNKNOWN', overallStatus: 'UNKNOWN',
+        finalPostStatus: 'unknown', platformResults,
+        message: 'Provider results obtained, but the final database state could not be confirmed.',
+        executedAt: new Date().toISOString(),
+      };
+    }
 
     const successPlatforms = platformResults.filter((r) => r.status === 'PUBLISHED').map((r) => r.platform);
     const failedPlatforms = platformResults.filter((r) => r.status !== 'PUBLISHED').map((r) => `${r.platform}: ${r.errorMessage || r.status}`);
