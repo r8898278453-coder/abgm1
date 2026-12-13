@@ -282,6 +282,16 @@ export const createPostSchema = z.object({
   companyId: z.string().trim().max(64).optional(),
 });
 
+// Saved review drafts may change creative text and schedule, not provider state.
+export const updateContentDraftSchema = z.object({
+  companyId: z.string().trim().min(1).max(64),
+  expectedStatus: z.enum(['draft', 'pending_approval']),
+  title: z.string().trim().min(1).max(255),
+  caption: z.string().trim().min(3).max(5000),
+  scheduledDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  timeSlot: z.string().trim().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+}).strict();
+
 // 8. Razorpay Payment Verification Schema (Signature strictly required)
 export const verifyRazorpayPaymentSchema = z.object({
   razorpay_order_id: z
