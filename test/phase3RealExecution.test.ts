@@ -186,6 +186,33 @@ async function runPhase3AcceptanceTests() {
   assert.strictEqual((await getPublishingRecordsByPostId(receiptPost.id)).length, 1);
   console.log('  ✅ Publishing record acknowledgment and persisted receipt regression passed.');
 
+  // Scheduled publishing must recheck eligibility on the authoritative post and after claiming it.
+  const staleSchedulePost = await createContentPost({
+    company_id: testCompanyId, caption: 'Schedule eligibility regression',
+    platforms: ['unsupported_test_provider'], status: 'scheduled',
+  });
+  assert.strictEqual(await updateContentPostStatus(staleSchedulePost.id, 'draft', testCompanyId, 'scheduled'), true);
+  const staleScheduleResult = await executePublishingJob(staleSchedulePost, {
+    scheduledGuard: async () => true,
+  });
+  assert.strictEqual(staleScheduleResult.overallStatus, 'SKIPPED_NOT_ELIGIBLE');
+  assert.strictEqual((await getPostById(staleSchedulePost.id))?.status, 'draft');
+  assert.strictEqual((await getPublishingRecordsByPostId(staleSchedulePost.id)).length, 0);
+
+  const pausedSchedulePost = await createContentPost({
+    company_id: testCompanyId, caption: 'Schedule claim release regression',
+    platforms: ['unsupported_test_provider'], status: 'scheduled',
+  });
+  let eligibilityChecks = 0;
+  const pausedScheduleResult = await executePublishingJob(pausedSchedulePost, {
+    scheduledGuard: async () => ++eligibilityChecks === 1,
+  });
+  assert.strictEqual(eligibilityChecks, 2);
+  assert.strictEqual(pausedScheduleResult.overallStatus, 'SKIPPED_NOT_ELIGIBLE');
+  assert.strictEqual((await getPostById(pausedSchedulePost.id))?.status, 'scheduled');
+  assert.strictEqual((await getPublishingRecordsByPostId(pausedSchedulePost.id)).length, 0);
+  console.log('  ✅ Scheduled eligibility and claim release regression passed.');
+
   // =========================================================================
   // TEST 3: Publish Success State Machine Simulation with Confirmed Provider
   // =========================================================================
