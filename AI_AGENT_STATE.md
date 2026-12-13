@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Audit tenant/time boundaries — 2026-12-14 IST
+
+Application commit 09d498f; regression commit 47d16ab. Audit issue generation excludes explicitly foreign records and rank/rating closure rejects conflicting tenant aliases and future observations. 29/29 isolated assertions passed (11 new); full imported suite, TypeScript/build, MySQL, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — SEO and rating audit resolution — 2026-12-14 IST
 
 Application commit ca807a9; regression commit 0eba5b0. Remaining SEO/low-rating audit conditions now have conservative positive evidence criteria based on matching newer stored provider observations. 18/18 isolated engine checks passed. Full build/test, MySQL, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
