@@ -1,5 +1,14 @@
 # Gap Register
 
+## Audit tenant and observation-time boundaries — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | 09d498f, 47d16ab: future-dated rating/rank evidence cannot verify closure | 29/29 isolated assertions passed (11 new); full suite and provider acceptance pending |
+| GAP-P0-TRUTH | 09d498f, 47d16ab: explicitly foreign records and conflicting tenant aliases rejected in audit evidence | Isolated checks passed; real database and browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. General audit inputs without tenant fields still rely on scoped repository reads. No original task closure claimed.
+
 ## Comparable SEO and rating resolution evidence — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
