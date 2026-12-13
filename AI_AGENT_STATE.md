@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Saved post refresh — 2026-12-14 IST
+
+Application commits a8c31e2, 2e49516, d2e4ea5, 6a62409; regression commit 2e6dc03. Manual saved post refresh across Calendar, Content Studio and Campaigns now uses central workspace-scoped state. 11/11 isolated mocked checks passed. Full build/test, DB and browser acceptance pending; original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Saved draft editing — 2026-12-14 IST
 
 Application commits: 25b86a3, b9b835c, 46b7126, 0a72693, 9604591. Calendar draft editing and schedule correction implemented. 19/19 isolated targeted checks passed; permanent regression commit blocked, full build/test, MySQL and browser acceptance pending. Original task baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
