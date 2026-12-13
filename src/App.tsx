@@ -696,7 +696,7 @@ export default function App() {
     if (!companyId || !isCurrentPostWorkspace() || !post) return;
     const reconcile = post.status === 'unknown';
     if (verifyOnly && !reconcile) return;
-    if (!reconcile && !['draft', 'scheduled'].includes(post.status)) return;
+    if (!reconcile && post.status !== 'scheduled') return;
     const key = JSON.stringify([companyId, postId]);
     if (dashboardPublishInFlight.current.has(key)) return;
     dashboardPublishInFlight.current.add(key);
