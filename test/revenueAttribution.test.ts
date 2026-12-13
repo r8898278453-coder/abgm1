@@ -342,4 +342,53 @@ const unknown = calculateRevenueAttribution({
 });
 assert(unknown.revenueBySource.Unknown.revenue === 25000, 'Plan description is not acquisition evidence');
 console.log('  ✅ Test 6 Passed: Receipt provenance and strict attribution.');
-console.log('\n🎉 ALL 6 REVENUE ATTRIBUTION UNIT TESTS PASSED!');
+// Test 7: Paid conversion is a unique matched CRM lead, not a receipt count.
+const repeatPayment = { ...testInvoices[0], id: receiptId('pay_Repeat123'), payment_id: 'pay_Repeat123',
+  lead_id: 'lead_1', customer_phone: undefined };
+const anonymousPayment = { ...authenticInvoice, customer_name: 'Unknown person' };
+const repeated = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: testLeads,
+  invoices: [testInvoices[0], repeatPayment, anonymousPayment],
+});
+assert(repeated.totalRevenue === 155000, 'All confirmed captures count as money');
+assert(repeated.customers === 1 && repeated.conversionRate === 20, 'Repeat and unlinked receipts do not inflate conversion');
+assert(repeated.revenueBySource.Google.revenue === 130000, 'Explicit lead binding attributes repeat payment');
+assert(repeated.revenueBySource.Unknown.revenue === 25000, 'Unlinked receipt remains unattributed');
+const ambiguous = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a',
+  leads: [...testLeads, { ...testLeads[1], phone: testLeads[0].phone }],
+  invoices: [testInvoices[0]],
+});
+assert(ambiguous.customers === 0 && ambiguous.revenueBySource.Unknown.revenue === 65000, 'Shared contact is ambiguous');
+const explicit = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a',
+  leads: [...testLeads, { ...testLeads[1], phone: testLeads[0].phone }],
+  invoices: [{ ...testInvoices[0], lead_id: 'lead_1' }],
+});
+assert(explicit.customers === 1 && explicit.revenueBySource.Google.revenue === 65000, 'Explicit lead takes priority');
+const stale = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: testLeads, invoices: [{ ...testInvoices[0], lead_id: 'missing' }],
+});
+assert(stale.customers === 0 && stale.revenueBySource.Unknown.revenue === 65000, 'Missing explicit lead cannot fall back to contact');
+const conflicting = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: testLeads,
+  invoices: [{ ...testInvoices[0], customer_email: testLeads[1].email }],
+});
+assert(conflicting.customers === 0, 'Conflicting phone and email cannot be resolved');
+const partial = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: testLeads, invoices: testInvoices, costBySource: { Google: 15000 },
+});
+assert(partial.overallRoi === 'UNAVAILABLE' && partial.totalSpend === null, 'Partial costs cannot establish total ROI');
+assert(partial.revenueBySource.Google.roi === 333.33, 'Known source cost still supports source ROI');
+const invalid = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: testLeads, invoices: testInvoices,
+  costBySource: { Google: -1, Website: Infinity }, totalCost: NaN,
+});
+assert(invalid.totalSpend === null && invalid.overallRoi === 'UNAVAILABLE', 'Invalid total cost rejected');
+assert(invalid.revenueBySource.Google.spend === null && invalid.revenueBySource.Website.spend === null, 'Invalid source cost rejected');
+const duplicateLead = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: [...testLeads, testLeads[0]], invoices: [testInvoices[0]],
+});
+assert(duplicateLead.totalLeads === 4 && duplicateLead.customers === 0, 'Ambiguous duplicate lead identity excluded');
+console.log('  ✅ Test 7 Passed: Unique paid lead conversion and cost evidence.');
+console.log('\n🎉 ALL 7 REVENUE ATTRIBUTION UNIT TESTS PASSED!');
