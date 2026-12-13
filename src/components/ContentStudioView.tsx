@@ -532,67 +532,45 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     setIsGenerating(false);
   };
 
+  const savePostInFlight = React.useRef(false);
   const handleSchedulePost = async () => {
+    if (!companyId || savePostInFlight.current) return;
+    if (!generatedPost.caption || generatedPost.caption.trim().length < 3) {
+      setPostActionError('Enter a caption before saving.');
+      return;
+    }
+    savePostInFlight.current = true;
     setIsSavingPost(true);
     setPostActionError(null);
-
-    const postPayload: Partial<ContentPost> = {
-      title: generatedPost.title || 'New Marketing Creative',
-      type: contentType,
-      platforms: [targetPlatform],
-      headline: generatedPost.headline || '',
-      caption: generatedPost.caption || '',
-      cta: generatedPost.cta || '',
-      hashtags: generatedPost.hashtags || [],
-      imageUrl: generatedPost.imageUrl || 'https://images.unsplash.com/photo-1597872200969-2b65d56bd16b?auto=format&fit=crop&w=600&q=80',
-      videoUrl: renderedReelUrl || undefined,
-      status: 'scheduled',
-      scheduledDate: scheduleDate,
-      timeSlot: scheduleTimeSlot,
-      reelScript: generatedPost.reelScript,
-    };
-
-    const tempId = `temp_post_${Date.now()}`;
-    const optimisticPost: ContentPost = {
-      id: tempId,
-      title: postPayload.title!,
-      type: postPayload.type!,
-      platforms: postPayload.platforms!,
-      headline: postPayload.headline!,
-      caption: postPayload.caption!,
-      cta: postPayload.cta!,
-      hashtags: postPayload.hashtags!,
-      imageUrl: postPayload.imageUrl!,
-      videoUrl: postPayload.videoUrl,
-      status: 'scheduled',
-      scheduledDate: postPayload.scheduledDate!,
-      timeSlot: postPayload.timeSlot!,
-      reelScript: postPayload.reelScript,
-    };
-
-    const previousPosts = [...localPosts];
-    setLocalPosts((prev) => [optimisticPost, ...prev]);
-
+    setScheduleSuccessToast(null);
     try {
-      const created = await createContentPostApi({
-        ...postPayload,
-        companyId,
-      });
-
-      if (!created || !created.id) {
-        throw new Error('Server did not return a valid post record');
+      const postPayload: Partial<ContentPost> = {
+        title: generatedPost.title || 'New Marketing Creative',
+        type: contentType,
+        platforms: [targetPlatform],
+        headline: generatedPost.headline || '',
+        caption: generatedPost.caption.trim(),
+        cta: generatedPost.cta || '',
+        hashtags: generatedPost.hashtags || [],
+        imageUrl: generatedPost.imageUrl || undefined,
+        videoUrl: renderedReelUrl || undefined,
+        status: 'scheduled',
+        scheduledDate: scheduleDate,
+        timeSlot: scheduleTimeSlot,
+        reelScript: generatedPost.reelScript,
+      };
+      const created = await createContentPostApi({ ...postPayload, companyId });
+      if (!created?.id || (created.companyId || created.company_id) !== companyId || created.status !== 'scheduled') {
+        setPostActionError('Post save not confirmed. Refresh Posts before retrying.');
+        return;
       }
-
-      setLocalPosts((prev) => prev.map((p) => (p.id === tempId ? created : p)));
+      setLocalPosts(prev => [created, ...prev.filter(p => p.id !== created.id)]);
       onAddNewPost(created);
-      setScheduleSuccessToast(`✓ Post "${created.title}" scheduled & saved to MySQL database (ID: ${created.id})!`);
-      setTimeout(() => setScheduleSuccessToast(null), 5000);
-    } catch (err: any) {
-      console.error('Failed to create content post in MySQL:', err);
-      // Roll back
-      setLocalPosts(previousPosts);
-      setPostActionError(`Failed to save post to MySQL: ${err?.message || 'Server error'}. Changes rolled back.`);
+      setScheduleSuccessToast('Post "' + created.title + '" saved and scheduled.');
+    } catch {
+      setPostActionError('Post save could not be confirmed. Refresh Posts before retrying.');
     } finally {
+      savePostInFlight.current = false;
       setIsSavingPost(false);
     }
   };
@@ -1592,7 +1570,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
                   </div>
                   <button
                     onClick={handleSchedulePost}
-                    disabled={isSavingPost}
+                    disabled={isSavingPost || !companyId}
                     className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition shadow-xs whitespace-nowrap disabled:opacity-50"
                   >
                     {isSavingPost ? (
@@ -1600,7 +1578,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
                     ) : (
                       <Send className="w-3 h-3" />
                     )}
-                    <span>{isSavingPost ? 'Saving to MySQL...' : 'Save to MySQL'}</span>
+                    <span>{isSavingPost ? 'Saving…' : 'Save & Schedule'}</span>
                   </button>
                 </div>
               </div>
