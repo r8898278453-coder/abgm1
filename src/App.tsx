@@ -81,6 +81,20 @@ import {
   Campaign,
 } from './types';
 
+// Serialize settings writes per company so a slow earlier request cannot overwrite a newer edit.
+export function queueCompanySettingsSave(
+  pending: Map<string, Promise<void>>,
+  companyId: string,
+  work: () => Promise<void>
+): Promise<void> {
+  const previous = pending.get(companyId) || Promise.resolve();
+  const next = previous.catch(() => {}).then(work);
+  pending.set(companyId, next);
+  return next.finally(() => {
+    if (pending.get(companyId) === next) pending.delete(companyId);
+  });
+}
+
 export default function App() {
   // Authentication & Multi-Company States
   const [user, setUser] = useState<AuthUser | null>(() => getStoredUser());
@@ -140,6 +154,7 @@ export default function App() {
   // References for debounced auto-save & concurrency management
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isInitialLoadRef = useRef<boolean>(true);
+  const pendingCompanySaves = useRef(new Map<string, Promise<void>>());
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGeneration = useRef(0);
   const dashboardPublishInFlight = useRef(new Set<string>());
@@ -261,6 +276,9 @@ export default function App() {
     const scopedStorageKey = getCompanyStorageKey(comp.id);
 
     try {
+      // Wait for an already-dispatched save before reloading the same company.
+      await pendingCompanySaves.current.get(comp.id)?.catch(() => {});
+      if (!isCurrent()) return;
       // Prioritize live network request
       const [payload, companyReviews, companyPosts, companyLeads, companyActions, autonomousStatus] = await Promise.all([
         fetchCompanyData(comp.id),
@@ -361,9 +379,6 @@ export default function App() {
     } finally {
       if (isCurrent()) {
         setIsLoadingCompanyData(false);
-        setTimeout(() => {
-          if (isCurrent()) isInitialLoadRef.current = false;
-        }, 600);
       }
     }
   };
@@ -424,101 +439,71 @@ export default function App() {
     setActions([]);
   };
 
-  // Debounced auto-save (1.5s delay) for changes to growth score, audit items, keywords, competitors, campaigns, and autonomous actions
+  // Debounced auto-save: persist editable settings only, in request order per company.
   useEffect(() => {
-    if (!activeCompanyId || isLoadingCompanyData || workspaceLoadError || isInitialLoadRef.current || !isLiveMode) {
+    if (!activeCompanyId || isLoadingCompanyData || workspaceLoadError || !isLiveMode) return;
+    if (isInitialLoadRef.current) {
+      // The first ready render is a confirmed server snapshot, not a user edit.
+      // Do not suppress real edits for an arbitrary time window after loading.
+      isInitialLoadRef.current = false;
       return;
     }
 
-    if (autoSaveTimerRef.current) {
-      clearTimeout(autoSaveTimerRef.current);
-    }
-
     const companyIdToSave = activeCompanyId;
+    const generation = workspaceLoadGeneration.current;
     let disposed = false;
+    const isCurrent = () => !disposed &&
+      activeCompanyIdRef.current === companyIdToSave &&
+      workspaceLoadGeneration.current === generation;
 
-    autoSaveTimerRef.current = setTimeout(async () => {
-      // Guard against company having switched during the debounce window
-      if (disposed || activeCompanyIdRef.current !== companyIdToSave) {
-        return;
-      }
+    const payload = {
+      business,
+      audit_items: auditItems.map(({ id, resolved }) => ({ id, resolved })),
+      campaigns,
+      knowledge_base: { documents: knowledgeDocs, faqs: knowledgeFaqs },
+      engine_settings: { approvalSettings, isHolidayPaused },
+    };
 
-      const payload = {
-        business,
-        growth_score: growthScore,
-        audit_items: auditItems,
-        campaigns,
-        knowledge_base: {
-          documents: knowledgeDocs,
-          faqs: knowledgeFaqs,
-        },
-        engine_settings: {
-          approvalSettings,
-          isHolidayPaused,
-        },
-      };
+    setSaveStatus('saving');
+    const timer = setTimeout(() => {
+      if (autoSaveTimerRef.current === timer) autoSaveTimerRef.current = null;
+      if (!isCurrent()) return;
 
-      setSaveStatus('saving');
-      try {
-        const saved = await saveCompanyData(companyIdToSave, payload);
-        if (disposed || activeCompanyIdRef.current !== companyIdToSave) return;
-        if (!saved) throw new Error('Company settings were not saved');
-        setSaveStatus('saved');
-        // Update company-scoped localStorage cache
-        const scopedStorageKey = getCompanyStorageKey(companyIdToSave);
-        localStorage.setItem(
-          scopedStorageKey,
-          JSON.stringify({
-            business,
-            growthScore,
-            auditItems,
-            keywords,
-            competitors,
-            campaigns,
-            actions,
-            reviews,
-            contentPosts,
-            leads,
-            savedAt: Date.now(),
-          })
-        );
-        setTimeout(() => {
-          if (!disposed && activeCompanyIdRef.current === companyIdToSave) {
-            setSaveStatus((current) => (current === 'saved' ? 'idle' : current));
-          }
-        }, 2000);
-      } catch (err) {
-        console.warn(`Auto-save failed for company ${companyIdToSave}:`, err);
-        if (!disposed && activeCompanyIdRef.current === companyIdToSave) setSaveStatus('error');
-      }
+      void queueCompanySettingsSave(pendingCompanySaves.current, companyIdToSave, async () => {
+        // A superseded queued snapshot must never be dispatched.
+        if (!isCurrent()) return;
+        try {
+          const saved = await saveCompanyData(companyIdToSave, payload);
+          if (!isCurrent()) return;
+          if (!saved) throw new Error('Company settings were not saved');
+          setSaveStatus('saved');
+          setTimeout(() => {
+            if (isCurrent()) setSaveStatus(current => current === 'saved' ? 'idle' : current);
+          }, 2000);
+        } catch (err) {
+          console.warn(`Auto-save failed for company ${companyIdToSave}:`, err);
+          if (isCurrent()) setSaveStatus('error');
+        }
+      });
     }, 1500);
+    autoSaveTimerRef.current = timer;
 
     return () => {
       disposed = true;
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-      }
+      clearTimeout(timer);
+      if (autoSaveTimerRef.current === timer) autoSaveTimerRef.current = null;
     };
   }, [
-    growthScore,
     auditItems,
-    keywords,
-    competitors,
     campaigns,
-    actions,
     activeCompanyId,
     isLoadingCompanyData,
     workspaceLoadError,
     isLiveMode,
     business,
-    reviews,
-    contentPosts,
-    leads,
-    getCompanyStorageKey,
     knowledgeDocs,
     knowledgeFaqs,
     approvalSettings,
-    isAutopilotOn,
     isHolidayPaused,
   ]);
 
