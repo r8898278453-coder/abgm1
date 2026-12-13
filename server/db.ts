@@ -2244,6 +2244,7 @@ export async function getCompanyIntegrationsByProvider(provider: string): Promis
     }
   } catch (err: any) {
     handleDbError('getCompanyIntegrationsByProvider', err);
+    throw err;
   }
 
   assertNotProductionFallback('getCompanyIntegrationsByProvider');
@@ -5461,6 +5462,66 @@ export async function updateAutonomousAction(
     return { ...inMem };
   }
   return null;
+}
+
+// Status events can arrive out of order. Delivery/read evidence never regresses.
+export function mergeWhatsAppDelivery(previous: any, status: string, timestamp: number): any | null {
+  const ranks: Record<string, number> = { UNCONFIRMED: 0, SENT: 1, FAILED: 2, DELIVERED: 3, READ: 4 };
+  const next = status.toUpperCase();
+  const current = previous.deliveryStatus || 'UNCONFIRMED';
+  if (!Object.hasOwn(ranks, next) || next === 'UNCONFIRMED' ||
+      !Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('INVALID_WHATSAPP_STATUS');
+  if (ranks[next] <= (ranks[current] ?? 0)) return null;
+  // A failure after positive delivery cannot undo delivery; delayed delivery may supersede a failure.
+  return { ...previous, deliveryStatus: next, deliveryStatusAt: timestamp };
+}
+
+export async function reconcileAutonomousWhatsAppDelivery(input: {
+  companyId: string; senderId: string; messageId: string; recipientId: string; status: string; timestamp: number;
+}): Promise<'UPDATED' | 'UNCHANGED' | 'UNMATCHED'> {
+  const matches = (row: DbAutonomousAction) => {
+    const p = row.provider_response;
+    return row.company_id === input.companyId && row.action_type === 'send_whatsapp' &&
+      row.execution_state === 'executed' && p?.provider === 'meta_whatsapp_cloud_api' &&
+      p.messageId === input.messageId && p.senderId === input.senderId && p.recipientId === input.recipientId;
+  };
+  const db = await getDbPool();
+  if (db) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows]: any = await conn.query(
+        "SELECT * FROM autonomous_actions WHERE company_id = ? AND action_type = 'send_whatsapp' AND execution_state = 'executed' AND JSON_UNQUOTE(JSON_EXTRACT(provider_response, '$.messageId')) = ? FOR UPDATE",
+        [input.companyId, input.messageId]);
+      const candidates = rows.map((r: any) => ({ ...r, provider_response: typeof r.provider_response === 'string' ? JSON.parse(r.provider_response) : r.provider_response })).filter(matches);
+      if (candidates.length > 1) throw new Error('AMBIGUOUS_WHATSAPP_MESSAGE');
+      const action = candidates[0];
+      let result: 'UPDATED' | 'UNCHANGED' | 'UNMATCHED' = 'UNMATCHED';
+      if (action) {
+        const next = mergeWhatsAppDelivery(action.provider_response, input.status, input.timestamp);
+        result = 'UNCHANGED';
+        if (next) {
+          const [write] = await conn.query<mysql.ResultSetHeader>('UPDATE autonomous_actions SET provider_response = ? WHERE id = ? AND company_id = ?', [JSON.stringify(next), action.id, input.companyId]);
+          if (write.affectedRows !== 1) throw new Error('WHATSAPP_STATUS_WRITE_UNCONFIRMED');
+          result = 'UPDATED';
+        }
+      }
+      await conn.commit();
+      return result;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally { conn.release(); }
+  }
+  assertNotProductionFallback('reconcileAutonomousWhatsAppDelivery');
+  const candidates = inMemoryAutonomousActions.filter(matches);
+  if (candidates.length > 1) throw new Error('AMBIGUOUS_WHATSAPP_MESSAGE');
+  const action = candidates[0];
+  if (!action) return 'UNMATCHED';
+  const next = mergeWhatsAppDelivery(action.provider_response, input.status, input.timestamp);
+  if (!next) return 'UNCHANGED';
+  action.provider_response = next;
+  return 'UPDATED';
 }
 
 export async function recordAutonomousAuditLog(
