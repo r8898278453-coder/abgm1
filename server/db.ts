@@ -423,6 +423,7 @@ const inMemoryPublishingRecords: DbPublishingRecord[] = [];
 const inMemoryAutonomousRecommendations: DbAutonomousRecommendation[] = [];
 const inMemoryAutonomousActions: DbAutonomousAction[] = [];
 const inMemoryWhatsAppDispatchClaims = new Set<string>();
+const inMemoryWhatsAppServiceWindows = new Map<string, { lastInboundAt: number; leadId: string; optedOut: boolean }>();
 const inMemoryWhatsAppDeliveryReceipts = new Map<string, WhatsAppDeliveryReceipt>();
 const inMemoryAutonomousAuditLogs: DbAutonomousAuditLog[] = [];
 const inMemoryInternalCampaigns: DbInternalCampaign[] = [];
@@ -1374,6 +1375,18 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           action_id VARCHAR(64) NOT NULL,
           claimed_at VARCHAR(64) NOT NULL,
           PRIMARY KEY (company_id, lead_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS whatsapp_service_windows (
+          company_id VARCHAR(64) NOT NULL,
+          sender_id VARCHAR(64) NOT NULL,
+          recipient_id VARCHAR(32) NOT NULL,
+          last_inbound_at BIGINT UNSIGNED NOT NULL,
+          lead_id VARCHAR(64) NOT NULL,
+          opted_out TINYINT(1) NOT NULL DEFAULT 0,
+          PRIMARY KEY (company_id, sender_id, recipient_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
 
@@ -5490,6 +5503,55 @@ export async function updateAutonomousAction(
     return { ...inMem };
   }
   return null;
+}
+
+// Inbound service evidence is not marketing consent. Opt-outs remain sticky.
+export function isWhatsAppOptOut(text: string): boolean {
+  const normalized = text.trim().toLowerCase().replace(/[.!?]+$/g, '').trim();
+  return /^(stop|unsubscribe|opt[\s-]?out|cancel messages|stop messages|stop messaging me|do not contact me|don't contact me|no more messages|stop sending (?:me )?messages)$/.test(normalized);
+}
+
+export async function recordWhatsAppServiceEvidence(companyId: string, senderId: string, recipientId: string, leadId: string, timestamp: number, optedOut: boolean): Promise<void> {
+  if (!companyId || companyId.length > 64 || !/^[0-9]{1,64}$/.test(senderId) ||
+      !/^[1-9][0-9]{7,14}$/.test(recipientId) || !leadId || leadId.length > 64 ||
+      !Number.isSafeInteger(timestamp) || timestamp <= 0 || timestamp > Math.floor(Date.now() / 1000) ||
+      typeof optedOut !== 'boolean') throw new Error('INVALID_WHATSAPP_SERVICE_EVIDENCE');
+  const db = await getDbPool();
+  if (db) {
+    await db.query(
+      'INSERT INTO whatsapp_service_windows (company_id, sender_id, recipient_id, last_inbound_at, lead_id, opted_out) VALUES (?, ?, ?, ?, ?, ?) ' +
+      'ON DUPLICATE KEY UPDATE lead_id = IF(VALUES(last_inbound_at) > last_inbound_at, VALUES(lead_id), lead_id), ' +
+      'last_inbound_at = GREATEST(last_inbound_at, VALUES(last_inbound_at)), opted_out = GREATEST(opted_out, VALUES(opted_out))',
+      [companyId, senderId, recipientId, timestamp, leadId, optedOut ? 1 : 0]);
+    return;
+  }
+  assertNotProductionFallback('recordWhatsAppServiceEvidence');
+  const key = JSON.stringify([companyId, senderId, recipientId]);
+  const old = inMemoryWhatsAppServiceWindows.get(key);
+  if (!old && inMemoryWhatsAppServiceWindows.size >= 10000) throw new Error('WHATSAPP_SERVICE_MEMORY_FULL');
+  inMemoryWhatsAppServiceWindows.set(key, {
+    lastInboundAt: Math.max(old?.lastInboundAt || 0, timestamp),
+    leadId: !old || timestamp > old.lastInboundAt ? leadId : old.leadId,
+    optedOut: optedOut || Boolean(old?.optedOut),
+  });
+}
+
+export async function hasWhatsAppServiceEligibility(companyId: string, senderId: string, recipientId: string, leadId: string, now = Math.floor(Date.now() / 1000)): Promise<boolean> {
+  if (!companyId || !senderId || !recipientId || !leadId || !Number.isSafeInteger(now)) return false;
+  const db = await getDbPool();
+  let state: { lastInboundAt: number; leadId: string; optedOut: boolean } | undefined;
+  if (db) {
+    const [rows]: any = await db.query(
+      'SELECT last_inbound_at, lead_id, opted_out FROM whatsapp_service_windows WHERE company_id = ? AND sender_id = ? AND recipient_id = ? LIMIT 1',
+      [companyId, senderId, recipientId]);
+    if (rows.length) state = { lastInboundAt: Number(rows[0].last_inbound_at), leadId: rows[0].lead_id, optedOut: Number(rows[0].opted_out) !== 0 };
+  } else {
+    assertNotProductionFallback('hasWhatsAppServiceEligibility');
+    state = inMemoryWhatsAppServiceWindows.get(JSON.stringify([companyId, senderId, recipientId]));
+  }
+  return Boolean(state && !state.optedOut && state.leadId === leadId &&
+    Number.isSafeInteger(state.lastInboundAt) && state.lastInboundAt > 0 &&
+    now >= state.lastInboundAt && now - state.lastInboundAt < 86400);
 }
 
 /**
