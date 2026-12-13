@@ -40,8 +40,8 @@ export interface ProviderDispatchResult {
 export interface PublishingJobResult {
   postId: string;
   companyId: string;
-  status: 'PUBLISHED' | 'FAILED' | 'UNKNOWN' | 'SKIPPED_ALREADY_PUBLISHED' | 'IN_PROGRESS';
-  overallStatus: 'PUBLISHED' | 'FAILED' | 'UNKNOWN' | 'SKIPPED_ALREADY_PUBLISHED' | 'IN_PROGRESS';
+  status: 'PUBLISHED' | 'FAILED' | 'UNKNOWN' | 'SKIPPED_ALREADY_PUBLISHED' | 'SKIPPED_NOT_ELIGIBLE' | 'IN_PROGRESS';
+  overallStatus: 'PUBLISHED' | 'FAILED' | 'UNKNOWN' | 'SKIPPED_ALREADY_PUBLISHED' | 'SKIPPED_NOT_ELIGIBLE' | 'IN_PROGRESS';
   finalPostStatus: DbContentPost['status'];
   platformResults: ProviderDispatchResult[];
   message: string;
@@ -420,7 +420,7 @@ async function dispatchPlatformWithRetry(
  */
 export async function executePublishingJob(
   postOrOptions: DbContentPost | { postId: string; companyId?: string; platform?: string; payload?: any; platforms?: string[] },
-  options?: { force?: boolean; triggeredBy?: string }
+  options?: { force?: boolean; triggeredBy?: string; scheduledGuard?: (post: DbContentPost) => Promise<boolean> }
 ): Promise<PublishingJobResult> {
   const request = 'postId' in postOrOptions ? postOrOptions : null;
   const postId = 'postId' in postOrOptions ? postOrOptions.postId : postOrOptions.id;
@@ -442,6 +442,20 @@ export async function executePublishingJob(
     headline: request?.payload?.headline || existing.headline,
   };
   const companyId = post.company_id;
+
+  const skippedScheduled = (): PublishingJobResult => ({
+    postId: post.id, companyId,
+    status: 'SKIPPED_NOT_ELIGIBLE', overallStatus: 'SKIPPED_NOT_ELIGIBLE',
+    finalPostStatus: post.status, platformResults: [],
+    message: 'Scheduled publishing is no longer eligible; no provider dispatch attempted.',
+    executedAt: new Date().toISOString(),
+  });
+  const scheduledEligible = async (): Promise<boolean> => {
+    if (!options?.scheduledGuard) return true;
+    if (post.status !== 'scheduled') return false;
+    try { return await options.scheduledGuard(post); } catch { return false; }
+  };
+  if (!await scheduledEligible()) return skippedScheduled();
 
   const idempotencyKey = `pub_${post.id}`;
 
@@ -485,6 +499,17 @@ export async function executePublishingJob(
         message: 'Publishing claim unavailable: post is already executing or its state changed.',
         executedAt: new Date().toISOString(),
       };
+    }
+
+    // Recheck scheduling and tenant policy after claiming, before any provider attempt.
+    if (!await scheduledEligible()) {
+      if (!await updateContentPostStatus(post.id, post.status, companyId, 'publishing')) {
+        return {
+          ...skippedScheduled(), status: 'UNKNOWN', overallStatus: 'UNKNOWN',
+          finalPostStatus: 'unknown', message: 'Scheduled claim release could not be confirmed.',
+        };
+      }
+      return skippedScheduled();
     }
 
     // Determine target platforms
