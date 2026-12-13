@@ -3405,6 +3405,91 @@ export async function getExternalAdCampaigns(companyId?: string): Promise<DbExte
   return inMemoryExternalAdCampaigns.filter((c) => c.company_id === companyId);
 }
 
+/**
+ * Commit one complete provider snapshot atomically. Retain historical campaigns
+ * and their internal links; never overwrite a newer snapshot with an older run.
+ */
+export async function commitExternalAdCampaignSnapshot(
+  companyId: string,
+  provider: string,
+  fetchedAt: string,
+  campaigns: Omit<DbExternalAdCampaign, 'id' | 'created_at' | 'updated_at'>[]
+): Promise<DbExternalAdCampaign[]> {
+  const stamp = Date.parse(fetchedAt);
+  if (!companyId || !provider || !Number.isFinite(stamp) || new Date(stamp).toISOString() !== fetchedAt ||
+      campaigns.some(c => c.company_id !== companyId || c.provider !== provider ||
+        c.fetched_at !== fetchedAt || !c.external_campaign_id) ||
+      new Set(campaigns.map(c => c.external_campaign_id)).size !== campaigns.length) {
+    throw new Error('INVALID_AD_SNAPSHOT');
+  }
+  const checkFresh = (rows: DbExternalAdCampaign[]) => {
+    if (rows.some(row => row.fetched_at && Date.parse(row.fetched_at) > stamp)) {
+      throw new Error('STALE_AD_SNAPSHOT');
+    }
+  };
+  const toRecord = (c: Omit<DbExternalAdCampaign, 'id' | 'created_at' | 'updated_at'>, old?: DbExternalAdCampaign): DbExternalAdCampaign => ({
+    ...c, id: old?.id || 'extcamp_' + crypto.randomUUID().replace(/-/g, ''),
+    internal_campaign_id: old?.internal_campaign_id || null,
+    created_at: old?.created_at || fetchedAt, updated_at: fetchedAt,
+  });
+  const db = await getDbPool();
+  if (db) {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      // Serialize this company's snapshot commits across database workers.
+      const [companies]: any = await connection.query('SELECT id FROM companies WHERE id = ? FOR UPDATE', [companyId]);
+      if (!companies.length) throw new Error('AD_WORKSPACE_NOT_FOUND');
+      const [previous]: any = await connection.query(
+        'SELECT * FROM external_ad_campaigns WHERE company_id = ? AND provider = ? FOR UPDATE', [companyId, provider]);
+      checkFresh(previous);
+      const result: DbExternalAdCampaign[] = [];
+      for (const c of campaigns) {
+        const old = previous.find((row: DbExternalAdCampaign) => row.external_campaign_id === c.external_campaign_id);
+        const row = toRecord(c, old);
+        await connection.query(
+          `INSERT INTO external_ad_campaigns
+            (id, company_id, provider, external_campaign_id, name, status, fetched_at, spend,
+             impressions, clicks, conversions, conversion_tracking_status, revenue, revenue_attribution_status, roas, raw_metrics_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE name = VALUES(name), status = VALUES(status), fetched_at = VALUES(fetched_at),
+             spend = VALUES(spend), impressions = VALUES(impressions), clicks = VALUES(clicks), conversions = VALUES(conversions),
+             conversion_tracking_status = VALUES(conversion_tracking_status), revenue = VALUES(revenue),
+             revenue_attribution_status = VALUES(revenue_attribution_status), roas = VALUES(roas), raw_metrics_json = VALUES(raw_metrics_json)`,
+          [row.id, companyId, provider, row.external_campaign_id, row.name, row.status, fetchedAt,
+            row.spend, row.impressions, row.clicks, row.conversions, row.conversion_tracking_status,
+            row.revenue, row.revenue_attribution_status, row.roas, row.raw_metrics_json || null]);
+        const [confirmed]: any = await connection.query(
+          'SELECT * FROM external_ad_campaigns WHERE company_id = ? AND provider = ? AND external_campaign_id = ?',
+          [companyId, provider, row.external_campaign_id]);
+        const saved = confirmed[0];
+        if (!saved || saved.fetched_at !== fetchedAt || saved.company_id !== companyId ||
+            saved.provider !== provider || saved.external_campaign_id !== row.external_campaign_id ||
+            (saved.spend === null ? null : Number(saved.spend)) !== row.spend ||
+            (saved.revenue === null ? null : Number(saved.revenue)) !== row.revenue) throw new Error('AD_SNAPSHOT_WRITE_NOT_CONFIRMED');
+        result.push({ ...row, id: saved.id, internal_campaign_id: saved.internal_campaign_id || null });
+      }
+      await connection.commit();
+      return result;
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+  assertNotProductionFallback('commitExternalAdCampaignSnapshot');
+  const previous = inMemoryExternalAdCampaigns.filter(c => c.company_id === companyId && c.provider === provider);
+  checkFresh(previous);
+  const result = campaigns.map(c => toRecord(c, previous.find(row => row.external_campaign_id === c.external_campaign_id)));
+  for (const row of result) {
+    const index = inMemoryExternalAdCampaigns.findIndex(c => c.company_id === companyId && c.provider === provider && c.external_campaign_id === row.external_campaign_id);
+    if (index === -1) inMemoryExternalAdCampaigns.push(row);
+    else inMemoryExternalAdCampaigns[index] = row;
+  }
+  return result.map(row => ({ ...row }));
+}
+
 export async function upsertExternalAdCampaign(
   campaign: Omit<DbExternalAdCampaign, 'id' | 'created_at' | 'updated_at'> & { id?: string }
 ): Promise<DbExternalAdCampaign> {
