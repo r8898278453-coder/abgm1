@@ -27,7 +27,7 @@ export interface AuditItemWithEvidence {
   requestedAt?: string;
   requestedBy?: string;
   resolvedAt?: string | null;
-  lifecycleHistory?: { status: AuditItemLifecycleStatus; timestamp: string; evidence: string }[];
+  lifecycleHistory?: { status: AuditItemLifecycleStatus; timestamp: string; evidence: string; actorId?: string }[];
 
   benchmark?: {
     claim: string;
@@ -293,9 +293,9 @@ export function mergeAuditLifecycle(
   const append = (item: AuditItemWithEvidence, old?: AuditItemWithEvidence, force = false) => {
     const history = Array.isArray(old?.lifecycleHistory) ? old.lifecycleHistory.slice(-19) : [];
     if (force || !history.length || history[history.length - 1].status !== item.status) {
-      history.push({ status: item.status, timestamp: observedAt, evidence: item.evidence });
+      history.push({ status: item.status, timestamp: observedAt, evidence: item.evidence, ...(force && request ? { actorId: request.actorId } : {}) });
     }
-    output.push({ ...item, lifecycleHistory: history });
+    output.push({ ...item, timestamp: observedAt, lifecycleHistory: history });
   };
   for (const item of fresh) {
     const old = prior.get(item.id);
@@ -307,7 +307,7 @@ export function mergeAuditLifecycle(
       requestedAt: requested ? observedAt : carryRequest ? old?.requestedAt : undefined,
       requestedBy: requested ? request?.actorId : carryRequest ? old?.requestedBy : undefined,
       resolvedAt: item.resolved ? old?.resolvedAt || observedAt : null,
-    }, old, requested === true && !carryRequest);
+    }, old, requested === true);
   }
   // Only the explicit positive Google Places condition currently verifies a missing setup issue.
   // Other absent issues need fresh positive evidence before they can be closed.
