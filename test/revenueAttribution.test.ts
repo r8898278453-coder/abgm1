@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import {
   calculateRevenueAttribution,
   normalizeSource,
@@ -46,15 +47,17 @@ console.log('  ✅ Test 1 Passed: Supported sources resolved strictly, unstated 
 // ----------------------------------------------------
 console.log('\nTest 2: Provider-Verified Payment Validation');
 
+const receiptId = (paymentId: string) => 'RZP-' + crypto.createHash('sha256').update(paymentId).digest('hex').slice(0, 60);
+
 const authenticInvoice: DbInvoice = {
-  id: 'INV-202609-1001',
+  id: receiptId('pay_RZP9820491823'),
   company_id: 'comp_tenant_a',
   date: '2026-09-20',
   plan: 'Growth Tier',
   amount: 25000,
-  gst_amount: 4500,
-  total_amount: 29500,
-  payment_method: 'UPI / Razorpay Verified',
+  gst_amount: 0,
+  total_amount: 25000,
+  payment_method: 'Razorpay (verified capture)',
   payment_id: 'pay_RZP9820491823',
   order_id: 'order_RZP772183921',
   status: 'Paid',
@@ -173,15 +176,15 @@ const testLeads: DbLead[] = [
 const testInvoices: DbInvoice[] = [
   // Verified invoice linked to Lead 1 (Rajesh Singhania via Phone +91 98201 44520)
   {
-    id: 'INV-001',
+    id: receiptId('pay_RZPAUTH991'),
     company_id: 'comp_tenant_a',
     date: '2026-09-20',
     plan: 'Fleet App Development',
     amount: 65000,
-    gst_amount: 11700,
-    total_amount: 76700,
-    payment_method: 'UPI / Razorpay Verified',
-    payment_id: 'pay_RZP_AUTH_991',
+    gst_amount: 0,
+    total_amount: 65000,
+    payment_method: 'Razorpay (verified capture)',
+    payment_id: 'pay_RZPAUTH991',
     order_id: 'order_RZP_AUTH_991',
     customer_name: 'Rajesh Singhania',
     customer_phone: '+91 98201 44520',
@@ -211,7 +214,7 @@ const attributionResult = calculateRevenueAttribution({
 
 assert(attributionResult.totalLeads === 5, 'Total leads must equal 5');
 assert(attributionResult.qualifiedLeads === 2, 'Qualified leads (won + quotation) must equal 2');
-assert(attributionResult.opportunities === 3, 'Opportunities (won + quotation + contacted) must equal 3');
+assert(attributionResult.opportunities === 2, 'Contacted is not an opportunity');
 assert(attributionResult.quotesDeals === 2, 'Quotes/Deals (quotation + won) must equal 2');
 assert(attributionResult.wonLeads === 1, 'Won leads must equal 1');
 assert(attributionResult.lostLeads === 1, 'Lost leads must equal 1');
@@ -284,15 +287,15 @@ const tenantBLeads: DbLead[] = [
 
 const tenantBInvoices: DbInvoice[] = [
   {
-    id: 'INV-B1',
+    id: receiptId('pay_RZPTENANTB'),
     company_id: 'comp_tenant_b',
     date: '2026-09-20',
     plan: 'App Maintenance',
     amount: 100000,
-    gst_amount: 18000,
-    total_amount: 118000,
-    payment_method: 'UPI / Razorpay Verified',
-    payment_id: 'pay_RZP_TENANT_B',
+    gst_amount: 0,
+    total_amount: 100000,
+    payment_method: 'Razorpay (verified capture)',
+    payment_id: 'pay_RZPTENANTB',
     customer_phone: '+91 99999 88888',
     status: 'Paid',
   },
@@ -325,4 +328,18 @@ assert(isolatedTenantB.revenueBySource['Website'].revenue === 100000, 'Tenant B 
 
 console.log('  ✅ Test 5 Passed: Complete multi-tenant isolation verified with zero cross-tenant leakage.');
 
-console.log('\n🎉 ALL 5 REVENUE ATTRIBUTION UNIT TESTS PASSED PERFECTLY!');
+// Test 6: legacy records, duplicates, tenantless rows and source guesses do not inflate receipts.
+assert(!isProviderVerifiedPayment({ ...authenticInvoice, id: 'legacy-invoice' }), 'Legacy paid claim must be excluded');
+assert(!isProviderVerifiedPayment({ ...authenticInvoice, gst_amount: 1 }), 'Unallocated tax cannot be invented');
+const deduped = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: testLeads,
+  invoices: [...testInvoices, testInvoices[0], { ...authenticInvoice, company_id: '' }],
+});
+assert(deduped.totalRevenue === 65000, 'Duplicate and tenantless records must not inflate revenue');
+const unknown = calculateRevenueAttribution({
+  companyId: 'comp_tenant_a', leads: [],
+  invoices: [{ ...authenticInvoice, plan: 'Google promotion' }],
+});
+assert(unknown.revenueBySource.Unknown.revenue === 25000, 'Plan description is not acquisition evidence');
+console.log('  ✅ Test 6 Passed: Receipt provenance and strict attribution.');
+console.log('\n🎉 ALL 6 REVENUE ATTRIBUTION UNIT TESTS PASSED!');
