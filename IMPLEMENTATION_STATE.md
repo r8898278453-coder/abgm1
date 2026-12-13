@@ -1,5 +1,14 @@
 # Implementation State
 
+## 2026-12-14 IST — Content publishing and campaign execution checkpoint (acceptance pending)
+
+- Original project tracker baseline reported in the project: **69/93 validated (74.19%), 24 remaining** (10 in progress, 13 planned, 1 blocked). This is a carried-forward baseline, not a new independent audit; no original task is closed by this checkpoint.
+- Prior December implementation: canonical provider dispatch, atomic content claim, provider receipt persistence, emergency-stop revalidation, Google OAuth text local posts and read-only Google status reconciliation, reconciliation UI in Calendar/Content Studio/Dashboard/Campaigns, and workspace identity verification. Representative commits: `01125a6`, `53c1314`, `e603d64`, `586229b`, `b80a520`, `4dd1573`, `d8845a6`, `21ba3e1`.
+- This checkpoint fixes create-post validation stripping company/platform/media/creative/schedule fields (`a2b49c2`), persists selected channels and scheduling slot and checks campaign ownership (`1553fe3`), transmits and verifies campaign/workspace identity in the client (`2da624d`), and adds schema regression cases (`5e4f73f`).
+- Executed five targeted handler scenarios with mocked database dependencies: multi-platform/media/slot persistence, legacy channel, foreign campaign rejection, unsupported platform rejection, explicit scheduled time. **5/5 passed**. These bypass the real validation middleware. The newly committed schema regression suite has not been executed. Earlier isolated callback/replay/API checks (5/5 and 14/14) are not a full acceptance suite.
+- Outstanding gates: TypeScript/build, full npm test, actual MySQL persistence and provider verification, browser end-to-end checks. Google media posting and automatic OAuth refresh remain unsupported; non-Google uncertain receipts need manual reconciliation. No claim of production deployment or current production acceptance.
+- Tracking: preserve original 93-task scope; do not add tasks to inflate progress or treat a commit as validated closure.
+
 ## Current Phase: Phase 17 — Hostinger MySQL Migration Checksum Resolution, CORS Whitelist & 503 Outage Fix (COMPLETED)
 - **Completed in this Phase**:
   - **1. Root Cause Diagnosis of Production 503 Service Unavailable**:
