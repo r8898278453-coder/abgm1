@@ -155,7 +155,6 @@ import {
   verifyRazorpayPaymentSignature,
   isWebhookEventProcessed,
   markWebhookEventProcessed,
-  activateSubscriptionIdempotent,
   isProductionEnvironment,
 } from './server/billingService';
 import {
@@ -5616,250 +5615,86 @@ app.get('/api/razorpay/status', async (req, res) => {
 // Create Razorpay Order
 app.post('/api/razorpay/create-order', async (req, res) => {
   try {
-    const { amount, currency, receipt, notes, companyId } = req.body;
-    if (!amount || amount <= 0) {
-      res.status(400).json({ success: false, error: 'Valid amount greater than 0 is required' });
-      return;
+    const user = await getAuthUserFromRequest(req);
+    if (!user) return res.status(401).json({ success: false, error: 'Authentication required' });
+    const { amount, currency = 'INR', companyId } = req.body || {};
+    const paise = Math.round(Number(amount) * 100);
+    if (typeof companyId !== 'string' || !companyId.trim() || typeof amount !== 'number' ||
+        !Number.isFinite(amount) || !Number.isSafeInteger(paise) || paise < 100 || paise > 9999999999 ||
+        Math.abs(amount * 100 - paise) > 0.000001 || currency !== 'INR') {
+      return res.status(400).json({ success: false, error: 'Valid INR amount and company ID required.' });
     }
-
-    const amountInPaise = Math.round(Number(amount) * 100);
-    const orderReceipt = receipt || `rcpt_${Date.now()}`;
-    const creds = await resolveRazorpayCredentials(companyId);
-
-    if (creds.configured) {
-      try {
-        const authHeader = 'Basic ' + Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
-        const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
-          method: 'POST',
-          headers: {
-            Authorization: authHeader,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            amount: amountInPaise,
-            currency: currency || 'INR',
-            receipt: orderReceipt,
-            notes: notes || {},
-          }),
-          signal: AbortSignal.timeout(8000),
-        });
-
-        const rzpData = await rzpRes.json();
-        if (rzpRes.ok && rzpData.id) {
-          res.json({
-            success: true,
-            order: rzpData,
-            keyId: creds.keyId,
-            mode: creds.isLive ? 'live' : 'test',
-          });
-          return;
-        } else {
-          res.status(400).json({
-            success: false,
-            error: rzpData.error?.description || 'Failed to create Razorpay order',
-          });
-          return;
-        }
-      } catch (rzpErr: any) {
-        res.status(500).json({
-          success: false,
-          error: `Razorpay connection error: ${rzpErr?.message}`,
-        });
-        return;
-      }
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) return res.status(access.status).json({ success: false, error: access.error });
+    const integration = await getCompanyIntegration(companyId, 'razorpay_gateway');
+    const keyId = integration?.credentials?.keyId;
+    const keySecret = integration?.credentials?.keySecret;
+    if (typeof keyId !== 'string' || !keyId.startsWith('rzp_live_') || typeof keySecret !== 'string' || !keySecret.trim()) {
+      return res.status(400).json({ success: false, error: 'Live company merchant credentials required.' });
     }
-
-    // In production mode, simulated orders are forbidden
-    if (isProductionEnvironment()) {
-      res.status(400).json({
-        success: false,
-        error: 'Razorpay API credentials are not configured in production mode. Please configure live Razorpay keys in the Integrations settings.',
-      });
-      return;
-    }
-
-    // Fallback test order for sandbox exploration (non-production only)
-    const mockOrderId = `order_test_${Date.now()}`;
-    res.json({
-      success: true,
-      order: {
-        id: mockOrderId,
-        entity: 'order',
-        amount: amountInPaise,
-        amount_paid: 0,
-        amount_due: amountInPaise,
-        currency: currency || 'INR',
-        receipt: orderReceipt,
-        status: 'created',
-        notes: notes || {},
-      },
-      keyId: 'rzp_test_demo12345678',
-      mode: 'sandbox_preview',
-      notice: 'Razorpay API keys not yet stored in Integrations tab. Simulated order created for testing.',
+    // Only server-authored notes are accepted. This is a general payment, not a plan purchase.
+    const provider = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64'), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: paise, currency: 'INR', receipt: 'abgm_' + crypto.randomBytes(12).toString('hex'),
+        notes: { companyId, purpose: 'general_payment' } }),
+      signal: AbortSignal.timeout(8000),
     });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    const order = await provider.json();
+    if (!provider.ok || typeof order.id !== 'string' || !/^order_[A-Za-z0-9]+$/.test(order.id) ||
+        order.amount !== paise || order.currency !== 'INR' || order.status !== 'created' ||
+        order.notes?.companyId !== companyId || order.notes?.purpose !== 'general_payment') {
+      return res.status(502).json({ success: false, error: 'Order not confirmed. Check provider records before retrying.' });
+    }
+    res.json({ success: true, order, keyId, mode: 'live' });
+  } catch {
+    res.status(503).json({ success: false, error: 'Order creation not confirmed. Check provider records before retrying.' });
   }
 });
 
 // Verify Razorpay Payment Signature
 app.post('/api/razorpay/verify-payment', validateBody(verifyRazorpayPaymentSchema), async (req, res) => {
   try {
-    // 1. Authentication check: Must have valid authenticated user session
     const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required to verify payments' });
-      return;
+    if (!user) return res.status(401).json({ success: false, verified: false, error: 'Authentication required' });
+    const { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: signature, companyId } = req.body || {};
+    if (typeof companyId !== 'string' || !companyId.trim() ||
+        typeof orderId !== 'string' || !/^order_[A-Za-z0-9]+$/.test(orderId) ||
+        typeof paymentId !== 'string' || !/^pay_[A-Za-z0-9]+$/.test(paymentId)) {
+      return res.status(400).json({ success: false, verified: false, error: 'Valid company, order and payment IDs required.' });
     }
-
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, companyId, leadId, planName, amount } = req.body;
-
-    // Verify company ownership or platform_admin authorization
-    let targetCompanyId = companyId;
-    let targetLead = null;
-
-    if (leadId) {
-      targetLead = await getLeadById(leadId);
-      if (!targetLead) {
-        res.status(404).json({ success: false, error: 'Lead not found' });
-        return;
-      }
-      if (targetLead.company_id) {
-        if (targetCompanyId && targetCompanyId !== targetLead.company_id) {
-          res.status(403).json({ success: false, error: 'Lead does not belong to specified company workspace' });
-          return;
-        }
-        targetCompanyId = targetLead.company_id;
-      }
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) return res.status(access.status).json({ success: false, verified: false, error: access.error });
+    const integration = await getCompanyIntegration(companyId, 'razorpay_gateway');
+    const keyId = integration?.credentials?.keyId;
+    const keySecret = integration?.credentials?.keySecret;
+    if (typeof keyId !== 'string' || !keyId.startsWith('rzp_live_') || typeof keySecret !== 'string' || !keySecret.trim()) {
+      return res.status(400).json({ success: false, verified: false, error: 'Live company merchant credentials required.' });
     }
-
-    if (targetCompanyId) {
-      const company = await getCompanyById(targetCompanyId);
-      if (company && company.user_id !== user.id && !user.is_platform_admin) {
-        res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
-        return;
-      }
-    } else if (!user.is_platform_admin) {
-      // If non-admin user didn't specify company or lead, check if they own any company
-      const userCompanies = await getUserCompanies(user.id);
-      if (userCompanies.length > 0) {
-        targetCompanyId = userCompanies[0].id;
-      }
-    }
-
-    const effectiveCompanyId = targetCompanyId || 'comp_aaditech_main';
-    const creds = await resolveRazorpayCredentials(effectiveCompanyId);
-
-    // 2. Separate test/simulation mode from production; never return success=true for simulated payment in production
-    const isSimulated =
-      razorpay_payment_id.startsWith('sim_') ||
-      razorpay_payment_id.startsWith('mock_') ||
-      razorpay_payment_id.startsWith('test_unverified_');
-
-    if (isProductionEnvironment() && isSimulated) {
-      res.status(400).json({
-        success: false,
-        verified: false,
-        error: 'Simulated and mock payments are strictly forbidden in production mode.',
+    const verification = verifyRazorpayPaymentSignature({ orderId, paymentId, signature, keySecret, isProduction: true });
+    if (!verification.verified) return res.status(400).json({ success: false, verified: false, error: 'Payment signature invalid.' });
+    const fetchEntity = async (resource: string, id: string) => {
+      const response = await fetch('https://api.razorpay.com/v1/' + resource + '/' + encodeURIComponent(id), {
+        headers: { Authorization: 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64') },
+        signal: AbortSignal.timeout(8000),
       });
-      return;
+      if (!response.ok) throw new Error('PROVIDER_UNAVAILABLE');
+      return response.json();
+    };
+    const [order, payment] = await Promise.all([fetchEntity('orders', orderId), fetchEntity('payments', paymentId)]);
+    if (order.id !== orderId || order.notes?.companyId !== companyId || order.notes?.purpose !== 'general_payment' ||
+        order.status !== 'paid' || order.currency !== 'INR' || order.amount_due !== 0 ||
+        payment.id !== paymentId || payment.order_id !== orderId || payment.status !== 'captured' ||
+        payment.currency !== 'INR' || !Number.isSafeInteger(payment.amount) || payment.amount <= 0 ||
+        payment.amount !== order.amount || order.amount_paid !== payment.amount) {
+      return res.status(422).json({ success: false, verified: false, error: 'Full captured payment and workspace binding not confirmed.' });
     }
-
-    // 3. Fallback when credentials are not configured
-    if (!creds.configured || !creds.keySecret) {
-      if (isProductionEnvironment()) {
-        res.status(400).json({
-          success: false,
-          verified: false,
-          error: 'Razorpay Key Secret is not configured. Cannot verify payment in production.',
-        });
-        return;
-      }
-
-      res.json({
-        success: false,
-        verified: false,
-        mode: 'sandbox_no_credentials',
-        message: 'No live Razorpay credentials configured for this company — payment was NOT verified.',
-      });
-      return;
-    }
-
-    // 4. Verify payment through trusted cryptographic mechanism
-    const verification = verifyRazorpayPaymentSignature({
-      orderId: razorpay_order_id,
-      paymentId: razorpay_payment_id,
-      signature: razorpay_signature,
-      keySecret: creds.keySecret,
-      isProduction: isProductionEnvironment(),
-    });
-
-    if (!verification.verified) {
-      res.status(400).json({
-        success: false,
-        verified: false,
-        error: verification.error || 'Payment signature verification failed. Invalid cryptographic HMAC-SHA256 signature.',
-      });
-      return;
-    }
-
-    // 5. Genuine match: Update lead status to 'won' if leadId attached
-    if (leadId) {
-      await updateLeadStatus(leadId, 'won');
-    }
-
-    // 6. Automatic Invoice Ledger Creation with GST (18%) and duplicate prevention
-    const numAmount = Number(amount) || 799;
-    const gstAmount = +(numAmount * 0.18).toFixed(2);
-    const totalAmount = +(numAmount + gstAmount).toFixed(2);
-    const resolvedPlan = planName || 'Growth Tier (Monthly)';
-
-    const newInvoice = await createInvoice({
-      company_id: effectiveCompanyId,
-      plan: resolvedPlan,
-      amount: numAmount,
-      gst_amount: gstAmount,
-      total_amount: totalAmount,
-      payment_method: 'UPI / Razorpay Verified',
-      payment_id: razorpay_payment_id,
-      order_id: razorpay_order_id,
-      customer_name: user.full_name || 'Aaditech Solution Client',
-      customer_email: user.email || 'billing@aaditechs.in',
-      status: 'Paid',
-      hsn_code: '998314',
-    });
-
-    // 7. Update subscription idempotently if it's a plan payment
-    let planKey = 'growth';
-    const lowerPlan = resolvedPlan.toLowerCase();
-    if (lowerPlan.includes('starter')) planKey = 'starter';
-    else if (lowerPlan.includes('pro')) planKey = 'pro';
-    else if (lowerPlan.includes('agency')) planKey = 'agency';
-
-    await activateSubscriptionIdempotent({
-      companyId: effectiveCompanyId,
-      planId: planKey,
-      planName: resolvedPlan,
-      status: 'active',
-      amount: numAmount,
-      billingCycle: 'monthly',
-    });
-
-    // Dispatch verified payment alert to Telegram
-    const paymentMsg = `💰 *REAL PAYMENT CONFIRMED VIA RAZORPAY!*\n\n💳 *Payment ID:* \`${razorpay_payment_id}\`\n📦 *Order ID:* \`${razorpay_order_id}\`\n💵 *Amount:* ₹${numAmount} + ₹${gstAmount} GST = ₹${totalAmount}\n📌 *Plan/Service:* ${resolvedPlan}\n🧾 *Tax Invoice:* \`${newInvoice.id}\` (HSN: 998314)\n\n✅ Cryptographic HMAC-SHA256 signature verified against Razorpay Key Secret.`;
-    sendTelegramPushAlert(paymentMsg).catch(() => {});
-
-    res.json({
-      success: true,
-      verified: true,
-      paymentId: razorpay_payment_id,
-      orderId: razorpay_order_id,
-      invoiceId: newInvoice.id,
-      totalAmount,
-      message: 'Payment signature verified successfully against Razorpay secret!',
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    // Never use checkout-supplied amount, plan or lead ID to grant entitlements.
+    const invoice = await recordCapturedRazorpayReceipt({ companyId, paymentId, amountPaise: payment.amount, orderId });
+    res.json({ success: true, verified: true, paymentId, orderId, invoiceId: invoice.id,
+      totalAmount: invoice.total_amount, message: 'Captured payment receipt confirmed.' });
+  } catch {
+    res.status(503).json({ success: false, verified: false, error: 'Payment reconciliation not confirmed. Retry verification.' });
   }
 });
 
@@ -6195,17 +6030,7 @@ app.get('/api/companies/:id/subscription', async (req, res) => {
       return;
     }
 
-    let subscription = await getSubscriptionByCompany(companyId);
-    if (!subscription) {
-      // Default to Growth tier
-      subscription = await upsertSubscription({
-        company_id: companyId,
-        plan_id: 'growth',
-        plan_name: 'Growth Tier',
-        status: 'active',
-        amount: 799.0,
-      });
-    }
+    const subscription = await getSubscriptionByCompany(companyId);
 
     res.json({
       success: true,
@@ -6220,77 +6045,13 @@ app.get('/api/companies/:id/subscription', async (req, res) => {
 app.post('/api/companies/:id/subscription/upgrade', validateBody(upgradeSubscriptionSchema), async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const companyId = req.params.id;
-    const company = await getCompanyById(companyId);
-    if (!company) {
-      res.status(404).json({ success: false, error: 'Company workspace not found' });
-      return;
-    }
-
-    if (company.user_id !== user.id && !user.is_platform_admin) {
-      res.status(403).json({ success: false, error: 'Access denied to this company workspace' });
-      return;
-    }
-
-    const { planId, billingCycle, paymentId, orderId } = req.body;
-    const planNames: Record<string, string> = {
-      starter: 'Starter Tier',
-      growth: 'Growth Tier',
-      pro: 'Pro Automation Tier',
-      agency: 'Agency Multi-Client',
-    };
-    const planPrices: Record<string, number> = {
-      starter: 499,
-      growth: 799,
-      pro: 1499,
-      agency: 4999,
-    };
-
-    const price = planPrices[planId] || 799;
-    const planName = planNames[planId] || 'Growth Tier';
-
-    const updatedSub = await upsertSubscription({
-      company_id: companyId,
-      plan_id: planId,
-      plan_name: planName,
-      status: 'active',
-      amount: price,
-      billing_cycle: billingCycle || 'monthly',
-    });
-
-    // If payment ID is provided, record invoice immediately
-    let invoice = null;
-    if (paymentId) {
-      const gstAmount = +(price * 0.18).toFixed(2);
-      const totalAmount = +(price + gstAmount).toFixed(2);
-      invoice = await createInvoice({
-        company_id: companyId,
-        plan: `${planName} (${billingCycle || 'Monthly'})`,
-        amount: price,
-        gst_amount: gstAmount,
-        total_amount: totalAmount,
-        payment_method: 'Razorpay / UPI Verified',
-        payment_id: paymentId,
-        order_id: orderId,
-        customer_name: user.full_name || company.name,
-        customer_email: user.email,
-        status: 'Paid',
-      });
-    }
-
-    res.json({
-      success: true,
-      subscription: updatedSub,
-      invoice,
-      message: `Successfully upgraded to ${planName}!`,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    if (!user) return res.status(401).json({ success: false, error: 'Authentication required' });
+    const access = await verifyCompanyWorkspaceAccess(user, req.params.id);
+    if (!access.authorized) return res.status(access.status).json({ success: false, error: access.error });
+    // A tenant merchant receipt is not proof of a platform subscription purchase.
+    res.status(409).json({ success: false, error: 'Self-service plan changes are unavailable until a verified platform subscription checkout is linked.' });
+  } catch {
+    res.status(503).json({ success: false, error: 'Subscription request not confirmed.' });
   }
 });
 
