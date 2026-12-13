@@ -570,6 +570,22 @@ async function main() {
   });
 
   // --------------------------------------------------------------------------
+  await runTest('Keyed content saves return the same persisted record and reject changed content', async () => {
+    const key = 'content_save_' + testRunId;
+    const payload = {
+      company_id: testCompanyId, caption: 'Retry-safe content regression', status: 'draft' as const,
+      scheduled_date: '2026-12-21', scheduled_time: '10:00', time_slot: '10:00',
+    };
+    const first = await createContentPost(payload, key);
+    const repeated = await createContentPost(payload, key);
+    assert.strictEqual(first.id, repeated.id);
+    await assert.rejects(() => createContentPost({ ...payload, caption: 'Changed caption' }, key), /CONTENT_REQUEST_CONFLICT/);
+    const otherTenant = await createContentPost({ ...payload, company_id: testCompanyBId }, key);
+    assert.notStrictEqual(first.id, otherTenant.id);
+    await assert.rejects(() => createContentPost(payload, 'bad'), /CONTENT_REQUEST_KEY_INVALID/);
+    assert.strictEqual((await getPostById(first.id))?.caption, payload.caption);
+  });
+
   await runTest('Content creation rejects nonexistent and cross-workspace campaign bindings', async () => {
     for (const [companyId, campaignId] of [
       [testCompanyId, 'missing_' + testRunId],
