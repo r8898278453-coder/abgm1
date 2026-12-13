@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Content Studio save checkpoint
+
+- Replace optimistic scheduled records with confirmed-only saves and view-local concurrent request exclusion (a8f9e3c).
+- Preserve absent media across persistence and client mapping (c07a661, fc4cee3, df4d107).
+- Regression tests committed (ea70579). Ten isolated mocked checks passed; full acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Campaign binding transactions
 
 - Serialize linked content creation and campaign deletion using the same parent row lock; fail closed on invalid campaign binding or unconfirmed database writes (360a4ee).
