@@ -109,6 +109,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   const [attributionData, setAttributionData] = useState<RevenueAttributionResult | null>(null);
 
   const loadData = async () => {
+    if (campaignMutation.current) return;
     const generation = ++loadGeneration.current;
     const current = () => mounted.current && generation === loadGeneration.current;
     setLoading(true);
@@ -141,7 +142,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   }, [companyId]);
 
   const handleSyncExternal = async (provider = 'meta_ads') => {
-    if (!companyId || !mounted.current || syncInFlight.current) return;
+    if (!companyId || !mounted.current || syncInFlight.current || campaignMutation.current) return;
     syncInFlight.current = true;
     const generation = loadGeneration.current;
     const current = () => mounted.current && generation === loadGeneration.current;
@@ -170,78 +171,78 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
     }
   };
 
+  const campaignMutation = useRef(false);
+  const runCampaignMutation = async (work: (current: () => boolean) => Promise<void>) => {
+    if (!companyId || !mounted.current || campaignMutation.current || loading || syncing) return;
+    campaignMutation.current = true;
+    const generation = loadGeneration.current;
+    const current = () => mounted.current && generation === loadGeneration.current;
+    try {
+      await work(current);
+    } catch {
+      if (current()) setFeedbackToast({ type: 'error', message: 'Campaign operation could not be confirmed.' });
+    } finally {
+      campaignMutation.current = false;
+    }
+  };
+
   const handleCreateInternalCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCampName.trim()) return;
-
-    try {
+    await runCampaignMutation(async current => {
       const created = await createInternalCampaignApi({
-        companyId,
-        name: newCampName,
-        objective: newCampObjective,
-        status: 'active',
-        startDate: newCampStartDate,
-        endDate: newCampEndDate,
-        plannedBudget: newCampBudget,
-        channels: newCampChannels,
+        companyId, name: newCampName, objective: newCampObjective, status: 'active',
+        startDate: newCampStartDate, endDate: newCampEndDate, plannedBudget: newCampBudget, channels: newCampChannels,
       });
-
-      if (created) {
-        setInternalCampaigns([created, ...internalCampaigns]);
-        setIsModalOpen(false);
-        setFeedbackToast({ type: 'success', message: '✓ Internal marketing campaign created and stored!' });
-      } else {
-        setFeedbackToast({ type: 'error', message: 'Failed to create campaign' });
-      }
-    } catch (err: any) {
-      setFeedbackToast({ type: 'error', message: err?.message || 'Failed to save campaign' });
-    }
-    setTimeout(() => setFeedbackToast(null), 4000);
+      if (!current()) return;
+      if (!created || created.companyId !== companyId) throw new Error('Campaign not confirmed');
+      setInternalCampaigns(prev => [created, ...prev.filter(c => c.id !== created.id)]);
+      setIsModalOpen(false);
+      setFeedbackToast({ type: 'success', message: 'Internal marketing campaign created and stored.' });
+    });
   };
 
   const handleToggleStatus = async (camp: InternalCampaign) => {
+    if (camp.companyId !== companyId) return;
     const newStatus = camp.status === 'active' ? 'paused' : 'active';
-    const success = await updateInternalCampaignApi(camp.id, { status: newStatus }, companyId);
-    if (success) {
-      setInternalCampaigns(internalCampaigns.map((c) => (c.id === camp.id ? { ...c, status: newStatus } : c)));
-      setFeedbackToast({ type: 'success', message: `✓ Campaign status updated to ${newStatus}` });
-    } else {
-      setFeedbackToast({ type: 'error', message: 'Failed to update status' });
-    }
-    setTimeout(() => setFeedbackToast(null), 3000);
+    await runCampaignMutation(async current => {
+      const success = await updateInternalCampaignApi(camp.id, { status: newStatus }, companyId);
+      if (!current()) return;
+      if (!success) throw new Error('Status not confirmed');
+      setInternalCampaigns(prev => prev.map(c => c.id === camp.id ? { ...c, status: newStatus } : c));
+      setFeedbackToast({ type: 'success', message: 'Campaign status updated to ' + newStatus });
+    });
   };
 
   const handleDeleteCampaign = async (campId: string, name: string) => {
-    try {
-      if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        if (!window.confirm(`Delete internal campaign "${name}"?`)) return;
-      }
-    } catch {}
-
-    const success = await deleteInternalCampaignApi(campId, companyId);
-    if (success) {
-      setInternalCampaigns(internalCampaigns.filter((c) => c.id !== campId));
-      setFeedbackToast({ type: 'success', message: '✓ Internal campaign removed' });
-    } else {
-      setFeedbackToast({ type: 'error', message: 'Failed to delete campaign' });
-    }
-    setTimeout(() => setFeedbackToast(null), 3000);
+    if (!internalCampaigns.some(c => c.id === campId && c.companyId === companyId)) return;
+    await runCampaignMutation(async current => {
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function' &&
+          !window.confirm('Delete internal campaign "' + name + '"?')) return;
+      const success = await deleteInternalCampaignApi(campId, companyId);
+      if (!current()) return;
+      if (!success) throw new Error('Delete not confirmed');
+      setInternalCampaigns(prev => prev.filter(c => c.id !== campId));
+      setFeedbackToast({ type: 'success', message: 'Internal campaign removed.' });
+    });
   };
 
   const handleLinkToExternal = async () => {
-    if (!linkingInternalId) return;
+    const id = linkingInternalId;
+    if (!id || !internalCampaigns.some(c => c.id === id && c.companyId === companyId)) return;
     const extId = selectedExternalId === '__NONE__' || !selectedExternalId ? null : selectedExternalId;
-    const success = await linkInternalToExternalCampaignApi(linkingInternalId, extId, companyId);
-    if (success) {
-      setInternalCampaigns(
-        internalCampaigns.map((c) => (c.id === linkingInternalId ? { ...c, externalCampaignId: extId } : c))
-      );
-      setFeedbackToast({ type: 'success', message: '✓ External ad campaign link updated!' });
-      setLinkingInternalId(null);
-    } else {
-      setFeedbackToast({ type: 'error', message: 'Failed to update campaign link' });
+    if (extId && !externalCampaigns.some(c => c.externalCampaignId === extId && c.companyId === companyId && c.provider === 'meta_ads')) {
+      setFeedbackToast({ type: 'error', message: 'Select a current provider campaign.' });
+      return;
     }
-    setTimeout(() => setFeedbackToast(null), 3000);
+    await runCampaignMutation(async current => {
+      const success = await linkInternalToExternalCampaignApi(id, extId, companyId);
+      if (!current()) return;
+      if (!success) throw new Error('Link not confirmed');
+      setInternalCampaigns(prev => prev.map(c => c.id === id ? { ...c, externalCampaignId: extId } : c));
+      setFeedbackToast({ type: 'success', message: 'External ad campaign link updated.' });
+      setLinkingInternalId(null);
+    });
   };
 
   // Planned Budget Summary (User-entered / Planned)
