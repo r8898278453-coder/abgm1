@@ -1,5 +1,14 @@
 # Gap Register
 
+## Content approval evidence — 2026-12-14 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-002 | 2b48a3c, 9cbb004, d3399aa, 68da1d4, 04455f0: confirmed schedule and unschedule transitions | 18/18 isolated mocked checks passed; full API/DB/browser acceptance pending |
+| GAP-P2-E2E-SYNC | 4156a9c, 4376e3e: dashboard excludes review drafts from direct publishing; parent state synchronized after confirmation | Full build and browser testing pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No task closure or scope expansion claimed.
+
 ## Scheduler evidence update — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
