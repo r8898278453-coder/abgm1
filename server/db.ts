@@ -3371,7 +3371,7 @@ export async function getExternalAdCampaigns(companyId?: string): Promise<DbExte
         'SELECT * FROM external_ad_campaigns WHERE company_id = ? ORDER BY fetched_at DESC, created_at DESC',
         [companyId]
       );
-      if (Array.isArray(rows) && rows.length > 0) {
+      if (Array.isArray(rows)) {
         return rows.map((r: any) => ({
           id: r.id,
           company_id: r.company_id,
@@ -3394,9 +3394,11 @@ export async function getExternalAdCampaigns(companyId?: string): Promise<DbExte
           updated_at: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
         }));
       }
+      throw new Error('INVALID_AD_QUERY_RESULT');
     }
   } catch (err: any) {
     handleDbError('getExternalAdCampaigns', err);
+    throw err;
   }
 
   assertNotProductionFallback('getExternalAdCampaigns');
@@ -3477,10 +3479,13 @@ export async function upsertExternalAdCampaign(
           record.updated_at,
         ]
       );
-      return record;
+      const confirmed = (await getExternalAdCampaigns(record.company_id)).find(c => c.provider === record.provider && c.external_campaign_id === record.external_campaign_id);
+      if (!confirmed || !confirmed.fetched_at || Math.abs(Date.parse(confirmed.fetched_at) - Date.parse(record.fetched_at!)) >= 1000 || confirmed.spend !== record.spend || confirmed.revenue !== record.revenue) throw new Error('AD_WRITE_NOT_CONFIRMED');
+      return confirmed;
     }
   } catch (err: any) {
     handleDbError('upsertExternalAdCampaign', err);
+    throw err;
   }
 
   assertNotProductionFallback('upsertExternalAdCampaign');
