@@ -1239,32 +1239,8 @@ export interface WebsiteConfigRecord {
   pages_json?: string;
 }
 
-export interface RevenueAttributionResult {
-  companyId: string;
-  totalLeads: number;
-  qualifiedLeads: number;
-  opportunityLeads: number;
-  dealLeads: number;
-  customerCount: number;
-  conversionRate: number;
-  totalRevenue: number;
-  currency: string;
-  roi: number | 'UNAVAILABLE';
-  sources: Array<{
-    source: string;
-    leads: number;
-    qualified: number;
-    opportunities: number;
-    deals: number;
-    customers: number;
-    revenue: number;
-    conversionRate: number;
-    cost: number | null;
-    roi: number | 'UNAVAILABLE';
-    status: string;
-  }>;
-  calculatedAt: string;
-}
+// Keep the wire contract aligned with the canonical server calculation.
+export type RevenueAttributionResult = import('../../server/revenueAttribution').RevenueAttributionSummary;
 
 export async function fetchRevenueAttributionApi(companyId?: string): Promise<RevenueAttributionResult | null> {
   try {
@@ -1272,9 +1248,23 @@ export async function fetchRevenueAttributionApi(companyId?: string): Promise<Re
       ? `/api/companies/${encodeURIComponent(companyId)}/revenue-attribution`
       : '/api/revenue-attribution';
     const res = await apiRequest<{ success: boolean; attribution: RevenueAttributionResult }>(url);
-    return res.attribution || null;
-  } catch (err) {
-    console.warn('Failed to fetch revenue attribution:', err);
+    const data = res.attribution;
+    if (res.success !== true || !data || typeof data.companyId !== 'string' || !data.companyId.trim() ||
+        (companyId && data.companyId !== companyId) ||
+        !Number.isFinite(data.totalRevenue) || data.totalRevenue < 0 ||
+        !Number.isInteger(data.customers) || data.customers < 0 ||
+        !Number.isInteger(data.totalLeads) || data.totalLeads < data.customers ||
+        !Number.isFinite(data.conversionRate) || data.conversionRate < 0 || data.conversionRate > 100 ||
+        !Number.isInteger(data.verifiedInvoicesCount) || data.verifiedInvoicesCount < 0 ||
+        !['VERIFIED', 'CALCULATED', 'UNAVAILABLE'].includes(data.attributionStatus) ||
+        !Array.isArray(data.sourcesList) || !data.revenueBySource ||
+        !(typeof data.overallRoi === 'number' && Number.isFinite(data.overallRoi) ||
+          data.overallRoi === 'UNAVAILABLE' || data.overallRoi === 'N/A (Zero Cost)') ||
+        (data.totalSpend !== null && (!Number.isFinite(data.totalSpend) || data.totalSpend < 0))) {
+      return null;
+    }
+    return data;
+  } catch {
     return null;
   }
 }
