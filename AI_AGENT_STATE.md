@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Server-owned audit persistence — 2026-12-14 IST
+
+Application commits 2a7bf0c, ecd81bd; regression commits 45f7493, 010fb86. Settings autosave cannot overwrite audit lifecycle, score recalculation updates only its own field, stale audit reads fail closed and critical count excludes resolved issues. 29/29 isolated assertions passed. Full imported suite, build, MySQL and browser acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Audit tenant/time boundaries — 2026-12-14 IST
 
 Application commit 09d498f; regression commit 47d16ab. Audit issue generation excludes explicitly foreign records and rank/rating closure rejects conflicting tenant aliases and future observations. 29/29 isolated assertions passed (11 new); full imported suite, TypeScript/build, MySQL, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
