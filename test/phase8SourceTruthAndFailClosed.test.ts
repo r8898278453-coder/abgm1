@@ -1307,6 +1307,94 @@ async function main() {
     assert.ok(app.includes('dashboard:') && app.includes('companyId={activeCompanyId || undefined}'));
   });
 
+  await runTest('Autonomous Meta pause requires explicit approval and provider status readback', async () => {
+    const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function isFreshAdEvidence');
+    const end = source.indexOf('export interface ExecutionResult', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replaceAll('export ', '')
+      .replace('value: string | null | undefined', 'value').replace('): boolean', ')')
+      .replace('action: DbAutonomousAction', 'action').replace('code: string, message: string', 'code, message')
+      .replaceAll(' as const', '');
+    const make = new Function('env',
+      'const {getCompanyExternalAdCampaigns,getCompanyIntegration,getCompanyById,isGlobalEmergencyStopActive,fetch,AbortSignal}=env;\n' +
+      code + '\nreturn {isFreshAdEvidence,executeVerifiedMetaCampaignStatusChange};');
+    const stamp = new Date().toISOString();
+    const base = { company_id: 'c1', approval_status: 'approved',
+      payload: { adjustmentType: 'status_change', status: 'PAUSED', expectedStatus: 'ACTIVE',
+        externalCampaignId: '123', adCampaignId: 'ext1', evidenceFetchedAt: stamp },
+      source_evidence: { source: 'meta_ads', evidence_ids: ['ext1'], timestamp: stamp } };
+    const ad = { company_id: 'c1', provider: 'meta_ads', id: 'ext1', external_campaign_id: '123', fetched_at: stamp, status: 'ACTIVE' };
+    const setup = (opts: any = {}) => {
+      const calls: any[] = [];
+      let reads = 0;
+      const adapter = make({
+        getCompanyExternalAdCampaigns: async () => opts.ads ?? [ad],
+        getCompanyIntegration: async () => opts.missing ? null : { credentials: { accessToken: 'fixture', adAccountId: 'act_42' } },
+        getCompanyById: async () => ({ autopilot_enabled: !opts.paused }),
+        isGlobalEmergencyStopActive: () => !!opts.emergency, AbortSignal,
+        fetch: async (url: string, options: any) => {
+          calls.push({ url, options });
+          if (options.method === 'POST') return { ok: !opts.writeFail, json: async () => opts.ambiguous ? { id: '123' } : { success: true } };
+          reads++;
+          return { ok: true, json: async () => ({ id: '123', account_id: opts.foreign ? '99' : '42',
+            status: reads === 1 ? (opts.changed ? 'PAUSED' : 'ACTIVE') : (opts.notApplied ? 'ACTIVE' : 'PAUSED') }) };
+        },
+      });
+      return { ...adapter, calls, run: (patch: any = {}) => adapter.executeVerifiedMetaCampaignStatusChange({ ...base, ...patch }) };
+    };
+    let t = setup();
+    const result = await t.run();
+    assert.equal(result.status, 'EXECUTED');
+    assert.equal(result.providerResponse.confirmedStatus, 'PAUSED');
+    assert.deepEqual(t.calls.map(c => c.options.method), ['GET','POST','GET']);
+    assert.ok(t.calls.every(c => c.options.headers.Authorization === 'Bearer fixture' && c.options.redirect === 'error' && !c.url.includes('fixture')));
+    assert.deepEqual(JSON.parse(t.calls[1].options.body), { status: 'PAUSED' });
+    for (const patch of [
+      { approval_status: 'auto_approved' },
+      { payload: { ...base.payload, adjustmentType: 'budget_reallocation' } },
+      { payload: { ...base.payload, status: 'ACTIVE' } },
+      { payload: { ...base.payload, externalCampaignId: 'act_42' } },
+      { payload: { ...base.payload, evidenceFetchedAt: '2000-01-01' } },
+      { source_evidence: null },
+      { source_evidence: { ...base.source_evidence, evidence_ids: ['other'] } },
+    ]) {
+      t = setup();
+      assert.equal((await t.run(patch)).status, 'BLOCKED');
+      assert.equal(t.calls.length, 0);
+    }
+    for (const opts of [{ ads: [{ ...ad, company_id: 'c2' }] }, { ads: [{ ...ad, fetched_at: 'different' }] }, { missing: true }]) {
+      t = setup(opts);
+      assert.equal((await t.run()).status, 'BLOCKED');
+      assert.equal(t.calls.length, 0);
+    }
+    t = setup({ changed: true });
+    assert.equal((await t.run()).status, 'BLOCKED');
+    assert.equal(t.calls.length, 1);
+    t = setup({ foreign: true });
+    await assert.rejects(() => t.run(), /OWNERSHIP_UNCONFIRMED/);
+    assert.equal(t.calls.length, 1);
+    for (const opts of [{ paused: true }, { emergency: true }]) {
+      t = setup(opts);
+      assert.equal((await t.run()).code, 'BLOCKED_KILL_SWITCH');
+      assert.equal(t.calls.length, 1);
+    }
+    for (const [opts, error] of [
+      [{ writeFail: true }, /WRITE_UNCONFIRMED/],
+      [{ ambiguous: true }, /WRITE_UNCONFIRMED/],
+      [{ notApplied: true }, /STATUS_UNCONFIRMED/],
+    ] as const) {
+      t = setup(opts);
+      await assert.rejects(() => t.run(), error);
+    }
+    assert.equal(t.isFreshAdEvidence(stamp, Date.parse(stamp) + 86400000), true);
+    assert.equal(t.isFreshAdEvidence(stamp, Date.parse(stamp) + 86400001), false);
+    assert.equal(t.isFreshAdEvidence(stamp, Date.parse(stamp) - 1), false);
+    assert.ok(source.includes('ad.conversions === 0 && isFreshAdEvidence(ad.fetched_at)'));
+    assert.ok(source.includes("execution_state: 'executing' as const"));
+    assert.ok(!source.includes('process.env.META_ADS_ACCESS_TOKEN'));
+  });
+
   await runTest('Ad snapshot commits preserve prior data on failure and reject stale writers', async () => {
     const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
     const start = source.indexOf('export async function commitExternalAdCampaignSnapshot(');
@@ -1878,8 +1966,9 @@ async function main() {
 
   console.log('\n--- 6. Canonical Table & Index Registry Verification ---');
 
-  await runTest('CANONICAL_REQUIRED_TABLES contains exactly 29 tables including schema_migrations_lock and job_queue', async () => {
-    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 29);
+  await runTest('CANONICAL_REQUIRED_TABLES includes durable provider watermark schema', async () => {
+    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 30);
+    assert(CANONICAL_REQUIRED_TABLES.includes('external_ad_sync_watermarks'));
     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations'));
     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations_lock'));
     assert(CANONICAL_REQUIRED_TABLES.includes('system_settings'));
