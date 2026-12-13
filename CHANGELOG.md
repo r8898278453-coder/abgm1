@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] — 2026-12-14 IST — Campaign binding transactions
+
+- Serialize linked content creation and campaign deletion using the same parent row lock; fail closed on invalid campaign binding or unconfirmed database writes (360a4ee).
+- Report binding conflict and unconfirmed content saves through the API (548df57).
+- Add persistence-boundary regression tests (87aa4ad). Ten isolated mocked/in-memory checks passed; real MySQL concurrency and full acceptance pending.
+
 ## [Unreleased] — 2026-12-14 IST — Campaign lifecycle checkpoint
 
 - Defer new linked publishing attempts unless the tenant-owned campaign is active; retain read-only reconciliation (d078c88).
