@@ -405,3 +405,46 @@ assert.ok(demoSummary.summary.includes('not verified live production numbers'));
 assert.ok(!demoSummary.keyTakeaways.some(t => t.includes('Custom domain DNS') && t.includes('Status: VERIFIED')));
 assert.ok(prompt.includes('"evidenceIds"'));
 console.log('AI evidence selection boundary regression passed.');
+
+// Publishing state must agree with tenant receipts and valid upcoming schedules.
+const contentProfile = { id: 'content-c1' };
+const contentPosts = [
+  { id: 'complete', company_id: 'content-c1', status: 'published', platforms: ['google', 'instagram'] },
+  { id: 'partial', company_id: 'content-c1', status: 'published', platforms: ['google', 'instagram'] },
+  { id: 'legacy', company_id: 'content-c1', status: 'published', platforms: ['google'] },
+  { id: 'future', company_id: 'content-c1', status: 'scheduled', platforms: ['google'] },
+  { id: 'expired', company_id: 'content-c1', status: 'scheduled', platforms: ['google'] },
+  { id: 'draft', company_id: 'content-c1', status: 'draft', platforms: ['google'] },
+  { id: 'foreign', company_id: 'foreign', status: 'published', platforms: ['google'] },
+];
+const receipt = { company_id: 'content-c1', post_id: 'complete', platform: 'google', status: 'PUBLISHED', provider_post_id: 'g1', published_at: '2026-12-14T00:00:00Z' };
+const contentRecords = [receipt, { ...receipt, platform: 'instagram', provider_post_id: 'i1' },
+  { ...receipt, post_id: 'partial' }, { ...receipt, post_id: 'legacy', provider_post_id: '' },
+  { ...receipt, post_id: 'foreign', company_id: 'foreign' }];
+const contentInput = { businessProfile: contentProfile, publishingRecords: contentRecords,
+  upcomingScheduledPostIds: ['future', 'draft', 'foreign'], overrideTimestamp: cutoff };
+const contentScore = calculateGrowthIntelligenceScore({ ...contentInput, contentPosts });
+const contentEvidence = buildStructuredEvidence({ ...contentInput, posts: contentPosts });
+assert.equal(contentScore.breakdown.content, 14);
+const contentTelemetry = contentScore.telemetry.find(t => t.pillarKey === 'content')?.inputValues;
+assert.equal(contentTelemetry?.publishedCount, 1);
+assert.equal(contentTelemetry?.scheduledCount, 1);
+assert.equal(contentTelemetry?.unconfirmedPublishedCount, 2);
+assert.equal(contentTelemetry?.totalPosts, 6);
+assert.equal(contentEvidence.find(e => e.evidenceId === 'ev_content_published_posts')?.value, 1);
+assert.equal(contentEvidence.find(e => e.evidenceId === 'ev_content_scheduled_posts')?.value, 1);
+for (const invalid of [
+  { ...receipt, company_id: 'foreign' }, { ...receipt, status: 'UNKNOWN' },
+  { ...receipt, published_at: '2027-01-01' }, { ...receipt, provider_post_id: '' },
+  { ...receipt, published_at: null },
+]) {
+  const result = calculateGrowthIntelligenceScore({ ...contentInput, contentPosts: [contentPosts[0]],
+    publishingRecords: [invalid, contentRecords[1]], upcomingScheduledPostIds: [] });
+  assert.equal(result.breakdown.content, null);
+}
+assert.equal(calculateGrowthIntelligenceScore({ ...contentInput, contentPosts: [contentPosts[0], contentPosts[0]] }).breakdown.content, null);
+assert.equal(calculateGrowthIntelligenceScore({ ...contentInput, contentPosts: [contentPosts[5]] }).breakdown.content, null);
+assert.equal(calculateGrowthIntelligenceScore({ ...contentInput, contentPosts, publishingRecords: undefined }).breakdown.content, null);
+assert.equal(buildStructuredEvidence({ ...contentInput, posts: contentPosts, publishingRecords: undefined })
+  .find(e => e.evidenceId === 'ev_content_published_posts')?.status, 'UNAVAILABLE');
+console.log('Shared publishing evidence regression passed.');
