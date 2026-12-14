@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Atomic autonomous recommendation/action persistence (acceptance pending)
+
+- Added createAutonomousRecommendationPair in server/db.ts (0b858b7). A tenant company row lock serializes participating recommendation writers; the transaction checks autopilot state and all non-rejected actions of the relevant type without the UI pagination limit, then inserts the linked recommendation and action together. Both affected-row counts must be confirmed before commit. Errors roll back and release the connection. Non-production in-memory paired creation performs its duplicate check and writes without an intervening await.
+- All four existing autonomous cycle triggers now use the paired repository operation (2f6304e). Counts include only successfully created pairs. Canonical subject normalization supports reviews, leads, keywords and ad campaigns; medium/high-risk and WhatsApp/ad actions require explicit approval.
+- Permanent regression commit da7a056: executed 48/48 isolated persistence assertions (mocked SQL transaction order, old duplicate, disabled autopilot, rollback on failed write, approval and in-memory concurrent invocation) and 22/22 existing recommendation engine assertions with mocked dependencies and extracted committed TypeScript logic. Total 70/70 assertions, not independent end-to-end tests.
+- Scope: concurrent writers using the new pair method; legacy standalone creation methods remain available and do not participate in this lock protocol. No repair of pre-existing orphan recommendations, cooldown policy or live dispatch attempted. SQL behavior has not been verified with real MySQL concurrent connections; full imported suites, TypeScript build, browser and provider acceptance remain pending.
+- Existing GAP-AUTONOMOUS-GOV and GAP-PHASE3-REAL-EXEC updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Autonomous recommendation evidence (acceptance pending)
 
 - Autonomous recommendation cycle now uses shared provider-rank evidence filtering and excludes foreign review records. Observation count is described as eligible recorded observations, not universally verified provider telemetry. Invalid or absent review ratings are explicitly unavailable, review wording distinguishes recorded from provider-verified records, and unknown provenance or unavailable/low ratings require human approval. Neutral SEO promotional copy avoids unsupported superiority claims (e867a38).
