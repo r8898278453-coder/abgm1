@@ -58,6 +58,36 @@ export interface GrowthScoreInputs {
   overrideTimestamp?: string;
 }
 
+// Shared evidence rules for score and executive-summary calculations.
+export function readReviewMetricEvidence(records: any[]) {
+  const reviews = records.filter(r => r && typeof r === 'object');
+  const rated = reviews.filter(r => typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating >= 1 && r.rating <= 5);
+  const verified = reviews.length > 0 && reviews.every(r =>
+    ['GOOGLE_VERIFIED', 'FACEBOOK_VERIFIED', 'OTHER_PROVIDER_VERIFIED'].includes(r.provenance_status || r.provenanceStatus));
+  const replied = reviews.filter(r => {
+    const source = String(r.source || '').toLowerCase();
+    const provenance = r.provenance_status || r.provenanceStatus;
+    const status = r.reply_status || r.replyStatus;
+    if (r.replied !== true && r.replied !== 1) return false;
+    if (source === 'google' || source === 'google_verified' || provenance === 'GOOGLE_VERIFIED') {
+      return ['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
+    }
+    return ['manual', 'user_entered'].includes(source) && status !== 'FAILED';
+  });
+  return { reviews, rated, verified, replied,
+    averageRating: rated.length ? rated.reduce((sum, r) => sum + r.rating, 0) / rated.length : null };
+}
+
+export function readRankMetricEvidence(records: any[], companyId?: string, observedAt?: string) {
+  const cutoff = observedAt ? Date.parse(observedAt) : Date.now();
+  return records.filter(r => r && ['LIVE', 'VERIFIED'].includes(r.status) &&
+    ['dataforseo', 'dataforseo local serp api', 'serpapi', 'serpapi google maps serp'].includes(String(r.provider || '').trim().toLowerCase()) &&
+    Number.isInteger(r.position) && r.position > 0 &&
+    Number.isFinite(Date.parse(r.timestamp)) && Date.parse(r.timestamp) <= cutoff &&
+    (!companyId || ((r.company_id || r.companyId) === companyId &&
+      (!r.company_id || r.company_id === companyId) && (!r.companyId || r.companyId === companyId))));
+}
+
 /**
  * Centralized Growth Intelligence Score Engine
  * Pure deterministic calculation based strictly on verified and calculated signals.
@@ -71,7 +101,7 @@ export function calculateGrowthIntelligenceScore(
 
   // 1. Google Business Profile Health
   const profile = inputs.businessProfile;
-  const hasPlaceId = Boolean(profile?.connectedAccounts?.googleBusiness || profile?.address);
+  const hasPlaceId = Boolean(profile?.connectedAccounts?.googleBusiness);
   const isGoogleConnected = Boolean(profile?.connectedAccounts?.googleBusiness);
   const hasAddress = Boolean(profile?.address && profile.address.trim().length > 3);
   const hasPhone = Boolean(profile?.phone && profile.phone.trim().length > 5);
@@ -121,17 +151,8 @@ export function calculateGrowthIntelligenceScore(
   });
 
   // 2. Local SEO & Map Pack
-  const rankObs = inputs.rankObservations || [];
-  const keywordRanks = inputs.keywordRanks || [];
-  const primaryRank = typeof inputs.rankPosition === 'number' ? inputs.rankPosition : null;
-
-  const validObsPositions = rankObs
-    .map((o) => o.position)
-    .filter((p): p is number => typeof p === 'number' && p > 0);
-
-  const validKwPositions = keywordRanks
-    .map((k) => k.rank)
-    .filter((p): p is number => typeof p === 'number' && p > 0);
+  const rankObs = readRankMetricEvidence(inputs.rankObservations || [], profile?.id, nowIso);
+  const validObsPositions = rankObs.map(o => o.position);
 
   let localSeoScore: number | null = null;
   let localSeoStatus: PillarScoreTelemetry['status'] = 'UNAVAILABLE';
@@ -142,13 +163,6 @@ export function calculateGrowthIntelligenceScore(
   if (validObsPositions.length > 0) {
     avgRank =
       validObsPositions.reduce((sum, val) => sum + val, 0) / validObsPositions.length;
-    localSeoStatus = 'LIVE';
-  } else if (validKwPositions.length > 0) {
-    avgRank =
-      validKwPositions.reduce((sum, val) => sum + val, 0) / validKwPositions.length;
-    localSeoStatus = 'VERIFIED';
-  } else if (primaryRank !== null && primaryRank > 0) {
-    avgRank = primaryRank;
     localSeoStatus = 'VERIFIED';
   }
 
@@ -172,25 +186,23 @@ export function calculateGrowthIntelligenceScore(
     score: localSeoScore,
     status: localSeoStatus,
     inputValues: {
-      primaryRank,
       gridObservationCount: validObsPositions.length,
-      keywordCount: validKwPositions.length,
       calculatedAverageRank: avgRank !== null ? Number(avgRank.toFixed(2)) : null,
     },
     formula: localSeoFormula,
-    source: validObsPositions.length > 0 ? 'Local SEO Geo-Radar (3x3 Scan)' : 'Keyword Rank Tracker',
+    source: 'Stored Local SEO Geo-Radar Observations',
     timestamp: nowIso,
     notes:
       localSeoScore === null
-        ? 'No 3x3 rank observations or keyword positions recorded in database'
+        ? 'No qualifying provider rank observations recorded in database'
         : undefined,
   });
 
   // 3. Reviews & Reputation
-  const reviews = inputs.reviews || [];
+  const reviewMetrics = readReviewMetricEvidence(inputs.reviews || []);
+  const reviews = reviewMetrics.reviews;
   const totalReviews = reviews.length;
-  const ratingSum = reviews.reduce((sum, r) => sum + (Number(r.rating) || 0), 0);
-  const avgRating = totalReviews > 0 ? ratingSum / totalReviews : null;
+  const avgRating = reviewMetrics.averageRating;
 
   let reviewsScore: number | null = null;
   let reviewsStatus: PillarScoreTelemetry['status'] = 'UNAVAILABLE';
@@ -201,7 +213,7 @@ export function calculateGrowthIntelligenceScore(
     const ratingComponent = (Math.min(5, Math.max(1, avgRating)) / 5.0) * 60;
     const volumeComponent = (Math.min(50, totalReviews) / 50.0) * 40;
     reviewsScore = Math.min(100, Math.max(0, Math.round(ratingComponent + volumeComponent)));
-    reviewsStatus = 'VERIFIED';
+    reviewsStatus = reviewMetrics.verified ? 'VERIFIED' : 'USER_ENTERED';
   }
 
   telemetry.push({
@@ -211,18 +223,19 @@ export function calculateGrowthIntelligenceScore(
     status: reviewsStatus,
     inputValues: {
       totalReviews,
+      ratedReviewCount: reviewMetrics.rated.length,
       averageRating: avgRating !== null ? Number(avgRating.toFixed(2)) : null,
-      fiveStarCount: reviews.filter((r) => r.rating >= 5).length,
+      fiveStarCount: reviewMetrics.rated.filter(r => r.rating === 5).length,
     },
     formula: reviewsFormula,
-    source: isGoogleConnected ? 'Google Places API' : 'MySQL Reviews Database',
+    source: 'MySQL Reviews Database',
     timestamp: nowIso,
     notes:
-      reviewsScore === null ? 'No customer reviews recorded in database' : undefined,
+      reviewsScore === null ? 'No valid recorded ratings available' : undefined,
   });
 
   // 4. Customer Engagement & Review Response Rate
-  const repliedReviews = reviews.filter((r) => r.replied || (r.replyText && r.replyText.trim().length > 0));
+  const repliedReviews = reviewMetrics.replied;
   const unrepliedReviews = totalReviews - repliedReviews.length;
 
   let customerEngagementScore: number | null = null;
