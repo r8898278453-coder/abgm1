@@ -934,9 +934,9 @@ app.put('/api/companies/:id/data', async (req, res) => {
 
 // Canonical intelligence evidence: read failures must not masquerade as empty records.
 async function readCompanyIntelligenceEvidence(id: string, company: DbCompany) {
-  const [rawPayload, activeReviews, activePosts, activeLeads, domains, latestObs, integrations] = await Promise.all([
+  const [rawPayload, activeReviews, activePosts, activeLeads, domains, latestObs, integrations, externalAdCampaigns] = await Promise.all([
     getCompanyDataPayload(id), getCompanyReviews(id), getCompanyPosts(id), getAllLeads(id),
-    getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id),
+    getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id), getExternalAdCampaigns(id),
   ]);
   const payload: any = rawPayload || {};
   const googlePlacesVerified = Boolean(company.google_place_id && integrations.some(i =>
@@ -951,7 +951,7 @@ async function readCompanyIntelligenceEvidence(id: string, company: DbCompany) {
     website: company.website || payload.business?.website || '',
     connectedAccounts: { ...(payload.business?.connectedAccounts || {}), googleBusiness: googlePlacesVerified },
   };
-  return { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified };
+  return { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns };
 }
 
 // Retrieve centralized calculated growth score with full formula telemetry and data classification
@@ -975,7 +975,7 @@ app.get('/api/companies/:id/growth-score', async (req, res) => {
       return;
     }
 
-    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified } =
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns } =
       await readCompanyIntelligenceEvidence(id, company);
 
     const result = calculateGrowthIntelligenceScore({
@@ -986,6 +986,7 @@ app.get('/api/companies/:id/growth-score', async (req, res) => {
       contentPosts: activePosts,
       leads: activeLeads,
       campaigns: payload.campaigns || [],
+      externalAdCampaigns,
       auditItems: payload.audit_items || [],
       customDomainVerified: isDomainVerified,
       rankPosition: company.rank_position,
@@ -1030,7 +1031,7 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
       return;
     }
 
-    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified } =
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns } =
       await readCompanyIntelligenceEvidence(id, company);
 
     const result = calculateGrowthIntelligenceScore({
@@ -1041,6 +1042,7 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
       contentPosts: activePosts,
       leads: activeLeads,
       campaigns: payload.campaigns || [],
+      externalAdCampaigns,
       auditItems: payload.audit_items || [],
       customDomainVerified: isDomainVerified,
       rankPosition: company.rank_position,
@@ -1089,7 +1091,7 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       return;
     }
 
-    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified } =
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns } =
       await readCompanyIntelligenceEvidence(id, company);
     const latestCompetitors = await getLatestCompetitorObservations(id);
 
@@ -1101,6 +1103,7 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       contentPosts: activePosts,
       leads: activeLeads,
       campaigns: payload.campaigns || [],
+      externalAdCampaigns,
       auditItems: payload.audit_items || [],
       customDomainVerified: isDomainVerified,
       rankPosition: company.rank_position,
