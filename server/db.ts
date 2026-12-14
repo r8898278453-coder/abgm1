@@ -5338,6 +5338,86 @@ export async function getCompetitorHistoricalBaseline(
 
 // ---------------- AUTONOMOUS GOVERNANCE & EXECUTION QUERIES ---------------- //
 
+// Canonical subject identity for recommendation-cycle actions, including legacy payloads.
+export function autonomousRecommendationSubject(type: string, payload: any): string | null {
+  const value = type === 'review_reply' ? payload?.reviewId :
+    type === 'send_whatsapp' ? payload?.leadId :
+    type === 'publish_post' ? payload?.keyword :
+    type === 'adjust_campaign' ? payload?.adCampaignId : null;
+  if (typeof value !== 'string' || !value.trim()) return null;
+  return type === 'publish_post' ? value.trim().toLowerCase() : value;
+}
+
+// Atomic creation: both records persist or neither does. The tenant row serializes
+// concurrent recommendation-cycle writers, including those on different workers.
+export async function createAutonomousRecommendationPair(
+  input: Omit<DbAutonomousRecommendation, 'id' | 'created_at'>
+): Promise<{ recommendation: DbAutonomousRecommendation; action: DbAutonomousAction } | null> {
+  const companyId = input.company_id;
+  const subject = autonomousRecommendationSubject(input.action_type, input.action_payload);
+  if (!companyId || !subject || !Array.isArray(input.evidence_ids) || !input.evidence_ids.length ||
+      input.status !== 'pending') throw new Error('INVALID_AUTONOMOUS_RECOMMENDATION');
+  if ((input.risk !== 'low' || ['send_whatsapp', 'adjust_campaign'].includes(input.action_type)) &&
+      input.approval_requirement !== 'required') throw new Error('AUTONOMOUS_APPROVAL_REQUIRED');
+  const now = new Date().toISOString();
+  const recommendation: DbAutonomousRecommendation = {
+    ...input, id: 'rec_' + crypto.randomUUID().replace(/-/g, ''), created_at: now,
+  };
+  const action: DbAutonomousAction = {
+    id: 'act_' + crypto.randomUUID().replace(/-/g, ''), company_id: companyId,
+    recommendation_id: recommendation.id, action_type: recommendation.action_type,
+    payload: recommendation.action_payload,
+    source_evidence: { evidence_ids: recommendation.evidence_ids, source: recommendation.source,
+      observation: recommendation.observation, timestamp: recommendation.timestamp },
+    approval_status: recommendation.approval_requirement === 'auto' ? 'auto_approved' : 'pending_approval',
+    execution_state: 'idle', verification_state: 'unverified', created_at: now,
+  };
+  const duplicate = (rows: any[]) => rows.some(r => r.company_id === companyId &&
+    r.action_type === input.action_type && r.approval_status !== 'rejected' &&
+    autonomousRecommendationSubject(r.action_type, typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload) === subject);
+  const db = await getDbPool();
+  if (db) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [companies]: any = await conn.query(
+        'SELECT id, autopilot_enabled FROM companies WHERE id = ? FOR UPDATE', [companyId]);
+      if (!Array.isArray(companies)) throw new Error('INVALID_AUTONOMOUS_COMPANY_QUERY');
+      if (companies.length !== 1 || !companies[0].autopilot_enabled) { await conn.rollback(); return null; }
+      // No UI pagination limit here: old or uncertain actions must still suppress duplicates.
+      const [rows]: any = await conn.query(
+        "SELECT company_id, action_type, approval_status, payload FROM autonomous_actions WHERE company_id = ? AND action_type = ? AND approval_status <> 'rejected' FOR UPDATE",
+        [companyId, input.action_type]);
+      if (!Array.isArray(rows)) throw new Error('INVALID_AUTONOMOUS_ACTION_QUERY');
+      if (duplicate(rows)) { await conn.rollback(); return null; }
+      const [recWrite] = await conn.query<mysql.ResultSetHeader>(
+        'INSERT INTO autonomous_recommendations (id, company_id, observation, evidence_ids, source, timestamp, recommended_action, action_type, action_payload, affected_metric, confidence, risk, approval_requirement, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [recommendation.id, companyId, recommendation.observation, JSON.stringify(recommendation.evidence_ids),
+          recommendation.source, recommendation.timestamp, recommendation.recommended_action, recommendation.action_type,
+          JSON.stringify(recommendation.action_payload), recommendation.affected_metric, recommendation.confidence,
+          recommendation.risk, recommendation.approval_requirement, recommendation.status, now]);
+      if (recWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_RECOMMENDATION_WRITE_UNCONFIRMED');
+      const [actionWrite] = await conn.query<mysql.ResultSetHeader>(
+        'INSERT INTO autonomous_actions (id, company_id, recommendation_id, action_type, payload, source_evidence, approval_status, execution_state, verification_state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [action.id, companyId, recommendation.id, action.action_type, JSON.stringify(action.payload),
+          JSON.stringify(action.source_evidence), action.approval_status, action.execution_state, action.verification_state, now]);
+      if (actionWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_ACTION_WRITE_UNCONFIRMED');
+      await conn.commit();
+      return { recommendation, action };
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally { conn.release(); }
+  }
+  assertNotProductionFallback('createAutonomousRecommendationPair');
+  // No await between the in-memory duplicate check and the paired writes.
+  if (!inMemoryCompanies.some(c => c.id === companyId && c.autopilot_enabled) ||
+      duplicate(inMemoryAutonomousActions)) return null;
+  inMemoryAutonomousRecommendations.unshift(recommendation);
+  inMemoryAutonomousActions.unshift(action);
+  return { recommendation, action };
+}
+
 export async function createAutonomousRecommendation(
   rec: Omit<DbAutonomousRecommendation, 'id' | 'created_at'> & { id?: string }
 ): Promise<DbAutonomousRecommendation> {
