@@ -1,5 +1,15 @@
 # Gap Register
 
+## Autonomous frontend execution and safety controls — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUTONOMOUS-GOV | 707258d, 6c0ccd6: separate decisions and dispatch, confirmed safety state and emergency stop access | 38/38 isolated handler assertions passed; browser/provider acceptance pending |
+| GAP-AUTONOMOUS-SYNC | 6c0ccd6, cc42464: tenant validation, refresh generation, explicit unconfirmed finalization response | 22/22 isolated refresh/API-source assertions passed; full acceptance pending |
+| GAP-P2-E2E-SYNC | 49cd548, 4010928: permanent regression coverage for stale and failed refresh and uncertain dispatch | Imported suites and browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Blocked-action retry/reconciliation workflow not implemented, and view-local uncertainty flags do not survive remount. No original task closure claimed.
+
 ## Atomic autonomous execution finalization — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
