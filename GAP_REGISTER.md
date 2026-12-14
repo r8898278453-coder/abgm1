@@ -1,5 +1,14 @@
 # Gap Register
 
+## Website and campaign metric evidence — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | da783bb, 4377e46: website audit evidence and stored external ad conversion metrics replace unsupported scoring inputs | 88/88 isolated engine assertions, 158/158 mocked reader assertions passed; full build/DB acceptance pending |
+| GAP-P0-TRUTH | da7fad8, 2b60a7d, bfc4c3a, a766a2b: permanent regression and fixture updates for missing telemetry, duplicate/foreign observations, invalid URLs and verified audit status | Full imported suites and real browser/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. URL fixture shim used for isolated engine checks. No comparable ad reporting-window or live retrieval guarantee; no original task closure claimed.
+
 ## Executive Summary output authority — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
