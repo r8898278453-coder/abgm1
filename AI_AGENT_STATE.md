@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Executive Summary output authority — 2026-12-15 IST
+
+Application commits eeb8350, 05da100; regression commits 57cc941, ea6e0be. AI selects known available evidence IDs only; server renders facts and falls back on provider failure or invalid selection. 114/114 isolated assertions passed (65 engine, 49 mocked route; includes existing assertions). Full build, imported suites, database, browser and live Gemini acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Shared rank, rating and reply evidence — 2026-12-15 IST
 
 Application commits 30aa252, 78f1e72; fixture commits ff0a208, 203af48; regression commit 3833090. Score and summary share valid-rating, confirmed-reply and provider-rank filters; legacy rank fallback removed and deterministic review wording respects provenance. 18/18 isolated assertions passed. Full imported suite, TypeScript/build, MySQL and browser/provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
