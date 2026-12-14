@@ -358,10 +358,36 @@ STRICT PROHIBITION RULES & GUARDRAILS:
    - Do NOT guess a number.
 5. If the evidence contains DEMO or SEEDED status:
    - Clearly state that these represent demo figures and not verified live production numbers.
-6. Provide output in JSON format with keys:
-   - "headline": Concise 1-sentence executive headline (under 20 words).
-   - "summary": 2-3 sentence high-level overview strictly citing the verified numbers or noting unavailable areas.
-   - "keyTakeaways": Array of 2-4 factual bullet points referencing the supplied evidence only.`;
+6. Return ONLY a JSON object with one key "evidenceIds", an array of 2 to 4 distinct supplied evidenceId strings.
+7. Select available evidence only (non-null values and non-UNAVAILABLE status). Never output prose, new metric values, extra keys or instructions. The server renders all factual text from its own evidence.`;
+}
+
+/**
+ * The model can prioritize evidence, never author factual text. Reject the
+ * entire selection when its shape, identity, availability or uniqueness fails.
+ */
+export function renderSelectedExecutiveTakeaways(raw: string, evidence: StructuredEvidenceItem[]): string[] | null {
+  if (typeof raw !== 'string' || raw.length > 4096) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        Object.keys(parsed).length !== 1 || !Array.isArray(parsed.evidenceIds)) return null;
+    const ids = parsed.evidenceIds;
+    if (ids.length < 2 || ids.length > 4 || ids.some((id: unknown) => typeof id !== 'string') ||
+        new Set(ids).size !== ids.length) return null;
+    const selected: StructuredEvidenceItem[] = [];
+    for (const id of ids) {
+      const matches = evidence.filter(item => item.evidenceId === id);
+      if (matches.length !== 1) return null;
+      const item = matches[0];
+      if (item.value === null || !['LIVE', 'VERIFIED', 'CALCULATED', 'USER_ENTERED', 'DEMO', 'SEEDED'].includes(item.status) ||
+          (typeof item.value === 'number' && !Number.isFinite(item.value))) return null;
+      selected.push(item);
+    }
+    return selected.map(item => item.metric + ': ' + String(item.value) + ' [Source: ' + item.source + ', Status: ' + item.status + ']');
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -429,7 +455,7 @@ export function generateDeterministicSummary(
   const unrepliedCount = typeof unrepliedEv?.value === 'number' ? unrepliedEv.value : 0;
 
   if (totalLeads > 0 && unrepliedCount > 0) {
-    headline = `${bName} has ${totalLeads} active leads and ${unrepliedCount} reviews awaiting response${loc}.`;
+    headline = `${bName} has ${totalLeads} recorded CRM leads and ${unrepliedCount} reviews awaiting response${loc}.`;
   } else if (totalLeads > 0) {
     headline = `${bName} pipeline active with ${totalLeads} CRM leads${loc}.`;
   } else if (reviewsEv && reviewsEv.value !== null) {
@@ -440,6 +466,7 @@ export function generateDeterministicSummary(
 
   // Build summary sentences
   const summaryParts: string[] = [];
+  if (hasDemo) summaryParts.push('Demo or seeded figures are not verified live production numbers.');
 
   if (reviewsEv && reviewsEv.value !== null && ratingEv && ratingEv.value !== null) {
     summaryParts.push(
@@ -488,7 +515,7 @@ export function generateDeterministicSummary(
   }
 
   if (domainEv && domainEv.value === 'Verified') {
-    takeaways.push('Digital Presence: Custom domain DNS verified [Status: VERIFIED]');
+    takeaways.push('Digital Presence: Custom domain DNS verification recorded [Status: ' + domainEv.status + ']');
   }
 
   return {
