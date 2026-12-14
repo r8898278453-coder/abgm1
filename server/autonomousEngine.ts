@@ -530,6 +530,17 @@ export interface ExecutionResult {
  * 7. Provider Availability Check
  * 8. Audit Logging & Real Verification
  */
+// Only explicitly recorded pre-dispatch configuration blocks can be retried.
+// Never infer safety from a legacy error string or a blocked state alone.
+export function canRetryAutonomousConfigurationBlock(action: DbAutonomousAction): boolean {
+  return action.execution_state === 'blocked' && action.verification_state === 'unavailable' &&
+    action.approval_status === 'approved' &&
+    ['send_whatsapp', 'adjust_campaign'].includes(action.action_type) &&
+    action.provider_response?.dispatchStatus === 'NOT_ATTEMPTED' &&
+    action.provider_response?.blockCode === 'BLOCKED_PROVIDER_NOT_CONFIGURED' &&
+    action.provider_response?.retryEligible === true;
+}
+
 export async function executeAutonomousAction(
   actionId: string,
   context?: {
@@ -600,7 +611,7 @@ export async function executeAutonomousAction(
   }
 
   // A failed or in-flight dispatch is not automatically replayable.
-  if (!['idle', 'queued', 'blocked'].includes(action.execution_state)) {
+  if (!['idle', 'queued'].includes(action.execution_state) && !canRetryAutonomousConfigurationBlock(action)) {
     return {
       actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
       status: 'BLOCKED', verificationState: 'unverified', code: 'ACTION_NOT_REPLAYABLE',
@@ -651,7 +662,7 @@ export async function executeAutonomousAction(
   }
 
   // Atomic compare-and-set: only one caller may acquire the execution claim.
-  const claimed = await updateAutonomousAction(actionId, { execution_state: 'executing', error: null }, action);
+  const claimed = await updateAutonomousAction(actionId, { execution_state: 'executing', error: null, provider_response: null, verification_state: 'unverified' }, action);
   if (!claimed) {
     return {
       actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
@@ -761,7 +772,12 @@ export async function executeAutonomousAction(
     } else if (action.action_type === 'send_whatsapp') {
       const result = await dispatchApprovedLeadFollowup(action);
       if (result.status === 'BLOCKED') {
-        await finalizeOutcome({ state: 'blocked', verification: 'unavailable', error: result.message });
+        await finalizeOutcome({ state: 'blocked', verification: 'unavailable', error: result.message,
+          // Both adapters return this exact code before a reservation or provider mutation.
+          providerResponse: result.code === 'BLOCKED_PROVIDER_NOT_CONFIGURED'
+            ? { dispatchStatus: 'NOT_ATTEMPTED', blockCode: result.code, retryEligible: true }
+            : { blockCode: result.code, retryEligible: false },
+        });
         return {
           actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
           status: 'BLOCKED', verificationState: 'unavailable', code: result.code, message: result.message,
@@ -872,7 +888,12 @@ export async function executeAutonomousAction(
     } else if (action.action_type === 'adjust_campaign') {
       const result = await executeVerifiedMetaCampaignStatusChange(action);
       if (result.status === 'BLOCKED') {
-        await finalizeOutcome({ state: 'blocked', verification: 'unavailable', error: result.message });
+        await finalizeOutcome({ state: 'blocked', verification: 'unavailable', error: result.message,
+          // Both adapters return this exact code before a reservation or provider mutation.
+          providerResponse: result.code === 'BLOCKED_PROVIDER_NOT_CONFIGURED'
+            ? { dispatchStatus: 'NOT_ATTEMPTED', blockCode: result.code, retryEligible: true }
+            : { blockCode: result.code, retryEligible: false },
+        });
         return {
           actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
           status: 'BLOCKED', verificationState: 'unavailable', code: result.code, message: result.message,
