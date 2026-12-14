@@ -3361,7 +3361,10 @@ app.delete('/api/integrations/:provider', async (req, res) => {
     const companyId = resolved.companyId;
 
     await deleteCompanyIntegration(companyId, provider);
-    res.json({ success: true, message: `Disconnected ${provider}` });
+    if (await getCompanyIntegration(companyId, provider)) {
+      res.status(503).json({ success: false, error: 'Integration removal could not be confirmed' }); return;
+    }
+    res.json({ success: true, companyId, provider, message: `Disconnected ${provider}` });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
   }
@@ -4050,6 +4053,8 @@ app.post('/api/campaigns/external/sync', async (req, res) => {
     const syncResult = await syncExternalAdCampaigns(resolved.companyId, provider);
     res.json({
       success: syncResult.status === 'SUCCESS',
+      companyId: resolved.companyId,
+      provider,
       syncResult,
     });
   } catch (err: any) {
@@ -6459,7 +6464,7 @@ app.delete('/api/companies/:id/domains/:domainId', async (req, res) => {
       res.status(404).json({ success: false, error: 'Domain record not found' });
       return;
     }
-    res.json({ success: true, message: 'Domain deleted successfully' });
+    res.json({ success: true, companyId, domainId, message: 'Domain deleted successfully' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to delete domain' });
   }
