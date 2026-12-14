@@ -43,6 +43,7 @@ interface CampaignsViewProps {
   companyId?: string;
   onRefreshPosts?: () => Promise<boolean>;
   onUpdateCampaigns?: (campaigns: any[]) => void;
+  onEvidenceChanged?: () => void;
   onAddNewPost?: (post: ContentPost) => void;
   onPublishPost?: (postId: string) => void;
   onVerifyPost?: (postId: string) => Promise<void>;
@@ -82,6 +83,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   onVerifyPost,
   onRefreshPosts,
   onAddNewPost,
+  onEvidenceChanged,
 }) => {
   const [verifyingPostId, setVerifyingPostId] = useState<string | null>(null);
   const verificationInFlight = useRef(false);
@@ -184,6 +186,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
     setFeedbackToast({ type: 'info', message: 'Checking provider telemetry…' });
     try {
       const res = await syncExternalAdCampaignsApi(companyId, provider);
+      if (res.success === true && res.syncResult?.status === 'SUCCESS') onEvidenceChanged?.();
       if (!current()) return;
       if (res.success === true && res.syncResult?.status === 'SUCCESS') {
         const updated = await getExternalAdCampaignsApi(companyId);
