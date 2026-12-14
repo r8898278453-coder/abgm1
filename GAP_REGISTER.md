@@ -1,5 +1,14 @@
 # Gap Register
 
+## Atomic autonomous recommendation/action persistence — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUTONOMOUS-GOV | 0b858b7, 2f6304e: tenant row lock, unpaginated subject check and atomic paired writes across four recommendation triggers | 48/48 isolated persistence and 22/22 recommendation assertions passed; real MySQL concurrency acceptance pending |
+| GAP-PHASE3-REAL-EXEC | da7a056: permanent regression for transactional rollback, historical duplicate suppression, tenant ownership and approval guards | Mocked SQL/in-memory checks passed; full build and provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Standalone legacy writers do not share the pair lock protocol; pre-existing orphan records are not repaired. No original task closure claimed.
+
 ## Autonomous recommendation evidence — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
