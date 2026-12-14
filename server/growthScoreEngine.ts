@@ -52,6 +52,7 @@ export interface GrowthScoreInputs {
   contentPosts?: (ContentPost | any)[] | null;
   leads?: (LeadItem | any)[] | null;
   campaigns?: (Campaign | any)[] | null;
+  externalAdCampaigns?: any[] | null;
   auditItems?: (AuditItem | any)[] | null;
   customDomainVerified?: boolean;
   rankPosition?: number | null;
@@ -272,29 +273,36 @@ export function calculateGrowthIntelligenceScore(
   });
 
   // 5. Website Presence & Experience
-  const hasWebsiteUrl = Boolean(profile?.website && profile.website.trim().length > 4);
+  let hasWebsiteUrl = false;
+  try {
+    const url = new URL(profile?.website || '');
+    hasWebsiteUrl = ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname);
+  } catch { /* No valid configured HTTP(S) URL. */ }
   const isWebsiteConnected = Boolean(profile?.connectedAccounts?.website);
   const isDomainVerified = Boolean(inputs.customDomainVerified);
-  const unresolvedAuditIssues = (inputs.auditItems || []).filter(
-    (a) => a.category === 'website' && !a.resolved
-  ).length;
+  const websiteAudit = (inputs.auditItems || []).filter(a =>
+    a && a.category === 'website' && profile?.id && a.id === 'aud_website_missing_' + profile.id &&
+    Number.isFinite(Date.parse(a.timestamp)) && Date.parse(a.timestamp) <= Date.parse(nowIso));
+  const confirmedWebsiteAudit = websiteAudit.length === 1 &&
+    websiteAudit[0].resolved === true && websiteAudit[0].status === 'RESOLVED' && isDomainVerified;
+  const unresolvedAuditIssues = websiteAudit.length ? websiteAudit.filter(a => !a.resolved).length : null;
 
   let websiteScore: number | null = null;
   let websiteStatus: PillarScoreTelemetry['status'] = 'UNAVAILABLE';
   const websiteFormula =
-    'clamp(0, 100, 50 + (isDomainVerified ? 30 : 0) + max(0, 20 - (unresolvedAuditIssues * 5)))';
+    'clamp(0, 100, 50 + (isDomainVerified ? 30 : 0) + (confirmedWebsiteAudit ? 20 : 0))';
 
-  if (hasWebsiteUrl || isWebsiteConnected) {
+  if (hasWebsiteUrl || isDomainVerified) {
     let score = 50;
     if (isDomainVerified) score += 30;
-    score += Math.max(0, 20 - unresolvedAuditIssues * 5);
+    if (confirmedWebsiteAudit) score += 20;
     websiteScore = Math.min(100, Math.max(0, score));
-    websiteStatus = 'VERIFIED';
+    websiteStatus = isDomainVerified ? 'CALCULATED' : 'USER_ENTERED';
   }
 
   telemetry.push({
     pillarKey: 'website',
-    metricName: 'Website Experience & Performance',
+    metricName: 'Website Presence & Verification',
     score: websiteScore,
     status: websiteStatus,
     inputValues: {
@@ -302,14 +310,15 @@ export function calculateGrowthIntelligenceScore(
       isWebsiteConnected,
       isDomainVerified,
       unresolvedAuditIssues,
+      confirmedWebsiteAudit,
     },
     formula: websiteFormula,
     source: isDomainVerified ? 'DNS Verification Gateway' : 'Business Profile Configuration',
     timestamp: nowIso,
     notes:
       websiteScore === null
-        ? 'No business website URL or connection configured'
-        : undefined,
+        ? 'No valid website URL or verified custom domain recorded'
+        : 'Configuration and stored verification only; no page speed, uptime or conversion measurement.',
   });
 
   // 6. Content Consistency & Activity
@@ -395,43 +404,64 @@ export function calculateGrowthIntelligenceScore(
       leadConversionScore === null ? 'No leads recorded in CRM pipeline' : undefined,
   });
 
-  // 8. Campaign Performance
+  // 8. Campaign Performance — internal plans are not ad telemetry.
   const campaigns = inputs.campaigns || [];
   const totalCampaigns = campaigns.length;
-  const activeCampaigns = campaigns.filter((c) => c.status === 'active').length;
-  const totalClicks = campaigns.reduce((sum, c) => sum + (c.clicks || 0), 0);
-  const campaignLeads = campaigns.reduce((sum, c) => sum + (c.leads || 0), 0);
-
-  let campaignScore: number | null = null;
-  let campaignStatus: PillarScoreTelemetry['status'] = 'UNAVAILABLE';
-  const campaignFormula =
-    'clamp(0, 100, (activeCampaigns > 0 ? 40 : 20) + min(60, round((campaignLeads / max(1, totalClicks)) * 600)))';
-
-  if (totalCampaigns > 0) {
-    const base = activeCampaigns > 0 ? 40 : 20;
-    const efficiency = Math.min(60, Math.round((campaignLeads / Math.max(1, totalClicks)) * 600));
-    campaignScore = Math.min(100, Math.max(0, base + efficiency));
-    campaignStatus = 'CALCULATED';
+  const activeCampaigns = campaigns.filter(c => c.status === 'active').length;
+  const external = (inputs.externalAdCampaigns || []).filter(c =>
+    c && profile?.id && c.company_id === profile.id &&
+    ['meta_ads', 'google_ads'].includes(c.provider) &&
+    typeof c.external_campaign_id === 'string' && c.external_campaign_id.trim().length > 0);
+  const latest = new Map<string, any>();
+  const ambiguous = new Set<string>();
+  for (const c of external) {
+    const key = JSON.stringify([c.provider, c.external_campaign_id]);
+    const stamp = Date.parse(c.fetched_at);
+    if (!Number.isFinite(stamp) || stamp > Date.parse(nowIso)) {
+      ambiguous.add(key);
+      continue;
+    }
+    const prev = latest.get(key);
+    if (!prev || stamp > Date.parse(prev.fetched_at)) latest.set(key, c);
+    else if (stamp === Date.parse(prev.fetched_at)) ambiguous.add(key);
   }
-
+  const measured = [...latest.entries()].filter(([key, c]) =>
+    !ambiguous.has(key) && ['ACTIVE', 'PAUSED', 'ARCHIVED'].includes(c.status) &&
+    c.conversion_tracking_status === 'ACTIVE' &&
+    typeof c.clicks === 'number' && Number.isFinite(c.clicks) && c.clicks > 0 &&
+    typeof c.conversions === 'number' && Number.isFinite(c.conversions) && c.conversions >= 0
+  ).map(([, c]) => c);
+  const totalClicks = measured.length ? measured.reduce((sum, c) => sum + c.clicks, 0) : null;
+  const campaignConversions = measured.length ? measured.reduce((sum, c) => sum + c.conversions, 0) : null;
+  let campaignScore: number | null = null;
+  const campaignFormula =
+    'clamp(0, 100, (measuredActiveCampaigns > 0 ? 40 : 20) + min(60, round((campaignConversions / totalClicks) * 600)))';
+  const measuredActiveCampaigns = measured.filter(c => c.status === 'ACTIVE').length;
+  if (totalClicks !== null && campaignConversions !== null && Number.isFinite(totalClicks) &&
+      Number.isFinite(campaignConversions) && totalClicks > 0) {
+    const base = measuredActiveCampaigns > 0 ? 40 : 20;
+    campaignScore = Math.min(100, base + Math.min(60, Math.round(campaignConversions / totalClicks * 600)));
+  }
   telemetry.push({
     pillarKey: 'campaignPerformance',
-    metricName: 'Campaign Marketing Performance',
+    metricName: 'Observed Ad Conversion Performance',
     score: campaignScore,
-    status: campaignStatus,
+    status: campaignScore === null ? 'UNAVAILABLE' : 'CALCULATED',
     inputValues: {
       totalCampaigns,
       activeCampaigns,
+      observedCampaignCount: latest.size,
+      measuredCampaignCount: measured.length,
+      measuredActiveCampaigns,
       totalClicks,
-      campaignLeads,
+      campaignConversions,
     },
     formula: campaignFormula,
-    source: 'Campaigns Service & Meta Ads Adapter',
+    source: 'Stored external ad campaign provider snapshots',
     timestamp: nowIso,
-    notes:
-      campaignScore === null
-        ? 'No marketing campaigns configured in workspace'
-        : undefined,
+    notes: campaignScore === null
+      ? 'No eligible click and conversion tracking evidence; internal campaign plans do not establish performance.'
+      : 'Calculated from eligible stored snapshots only; conversions are not necessarily leads or sales.',
   });
 
   // Composite Calculation across the 7 Core Pillars
