@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Atomic autonomous recommendation pairs — 2026-12-15 IST
+
+Application commits 0b858b7, 2f6304e; regression commit da7a056. Recommendation and action persistence now use a tenant row lock and single transaction across four cycle triggers, with unpaginated duplicate checking and rollback. 70/70 isolated assertions passed (48 mocked persistence, 22 recommendation). Real MySQL concurrency, full imported suites, TypeScript build, browser and provider acceptance pending. Legacy standalone writers are outside the lock protocol; no orphan repair or cooldown implemented. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Autonomous recommendation evidence — 2026-12-15 IST
 
 Application commit e867a38; regression commit 3c9cde6. Recommendation generation filters provider ranks, distinguishes recorded/verified reviews, requires approval for unknown provenance and suppresses repeated non-rejected review/keyword/ad subjects. 22/22 isolated mocked assertions passed. Full build, imported suites, DB, browser and live provider acceptance pending; deduplication is not transactional and has no repeat cooldown. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
