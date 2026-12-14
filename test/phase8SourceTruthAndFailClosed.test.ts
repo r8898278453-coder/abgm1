@@ -2713,6 +2713,41 @@ async function main() {
     }
   });
 
+  await runTest('Executive summary route preserves server facts and falls back on provider failure', async () => {
+    const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('    // Render all factual narrative on the server.');
+    const end = source.indexOf('\n  } catch (err: any)', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('selectedTakeaways: string[] | null', 'selectedTakeaways');
+    const run = new Function('env', 'const {company,evidence,isDemoMode,generateDeterministicSummary,buildEvidenceGroundedPrompt,safeGenerateContent,renderSelectedExecutiveTakeaways,res}=env;\nreturn (async()=>{' + code + '\n})();');
+    for (const mode of ['valid', 'invalid', 'empty', 'throw', 'demo', 'unavailable']) {
+      let calls = 0;
+      let validated = 0;
+      let response: any;
+      const result = { headline: 'Recorded headline', summary: 'Recorded summary', keyTakeaways: ['Fallback fact'],
+        evidence: [], overallStatus: mode === 'demo' ? 'DEMO' : mode === 'unavailable' ? 'UNAVAILABLE' : 'CALCULATED', timestamp: 'fixed' };
+      await run({
+        company: { name: 'Tenant', city: 'Mumbai' }, evidence: [], isDemoMode: mode === 'demo',
+        generateDeterministicSummary: () => result, buildEvidenceGroundedPrompt: () => 'select evidence',
+        safeGenerateContent: async () => {
+          calls++;
+          if (mode === 'throw') throw new Error('provider failed');
+          return mode === 'empty' ? null : 'provider output';
+        },
+        renderSelectedExecutiveTakeaways: () => { validated++; return mode === 'valid' ? ['Selected server fact'] : null; },
+        res: { json: (value: any) => { response = value; } },
+      });
+      assert.equal(response.success, true);
+      assert.equal(response.headline, result.headline);
+      assert.equal(response.summary, result.summary);
+      assert.equal(response.overallStatus, result.overallStatus);
+      assert.deepEqual(response.keyTakeaways, mode === 'valid' ? ['Selected server fact'] : result.keyTakeaways);
+      assert.equal(response.source, mode === 'valid' ? 'Gemini AI (Evidence Selection; Server Rendered)' : 'Deterministic Grounded Engine');
+      assert.equal(calls, ['demo', 'unavailable'].includes(mode) ? 0 : 1);
+      assert.equal(validated, ['valid', 'invalid'].includes(mode) ? 1 : 0);
+    }
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
