@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Safe configuration-block retry (acceptance pending)
+
+- Autonomous execution now permits blocked-action replay only for explicitly approved WhatsApp or Meta campaign actions with stored unavailable verification, NOT_ATTEMPTED dispatch status, BLOCKED_PROVIDER_NOT_CONFIGURED code and retryEligible=true. Both existing adapters return that code before a WhatsApp reservation or provider mutation. Other blocked outcomes, including kill-switch/reservation/eligibility blocks and legacy rows without evidence, remain non-replayable. A fresh execution claim clears old provider response and verification (3d02795).
+- AutonomousEngineView mirrors the same eligibility checks and renders Retry after configuration only with confirmed tenant/safety state and no busy or uncertain action. Existing manual approval, kill switch, rate limit and compare-and-set execution gates remain in place (e018bc7).
+- Permanent regression 25498d8: executed 82/82 isolated assertions against extracted committed engine/UI code with TypeScript annotations removed and mocked state, dispatch and persistence dependencies. Covers marker validation, tenant/safety controls, legacy replay rejection and configuration-block persistence for both adapters. Not independent E2E tests.
+- No automatic retries, reservation release, historical record migration or provider reconciliation introduced. Existing failed/executing actions remain non-replayable. Git ls-remote attempted locally and failed with DNS resolution for github.com; GitHub Actions push runs for starting checkpoint ee598fc returned empty. Full imported suites, TypeScript build, real MySQL, browser and live provider acceptance remain pending.
+- Existing GAP-AUTONOMOUS-GOV, GAP-AUTONOMOUS-SYNC and GAP-PHASE3-REAL-EXEC updated. Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). No original task closure claimed.
+
 ## 2026-12-15 IST — Autonomous frontend execution and safety controls (acceptance pending)
 
 - AutonomousEngineView separates approval/rejection from execution. Approved and auto-approved idle/queued actions can be explicitly executed only with confirmed tenant action and safety reads, no in-flight action/switch and enabled autopilot. Legacy status aliases no longer authorize decisions or verified success. Failed, executing and non-rejected blocked actions display reconciliation guidance instead of a replay control (707258d).
