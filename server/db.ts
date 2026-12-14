@@ -2611,15 +2611,14 @@ export async function deleteReview(reviewId: string, companyId?: string): Promis
   try {
     const db = await getDbPool();
     if (db) {
-      if (companyId) {
-        await db.query('DELETE FROM reviews WHERE id = ? AND company_id = ?', [reviewId, companyId]);
-      } else {
-        await db.query('DELETE FROM reviews WHERE id = ?', [reviewId]);
-      }
-      return true;
+      const [write] = companyId
+        ? await db.query<mysql.ResultSetHeader>('DELETE FROM reviews WHERE id = ? AND company_id = ?', [reviewId, companyId])
+        : await db.query<mysql.ResultSetHeader>('DELETE FROM reviews WHERE id = ?', [reviewId]);
+      return write.affectedRows === 1;
     }
   } catch (err: any) {
     handleDbError('deleteReview', err);
+    throw err;
   }
 
   assertNotProductionFallback('deleteReview');

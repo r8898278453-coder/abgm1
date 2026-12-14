@@ -190,6 +190,8 @@ export const replyReviewSchema = z.object({
     .min(2, 'Reply text must be at least 2 characters')
     .max(2000, 'Reply text must be under 2000 characters'),
   replyDate: z.string().trim().max(64).optional(),
+  companyId: z.string().trim().min(1).max(64).optional(),
+  company_id: z.string().trim().min(1).max(64).optional(),
 });
 
 // 6. Create Review Schema
@@ -216,7 +218,9 @@ export const createReviewSchema = z.object({
   sentiment: z.enum(['positive', 'neutral', 'negative']).optional().default('positive'),
   topic: z.string().trim().max(128).optional(),
   source: z.enum(['google', 'facebook', 'justdial', 'manual']).optional().default('manual'),
-  company_id: z.string().trim().max(64).optional(),
+  is_operational_issue: z.boolean().optional(),
+  companyId: z.string().trim().min(1).max(64).optional(),
+  company_id: z.string().trim().min(1).max(64).optional(),
 });
 
 // 7. Create Company Schema

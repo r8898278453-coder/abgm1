@@ -3441,6 +3441,7 @@ app.post('/api/reviews', validateBody(createReviewSchema), async (req, res) => {
       is_operational_issue: Boolean(is_operational_issue),
       replied: false,
       source: source || 'manual',
+      provenance_status: 'USER_ENTERED',
     });
 
     res.status(201).json({ success: true, review });
@@ -3468,19 +3469,30 @@ app.post(['/api/reviews/:id/reply', '/api/reviews/:id/replyText'], validateBody(
     }
 
     const company = await getCompanyById(realCompanyId);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
+    if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to reply to this company review' });
       return;
     }
 
-    const success = await updateReviewReply(id, replyText.trim(), realCompanyId);
+    const requestedCompanyId = req.body.companyId || req.body.company_id;
+    if (requestedCompanyId && requestedCompanyId !== realCompanyId) {
+      res.status(403).json({ success: false, error: 'Review workspace mismatch' });
+      return;
+    }
+    const success = await updateReviewReply(id, replyText.trim(), realCompanyId, 'LOCAL_ONLY');
 
     if (!success) {
       res.status(404).json({ success: false, error: 'Review not found' });
       return;
     }
 
-    res.json({ success: true, message: 'Review reply saved to MySQL database successfully', reviewId: id });
+    const saved = await getReviewById(id);
+    if (!saved || saved.company_id !== realCompanyId || saved.id !== id || !saved.replied ||
+        saved.reply_status !== 'LOCAL_ONLY' || saved.reply_text !== replyText.trim()) {
+      res.status(503).json({ success: false, error: 'Local reply persistence could not be confirmed' });
+      return;
+    }
+    res.json({ success: true, companyId: realCompanyId, reviewId: id, review: saved, message: 'Reply saved locally; not published to Google.' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
   }
@@ -3504,13 +3516,21 @@ app.delete('/api/reviews/:id', async (req, res) => {
     }
 
     const company = await getCompanyById(realCompanyId);
-    if (company && company.user_id !== user.id && !user.is_platform_admin) {
+    if (!company || (company.user_id !== user.id && !user.is_platform_admin)) {
       res.status(403).json({ success: false, error: 'Access denied to delete this company review' });
       return;
     }
 
-    await deleteReview(id, realCompanyId);
-    res.json({ success: true, message: 'Review deleted from MySQL' });
+    const requestedCompanyId = req.query.companyId || req.query.company_id;
+    if (requestedCompanyId && requestedCompanyId !== realCompanyId) {
+      res.status(403).json({ success: false, error: 'Review workspace mismatch' });
+      return;
+    }
+    if (!await deleteReview(id, realCompanyId)) {
+      res.status(404).json({ success: false, error: 'Review deletion not confirmed' });
+      return;
+    }
+    res.json({ success: true, companyId: realCompanyId, reviewId: id, message: 'Local review deleted' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
   }

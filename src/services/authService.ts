@@ -234,6 +234,25 @@ export async function updateLeadStageApi(
 
 // ---------------- REVIEWS API CLIENT (MYSQL-BACKED) ---------------- //
 
+export function mapPersistedReview(r: any): ReviewItem {
+  const numeric = typeof r.rating === 'number' || (typeof r.rating === 'string' && r.rating.trim()) ? Number(r.rating) : null;
+  const rating = numeric !== null && Number.isInteger(numeric) && numeric >= 1 && numeric <= 5 ? numeric : null;
+  const provenance = ['USER_ENTERED', 'GOOGLE_VERIFIED', 'FACEBOOK_VERIFIED', 'OTHER_PROVIDER_VERIFIED'].includes(r.provenance_status) ? r.provenance_status : 'UNKNOWN';
+  const replyStatus = ['LOCAL_ONLY', 'GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED', 'FAILED'].includes(r.reply_status) ? r.reply_status : null;
+  return { id: r.id, author: r.author || 'Anonymous Customer', rating, date: r.date || null,
+    relativeTime: r.relative_time || null, content: r.content || '', sentiment: r.sentiment || null,
+    topic: r.topic || 'General', isOperationalIssue: Boolean(r.is_operational_issue),
+    replied: r.replied === true || r.replied === 1, replyText: r.reply_text || null,
+    replyDate: r.reply_date || null, replyStatus, source: r.source || 'unknown',
+    provenanceStatus: provenance, externalReviewId: r.external_review_id || null, retrievedAt: r.retrieved_at || null };
+}
+export function isConfirmedLocalReviewReply(res: any, companyId: string, reviewId: string, text: string): boolean {
+  const row = res?.review;
+  return !!companyId && res?.success === true && res.companyId === companyId && res.reviewId === reviewId &&
+    row?.id === reviewId && row.company_id === companyId && row.reply_status === 'LOCAL_ONLY' &&
+    (row.replied === true || row.replied === 1) && row.reply_text === text;
+}
+
 export async function fetchCompanyReviews(companyId?: string): Promise<ReviewItem[]> {
     const url = companyId ? `/api/reviews?companyId=${encodeURIComponent(companyId)}` : '/api/reviews';
     const res = await apiRequest<{ success: boolean; companyId: string; reviews: any[] }>(url);
@@ -241,21 +260,7 @@ export async function fetchCompanyReviews(companyId?: string): Promise<ReviewIte
         res.reviews.some(row => !row || typeof row.id !== 'string' || (companyId !== undefined && row.company_id !== companyId))) {
       throw new Error('Company reviews response was not confirmed');
     }
-      return res.reviews.map((r) => ({
-        id: r.id,
-        author: r.author || 'Anonymous Customer',
-        rating: typeof r.rating === 'number' ? r.rating : (r.rating !== null && r.rating !== undefined ? Number(r.rating) : (null as any)),
-        date: r.date || null,
-        relativeTime: r.relative_time || (r.date ? undefined : 'Recently'),
-        content: r.content || '',
-        sentiment: r.sentiment || (typeof r.rating === 'number' ? (r.rating >= 4 ? 'positive' : r.rating === 3 ? 'neutral' : 'negative') : 'neutral'),
-        topic: r.topic || 'General',
-        isOperationalIssue: Boolean(r.is_operational_issue),
-        replied: Boolean(r.replied),
-        replyText: r.reply_text || undefined,
-        replyDate: r.reply_date || undefined,
-        source: r.source || 'manual',
-      }));
+    return res.reviews.map(mapPersistedReview);
 }
 export async function createReviewApi(review: Partial<ReviewItem> & { companyId?: string }): Promise<ReviewItem | null> {
   try {
@@ -274,23 +279,9 @@ export async function createReviewApi(review: Partial<ReviewItem> & { companyId?
         source: review.source || 'manual',
       }),
     });
-    if (res.success && res.review) {
-      const r = res.review;
-      return {
-        id: r.id,
-        author: r.author || 'Anonymous Customer',
-        rating: typeof r.rating === 'number' ? r.rating : (r.rating !== null && r.rating !== undefined ? Number(r.rating) : (null as any)),
-        date: r.date || null,
-        relativeTime: r.relative_time || 'Just now',
-        content: r.content || '',
-        sentiment: r.sentiment || 'neutral',
-        topic: r.topic || 'General',
-        isOperationalIssue: Boolean(r.is_operational_issue),
-        replied: Boolean(r.replied),
-        replyText: r.reply_text,
-        replyDate: r.reply_date,
-        source: r.source || 'manual',
-      };
+    if (res.success === true && review.companyId && res.review?.company_id === review.companyId &&
+        typeof res.review.id === 'string' && res.review.id && res.review.provenance_status === 'USER_ENTERED') {
+      return mapPersistedReview(res.review);
     }
     return null;
   } catch (err) {
@@ -299,16 +290,17 @@ export async function createReviewApi(review: Partial<ReviewItem> & { companyId?
   }
 }
 
-export async function replyToReviewApi(reviewId: string, replyText: string, companyId?: string): Promise<boolean> {
+export async function replyToReviewApi(reviewId: string, replyText: string, companyId?: string): Promise<ReviewItem | null> {
   try {
-    const res = await apiRequest<{ success: boolean }>(`/api/reviews/${encodeURIComponent(reviewId)}/reply`, {
+    if (!companyId) return null;
+    const res = await apiRequest<{ success: boolean; review: any }>(`/api/reviews/${encodeURIComponent(reviewId)}/reply`, {
       method: 'POST',
       body: JSON.stringify({ replyText, companyId }),
     });
-    return Boolean(res.success);
+    return isConfirmedLocalReviewReply(res, companyId, reviewId, replyText.trim()) ? mapPersistedReview(res.review) : null;
   } catch (err) {
     console.warn('Failed to save review reply to MySQL:', err);
-    return false;
+    return null;
   }
 }
 
@@ -317,8 +309,9 @@ export async function deleteReviewApi(reviewId: string, companyId?: string): Pro
     const url = companyId
       ? `/api/reviews/${encodeURIComponent(reviewId)}?companyId=${encodeURIComponent(companyId)}`
       : `/api/reviews/${encodeURIComponent(reviewId)}`;
-    const res = await apiRequest<{ success: boolean }>(url, { method: 'DELETE' });
-    return Boolean(res.success);
+    if (!companyId) return false;
+    const res = await apiRequest<{ success: boolean; companyId: string; reviewId: string }>(url, { method: 'DELETE' });
+    return res.success === true && res.companyId === companyId && res.reviewId === reviewId;
   } catch (err) {
     console.warn('Failed to delete review from MySQL:', err);
     return false;

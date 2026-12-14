@@ -723,11 +723,9 @@ export default function App() {
     }
   };
 
-  const handleAddReviewReply = (reviewId: string, replyText: string) => {
-    if (!isCurrentReviewWorkspace()) return;
-    setReviews(prev => prev.map(r => r.id === reviewId
-      ? { ...r, replied: true, replyText, replyDate: 'Just now' }
-      : r));
+  const handleAddReviewReply = (review: ReviewItem) => {
+    if (!isCurrentReviewWorkspace() || review.replyStatus !== 'LOCAL_ONLY') return;
+    setReviews(prev => prev.map(r => r.id === review.id ? review : r));
     refreshGrowthScore();
   };
 
@@ -746,7 +744,7 @@ export default function App() {
         try {
           const confirmed = await replyToReviewApi(review.id, defaultReply, companyId);
           if (!isCurrentReviewWorkspace()) return;
-          if (confirmed) handleAddReviewReply(review.id, defaultReply);
+          if (confirmed) handleAddReviewReply(confirmed);
           else failed++;
         } catch {
           if (!isCurrentReviewWorkspace()) return;

@@ -23,11 +23,24 @@ import { ReviewItem, BusinessProfile } from '../types';
 import { generateReviewReply } from '../services/aiService';
 import { createReviewApi, replyToReviewApi, deleteReviewApi } from '../services/authService';
 
+export function reviewSourceLabel(review: ReviewItem): string {
+  if (review.provenanceStatus === 'GOOGLE_VERIFIED') return 'Google review · provider verified';
+  if (review.provenanceStatus === 'FACEBOOK_VERIFIED') return 'Facebook review · provider verified';
+  if (review.provenanceStatus === 'OTHER_PROVIDER_VERIFIED') return 'Provider-verified review';
+  return review.provenanceStatus === 'USER_ENTERED' ? 'Manually recorded · ' + review.source : 'Unverified source · ' + review.source;
+}
+export function reviewReplyLabel(review: ReviewItem): string {
+  if (review.replyStatus === 'GOOGLE_PUBLISHED' || review.replyStatus === 'GOOGLE_VERIFIED') return 'Google publication confirmed';
+  if (review.replyStatus === 'LOCAL_ONLY') return 'Saved locally · not published';
+  if (review.replyStatus === 'FAILED') return 'Reply publication failed';
+  return 'Recorded reply · publication unconfirmed';
+}
+
 interface ReviewsViewProps {
   reviews: ReviewItem[];
   business: BusinessProfile;
   companyId?: string;
-  onAddReply: (reviewId: string, replyText: string) => void;
+  onAddReply: (review: ReviewItem) => void;
   onAddNewReview?: (review: Partial<ReviewItem>) => void;
   onDeleteReview?: (reviewId: string) => void;
   onRefreshReviews?: () => void;
@@ -69,7 +82,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   const [newContent, setNewContent] = useState('');
   const [newTopic, setNewTopic] = useState('Customer Experience');
   const [newIsOperationalIssue, setNewIsOperationalIssue] = useState(false);
-  const [newSource, setNewSource] = useState<'google' | 'justdial' | 'direct'>('google');
+  const [newSource, setNewSource] = useState<'google' | 'justdial' | 'manual'>('manual');
   const [submittingReview, setSubmittingReview] = useState(false);
 
   const handleDownloadSvg = () => {
@@ -119,27 +132,6 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
     if (!text || !text.trim()) return;
 
     const trimmedText = text.trim();
-    const previousReviews = [...localReviews];
-
-    // Optimistic UI update: instantly reflect reply in local state
-    setLocalReviews((prev) =>
-      prev.map((r) =>
-        r.id === reviewId
-          ? {
-              ...r,
-              replied: true,
-              replyText: trimmedText,
-              replyDate: 'Just now',
-            }
-          : r
-      )
-    );
-
-    // Clear draft text
-    const updatedDrafts = { ...draftReplies };
-    delete updatedDrafts[reviewId];
-    setDraftReplies(updatedDrafts);
-
     setIsReplyingId(reviewId);
     setActionError(null);
 
@@ -148,15 +140,15 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       if (!ok) {
         throw new Error('Server returned an error when saving reply');
       }
-      setActionSuccess('✓ Review reply published & saved to MySQL database!');
+      setLocalReviews(prev => prev.map(r => r.id === reviewId ? ok : r));
+      setDraftReplies(prev => { const next = { ...prev }; delete next[reviewId]; return next; });
+      setActionSuccess('Reply saved locally. It has not been published to Google.');
       setTimeout(() => setActionSuccess(null), 4000);
-      onAddReply(reviewId, trimmedText);
+      onAddReply(ok);
     } catch (err: any) {
       console.error('Failed to save review reply to MySQL:', err);
-      // Roll back local state change and restore draft
-      setLocalReviews(previousReviews);
-      setDraftReplies((prev) => ({ ...prev, [reviewId]: text }));
-      setActionError(`Failed to save review reply to MySQL: ${err?.message || 'Network error'}. Changes rolled back.`);
+      // Keep draft and last confirmed records.
+      setActionError(`Failed to save review reply to MySQL: ${err?.message || 'Network error'}. Draft retained.`);
     } finally {
       setIsReplyingId(null);
     }
@@ -182,25 +174,6 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       replied: false,
     };
 
-    const tempId = `temp_rev_${Date.now()}`;
-    const optimisticReview: ReviewItem = {
-      id: tempId,
-      author: reviewPayload.author!,
-      rating: reviewPayload.rating!,
-      content: reviewPayload.content!,
-      date: reviewPayload.date!,
-      relativeTime: null as any,
-      sentiment: reviewPayload.sentiment!,
-      topic: reviewPayload.topic!,
-      isOperationalIssue: reviewPayload.isOperationalIssue!,
-      replied: false,
-      source: reviewPayload.source!,
-    };
-
-    const previousReviews = [...localReviews];
-    // Optimistic insert into UI
-    setLocalReviews((prev) => [optimisticReview, ...prev]);
-
     try {
       const created = await createReviewApi({
         ...reviewPayload,
@@ -212,7 +185,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       }
 
       // Replace optimistic review with server review with real MySQL ID
-      setLocalReviews((prev) => prev.map((r) => (r.id === tempId ? created : r)));
+      setLocalReviews(prev => [created, ...prev.filter(r => r.id !== created.id)]);
       onAddNewReview?.(created);
 
       setIsAddReviewModalOpen(false);
@@ -225,8 +198,6 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       setTimeout(() => setActionSuccess(null), 4000);
     } catch (err: any) {
       console.error('Failed to create review in MySQL:', err);
-      // Roll back
-      setLocalReviews(previousReviews);
       setActionError(`Failed to save review to MySQL: ${err?.message || 'Server error'}. Please try again.`);
     } finally {
       setSubmittingReview(false);
@@ -244,9 +215,6 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       // In restricted iframe environments, proceed safely
     }
 
-    const previousReviews = [...localReviews];
-    // Optimistic delete
-    setLocalReviews((prev) => prev.filter((r) => r.id !== reviewId));
     setIsDeletingId(reviewId);
     setActionError(null);
 
@@ -257,12 +225,11 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       }
       setActionSuccess('✓ Review deleted from MySQL database successfully.');
       setTimeout(() => setActionSuccess(null), 3000);
+      setLocalReviews(prev => prev.filter(r => r.id !== reviewId));
       onDeleteReview?.(reviewId);
     } catch (err: any) {
       console.error('Failed to delete review from MySQL:', err);
-      // Roll back
-      setLocalReviews(previousReviews);
-      setActionError(`Failed to delete review from MySQL: ${err?.message || 'Server error'}. Review restored.`);
+      setActionError(`Failed to delete review from MySQL: ${err?.message || 'Server error'}. Last confirmed record retained.`);
     } finally {
       setIsDeletingId(null);
     }
@@ -271,8 +238,8 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   const filteredReviews = localReviews.filter((r) => {
     if (filter === 'all') return true;
     if (filter === 'unanswered') return !r.replied;
-    if (filter === 'negative') return r.rating <= 3;
-    if (filter === 'positive') return r.rating >= 4;
+    if (filter === 'negative') return r.rating !== null && r.rating <= 3;
+    if (filter === 'positive') return r.rating !== null && r.rating >= 4;
     return true;
   });
 
@@ -520,7 +487,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                   filter === 'negative' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 bg-slate-50 border border-slate-200'
                 }`}
               >
-                ≤ 3 Stars ({reviews.filter((r) => r.rating <= 3).length})
+                ≤ 3 Stars ({reviews.filter((r) => r.rating !== null && r.rating <= 3).length})
               </button>
             </div>
           </div>
@@ -565,15 +532,13 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                       </div>
                       <div>
                         <div className="font-bold text-sm text-slate-900">{review.author}</div>
-                        <div className="text-[11px] text-slate-500">{review.relativeTime} • via Google Maps</div>
+                        <div className="text-[11px] text-slate-500">{review.relativeTime || review.date || 'Date unavailable'} • {reviewSourceLabel(review)}</div>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2">
                       <div className="flex items-center text-amber-500 text-xs font-bold bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
-                        {'★'.repeat(review.rating)}
-                        {'☆'.repeat(5 - review.rating)}
-                        <span className="ml-1 text-slate-700">{review.rating}.0</span>
+                        {review.rating === null ? 'Rating unavailable' : `${'★'.repeat(review.rating)}${'☆'.repeat(5 - review.rating)} ${review.rating}.0`}
                       </div>
                       {review.isOperationalIssue && (
                         <span className="flex items-center gap-1 bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold px-2 py-0.5 rounded-full">
@@ -604,7 +569,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                     <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs space-y-1">
                       <div className="flex items-center justify-between text-emerald-800 font-bold text-[11px]">
                         <span className="flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Published Public Reply
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> {reviewReplyLabel(review)}
                         </span>
                         <span className="text-slate-500 font-normal">{review.replyDate}</span>
                       </div>
@@ -655,7 +620,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                             className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 transition shadow-xs disabled:opacity-50"
                           >
                             <Send className="w-3 h-3" />
-                            {isReplyingId === review.id ? 'Publishing...' : 'Approve & Publish'}
+                            {isReplyingId === review.id ? 'Saving...' : 'Save local reply'}
                           </button>
                         </div>
                       </div>
@@ -663,7 +628,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                   ) : (
                     <div className="flex items-center justify-between pt-1">
                       <span className="text-xs text-amber-700 font-semibold flex items-center gap-1 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600" /> Pending response (&gt;48 hrs)
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600" /> No recorded reply
                       </span>
                       <div className="flex items-center gap-2">
                         <button
@@ -819,9 +784,9 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                     onChange={(e) => setNewSource(e.target.value as any)}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 focus:outline-none focus:border-indigo-500 font-medium"
                   >
-                    <option value="google">Google Maps (GMB)</option>
+                    <option value="google">Google Maps (manually recorded)</option>
                     <option value="justdial">JustDial / IndiaMART</option>
-                    <option value="direct">Direct Customer Feedback</option>
+                    <option value="manual">Direct Customer Feedback</option>
                   </select>
                 </div>
               </div>

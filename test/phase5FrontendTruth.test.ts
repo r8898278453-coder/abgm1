@@ -1,3 +1,5 @@
+import { mapPersistedReview, isConfirmedLocalReviewReply } from '../src/services/authService';
+import { reviewSourceLabel, reviewReplyLabel } from '../src/components/ReviewsView';
 import { buildCalendarDrafts } from '../src/components/CalendarView';
 import assert from 'assert';
 import { centerRank, observedPosition } from '../src/components/LocalSeoView';
@@ -307,4 +309,32 @@ console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS
     assert.ok(post.title && post.caption && post.platforms?.length);
   }
   console.log('  ✅ Calendar draft planning date and state regressions passed.');
+}
+
+
+{
+  const raw = { id: 'r1', company_id: 'c1', source: 'google', rating: null, date: null, replied: 1, reply_text: 'Thanks', reply_status: 'LOCAL_ONLY', provenance_status: 'USER_ENTERED' };
+  const local = mapPersistedReview(raw);
+  assert.strictEqual(local.rating, null);
+  assert.strictEqual(local.date, null);
+  assert.strictEqual(local.relativeTime, null);
+  assert.strictEqual(local.provenanceStatus, 'USER_ENTERED');
+  assert.strictEqual(local.replyStatus, 'LOCAL_ONLY');
+  assert.ok(reviewSourceLabel(local).includes('Manually recorded'));
+  assert.ok(reviewReplyLabel(local).includes('not published'));
+  assert.strictEqual(mapPersistedReview({ ...raw, provenance_status: undefined }).provenanceStatus, 'UNKNOWN');
+  assert.strictEqual(mapPersistedReview({ ...raw, rating: 99 }).rating, null);
+  assert.strictEqual(mapPersistedReview({ ...raw, rating: '4' }).rating, 4);
+  assert.strictEqual(mapPersistedReview({ ...raw, replied: 'false' }).replied, false);
+  const verified = mapPersistedReview({ ...raw, provenance_status: 'GOOGLE_VERIFIED', external_review_id: 'provider-id', reply_status: 'GOOGLE_PUBLISHED' });
+  assert.strictEqual(verified.externalReviewId, 'provider-id');
+  assert.ok(reviewSourceLabel(verified).includes('provider verified'));
+  assert.strictEqual(reviewReplyLabel(verified), 'Google publication confirmed');
+  const receipt = { success: true, companyId: 'c1', reviewId: 'r1', review: raw };
+  assert.strictEqual(isConfirmedLocalReviewReply(receipt, 'c1', 'r1', 'Thanks'), true);
+  assert.strictEqual(isConfirmedLocalReviewReply(receipt, 'c2', 'r1', 'Thanks'), false);
+  assert.strictEqual(isConfirmedLocalReviewReply(receipt, 'c1', 'r2', 'Thanks'), false);
+  assert.strictEqual(isConfirmedLocalReviewReply(receipt, 'c1', 'r1', 'Other'), false);
+  assert.strictEqual(isConfirmedLocalReviewReply({ ...receipt, review: { ...raw, reply_status: 'GOOGLE_PUBLISHED' } }, 'c1', 'r1', 'Thanks'), false);
+  assert.strictEqual(isConfirmedLocalReviewReply({ ...receipt, review: { ...raw, company_id: 'c2' } }, 'c1', 'r1', 'Thanks'), false);
 }

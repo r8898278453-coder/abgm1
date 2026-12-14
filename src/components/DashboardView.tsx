@@ -323,7 +323,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 onClick={unanswered.length > 0 ? onQuickApproveReviews : () => onNavigate('reviews')}
                 className="w-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition text-center shadow-xs"
               >
-                {unanswered.length > 0 ? `Approve & Post ${unanswered.length} Replies` : 'Open Review Manager'}
+                {unanswered.length > 0 ? `Save ${unanswered.length} Local Replies` : 'Open Review Manager'}
               </button>
             </div>
           </div>
