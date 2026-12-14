@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Safe configuration-block retry — 2026-12-15 IST
+
+Application commits 3d02795, e018bc7; regression commit 25498d8. Backend and UI permit retry only for explicitly approved WhatsApp/Meta campaign configuration blocks with stored NOT_ATTEMPTED evidence. Legacy, reservation and other uncertain blocked actions cannot replay. 82/82 isolated assertions passed. Local Git DNS failure and no push workflow runs for ee598fc prevent full repository acceptance in this environment; full imported suites, build, MySQL, browser and provider acceptance pending. No automatic retry/reconciliation introduced. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Autonomous frontend execution controls — 2026-12-15 IST
 
 Application commits 707258d, 6c0ccd6, cc42464; regression commits 49cd548, 4010928. Approval is separate from dispatch; confirmed tenant/safety records required, stale refreshes ignored, emergency stop remains available and uncertain finalization gets explicit HTTP 503. 60/60 isolated assertions passed (38 handlers, 22 refresh/API-source). Full build, imported suites, real MySQL, browser and provider acceptance pending. No blocked-action retry UI; view-local uncertainty does not survive remount. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
