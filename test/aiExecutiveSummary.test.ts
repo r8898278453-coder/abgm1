@@ -4,6 +4,7 @@ import {
   buildStructuredEvidence,
   buildEvidenceGroundedPrompt,
   generateDeterministicSummary,
+  renderSelectedExecutiveTakeaways,
   StructuredEvidenceItem,
 } from '../server/aiExecutiveSummary';
 import {
@@ -172,7 +173,7 @@ assert.ok(prompt.includes('"metric": "Recorded customer reviews count"'), 'Promp
 assert.ok(prompt.includes('You must NOT invent'), 'Prompt must contain anti-hallucination guardrails');
 
 const deterministicSummary = generateDeterministicSummary('Aaditech Solution', 'Thane', realEvidence);
-assert.ok(deterministicSummary.headline.includes('1 active leads'), 'Headline must strictly use verified leads');
+assert.ok(deterministicSummary.headline.includes('1 recorded CRM leads'), 'Headline must strictly use verified leads');
 assert.ok(deterministicSummary.summary.includes('2 verified reviews'), 'Summary must strictly cite verified reviews');
 assert.ok(deterministicSummary.summary.includes('#2'), 'Summary must cite verified rank #2');
 console.log('  ✅ Test 1 Passed: Real verified evidence correctly grounded without hallucination.\n');
@@ -375,3 +376,32 @@ assert.equal(calculateGrowthIntelligenceScore({ businessProfile: { address: 'Rec
 console.log('Shared intelligence evidence regression passed.');
 
 console.log('🎉 ALL AI EXECUTIVE SUMMARY EVIDENCE TESTS PASSED PERFECTLY!\n');
+
+
+// AI output is a selection, never a source of new facts.
+const selectionEvidence: StructuredEvidenceItem[] = [
+  { evidenceId: 'a', metric: 'Recorded reviews', value: 4, source: 'Repository', status: 'USER_ENTERED', timestamp: cutoff },
+  { evidenceId: 'b', metric: 'Observed rank', value: '#3', source: 'Stored provider result', status: 'VERIFIED', timestamp: cutoff },
+  { evidenceId: 'c', metric: 'Unavailable rating', value: null, source: 'Repository', status: 'UNAVAILABLE', timestamp: cutoff },
+  { evidenceId: 'd', metric: 'Demo value', value: 2, source: 'Demo', status: 'DEMO', timestamp: cutoff },
+];
+assert.deepEqual(renderSelectedExecutiveTakeaways('{"evidenceIds":["b","a"]}', selectionEvidence), [
+  'Observed rank: #3 [Source: Stored provider result, Status: VERIFIED]',
+  'Recorded reviews: 4 [Source: Repository, Status: USER_ENTERED]',
+]);
+for (const raw of [
+  '', 'not JSON', 'null', '[]', '{}', '{"headline":"Revenue doubled","summary":"Invented"}',
+  '{"evidenceIds":["a","b"],"summary":"Invented"}',
+  '{"evidenceIds":["a","b"],"keyTakeaways":["#1"]}',
+  '{"evidenceIds":["a"]}', '{"evidenceIds":["a","a"]}',
+  '{"evidenceIds":["a","unknown"]}', '{"evidenceIds":["a","c"]}',
+  '{"evidenceIds":["a",3]}', '{"evidenceIds":"a,b"}',
+  '{"evidenceIds":["a","b","c","d","e"]}', ' '.repeat(4097),
+]) assert.equal(renderSelectedExecutiveTakeaways(raw, selectionEvidence), null);
+assert.equal(renderSelectedExecutiveTakeaways('{"evidenceIds":["a","b"]}', [...selectionEvidence, selectionEvidence[0]]), null);
+assert.equal(renderSelectedExecutiveTakeaways('{"evidenceIds":["a","b"]}', [{ ...selectionEvidence[0], value: Infinity }, selectionEvidence[1]]), null);
+assert.ok(renderSelectedExecutiveTakeaways('{"evidenceIds":["a","d"]}', selectionEvidence)?.[1].includes('Status: DEMO'));
+assert.ok(demoSummary.summary.includes('not verified live production numbers'));
+assert.ok(!demoSummary.keyTakeaways.some(t => t.includes('Custom domain DNS') && t.includes('Status: VERIFIED')));
+assert.ok(prompt.includes('"evidenceIds"'));
+console.log('AI evidence selection boundary regression passed.');
