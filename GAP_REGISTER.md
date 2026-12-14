@@ -1,5 +1,15 @@
 # Gap Register
 
+## Live workspace Growth Score integration — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | 6b0db27, 2ca6b88: canonical tenant-scoped live score and composite/telemetry validation | 42/42 isolated assertions passed; full acceptance pending |
+| GAP-P2-E2E-SYNC | 2ca6b88: live workspace load and generation-guarded score refresh after audit | Browser and real database acceptance pending |
+| GAP-P0-TRUTH | f5b909e, 02be281: six independent core metrics, two separate diagnostics, explicit unavailable fallback | Full imported suites, build and provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No continuous score refresh after every business mutation; no new metric or formula introduced. No original task closure claimed.
+
 ## Audit frontend snapshot integrity — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
