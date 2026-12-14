@@ -1,5 +1,15 @@
 # Gap Register
 
+## Atomic autonomous execution finalization — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUTONOMOUS-GOV | a1a6e53, 0a54962: transactional action outcome, linked recommendation and audit persistence | 99/99 isolated persistence and dynamic engine assertions passed; real MySQL acceptance pending |
+| GAP-PHASE3-REAL-EXEC | 0a54962: uncertain finalization requires reconciliation and does not initiate a second write or dispatch | Mocked failure paths passed; live provider acceptance pending |
+| GAP-AUTONOMOUS-SYNC | a362cec, dd4de95: regression coverage including stale finalization, rollback and optional delivery readback | 19/19 existing review adapter assertions passed; full imported suites, build and browser pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Provider calls are outside the transaction; uncertain outcomes require reconciliation. No original task closure claimed.
+
 ## Atomic autonomous approval and rejection — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
