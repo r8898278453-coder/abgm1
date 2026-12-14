@@ -1,5 +1,15 @@
 # Gap Register
 
+## Shared audit and intelligence verification — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | 4461775: canonical tenant profile and consistent audit observation cutoff | 273/273 combined isolated assertions passed; full acceptance pending |
+| GAP-GROWTH-SCORE | 4461775: shared Places/domain/schedule verification interpretation across audit and intelligence | Full imported suites, build, DB and provider acceptance pending |
+| GAP-P0-TRUTH | c20ec3e: permanent regression for foreign evidence, invalid/future verification and audit read failures | Mocked repository and scheduler checks passed; browser/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Stored verification is not a new external provider test; legacy verified integration records without a test timestamp remain supported. No original task closure claimed.
+
 ## Shared CRM stage metrics — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
