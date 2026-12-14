@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Mutation-triggered Growth Score refresh — 2026-12-15 IST
+
+Application commit 210cf97; regression commit 04fbd36. Existing audit, review, content, CRM lead, keyword and autonomous execution callbacks refresh the canonical server score; pending refresh invalidates stale display and only the latest current-workspace response is applied. 44/44 isolated assertions passed (extracted TypeScript helper, mocked async requests and mutation-hook source checks). Full build, imported suites, MySQL, browser and provider acceptance pending. No polling, formula changes or automatic refresh for every settings/domain/integration change. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Live Growth Score integration — 2026-12-15 IST
 
 Application commits 6b0db27, 2ca6b88 and f5b909e; regression commit 02be281. Workspace loads current tenant-scoped Growth Score from the canonical endpoint, validates composite and telemetry consistency, refreshes after confirmed audit updates and fails closed to unavailable rather than cached data. Audit UI displays six core metrics and two additional diagnostics. 42/42 isolated assertions passed (extracted TypeScript helpers, mocked API and source checks). Full build, imported suites, MySQL, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
