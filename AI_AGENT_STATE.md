@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Audit frontend snapshot integrity — 2026-12-15 IST
+
+Application commits 06b718e and 510c029; regression commit c6372f3. Audit dashboard and workspace loading reject malformed, foreign, duplicate or contradictory finding snapshots; invalid responses retain previous state, invalid initial stored snapshots are discarded. 85/85 combined isolated validator/handler assertions passed using extracted TypeScript logic and mocked dependencies. Full build, imported suites, DB, browser and provider acceptance pending. No legacy snapshot migration. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Website configuration remediation — 2026-12-15 IST
 
 Application commit 078d28a; regression commit 759b4a0. A valid configured website now resolves the missing-configuration audit finding without claiming verified ownership/SSL/uptime; removed configuration reopens it. Foreign/unknown current finding IDs excluded and duplicate current findings rejected. 90/90 isolated assertions passed (69 existing, 21 new; extracted TypeScript logic and fixture URL parser). Full build, imported suites, DB, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
