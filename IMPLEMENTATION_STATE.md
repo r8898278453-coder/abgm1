@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Settings, domain and provider score refresh (acceptance pending)
+
+- Confirmed settings saves now trigger the existing generation-guarded canonical Growth Score refresh using the saved snapshot's company and generation (5c3f421). Website, integrations and campaign views receive the evidence-change callback; website/integration component keys include workspace generation.
+- Domain registration, verification (including a confirmed negative verification result), and deletion notify score refresh (4c3e9ba). Domain delete response and client validate company and domain ID (b5ca33a, c7ac4e9).
+- Integration save and disconnect require matching tenant/provider responses before triggering score refresh. Disconnect additionally checks persisted absence. Meta Ads sync in integrations and campaign views refreshes on confirmed successful sync; sync endpoint and client carry/check company and provider (5ed3b28, 2966d52, b5ca33a, c7ac4e9).
+- Regression commit 091e4bb: executed 44/44 isolated assertions against extracted committed TypeScript logic with annotations removed, mocked requests/settings persistence and source-level callback checks. Full imported suites, TypeScript build, real MySQL, browser and provider acceptance not run.
+- Scope: existing callbacks only, no polling or formula changes. Unsaved settings, unsaved credential tests, failed/uncertain provider sync and changes from other sessions do not trigger automatic refresh; provider status verification semantics unchanged. Existing GAP-GROWTH-SCORE, GAP-P2-E2E-SYNC and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Growth Score refresh after confirmed mutations (acceptance pending)
 
 - Centralized refreshWorkspaceGrowthScore in App.tsx (210cf97). It checks company and workspace generation before dispatch, invalidates the displayed score while refreshing, reads the canonical score endpoint, and applies only the latest response for the same workspace generation.
