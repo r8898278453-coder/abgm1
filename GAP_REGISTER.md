@@ -1,5 +1,14 @@
 # Gap Register
 
+## Audit subject and observation integrity — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | ba59db3: unique subject evidence, source-aware reply confirmation, cutoff and website checks | 69/69 combined isolated audit assertions passed; full acceptance pending |
+| GAP-P0-TRUTH | ba59db3, 33ef4e0: Google Places wording, duplicate/future evidence rejection and permanent regression | Full imported suites, build, database and browser/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Fixture URL parser used for isolated checks; duplicate records are not automatically repaired. No original task closure claimed.
+
 ## Shared audit and intelligence verification — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
