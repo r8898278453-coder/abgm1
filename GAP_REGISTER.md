@@ -1,5 +1,15 @@
 # Gap Register
 
+## Settings, domain and provider score refresh — 2026-12-15 IST
+
+| Existing gap | Implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | 5c3f421, 4c3e9ba, 5ed3b28, 2966d52: refresh after confirmed settings, domain and provider changes | 44/44 isolated assertions passed; full acceptance pending |
+| GAP-P2-E2E-SYNC | b5ca33a, c7ac4e9: domain and provider mutation response identity validation | Real database/browser acceptance pending |
+| GAP-P0-TRUTH | 091e4bb: regression for failed saves, foreign responses and confirmed mutation hooks | Imported suites, build and live providers pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No polling or formula changes; unsaved tests and failed/uncertain sync do not trigger refresh. No original task closure claimed.
+
 ## Growth Score refresh after confirmed mutations — 2026-12-15 IST
 
 | Existing gap | Implementation evidence | Acceptance status |
