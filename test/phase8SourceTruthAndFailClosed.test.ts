@@ -2554,6 +2554,66 @@ async function main() {
     assert.ok(!source.includes('Approve & Execute'));
   });
 
+  await runTest('Autonomous refresh disables execution on invalid safety or action evidence and ignores older responses', async () => {
+    const source = readFileSync(new URL('../src/components/AutonomousEngineView.tsx', import.meta.url), 'utf8');
+    const start = source.indexOf('  const fetchAutonomousData =');
+    const end = source.indexOf('\n  useEffect(', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start,end).replaceAll(/apiRequest<\{[^}]+\}>/g,'apiRequest');
+    const make = new Function('env', 'const {companyId,isMounted,refreshGeneration,confirmedRef,safetyRef,switchInFlight,apiRequest,setDataConfirmed,setActions,uncertainActions,setUncertainIds,setRecommendations,setAuditLogs,setIsAutopilotOn,setIsEmergencyPaused}=env;\n' + code + '\nreturn fetchAutonomousData;');
+    const action = { id: 'a1', company_id: 'c1', execution_state: 'idle' };
+    const status = { success: true, companyId: 'c1', autopilotEnabled: true, globalEmergencyStop: false };
+    const setup = (mode = 'valid') => {
+      let stored: any[] = [];
+      const env = {
+        companyId: 'c1', isMounted: {current: true}, refreshGeneration: {current: 0}, confirmedRef: {current: false},
+        safetyRef: {current: {paused: true}}, switchInFlight: {current: false}, uncertainActions: {current: new Set(['a1'])},
+        setDataConfirmed: () => {}, setActions: (v: any[]) => { stored = v; },
+        setUncertainIds: () => {}, setRecommendations: () => {}, setAuditLogs: () => {},
+        setIsAutopilotOn: () => {}, setIsEmergencyPaused: () => {},
+        apiRequest: async (url: string): Promise<any> => {
+          if (url.includes('/status?')) {
+            if (mode === 'status fails') throw new Error('offline');
+            return mode === 'foreign status' ? {...status,companyId:'foreign'} : status;
+          }
+          if (url.includes('/actions?')) {
+            if (mode === 'actions fail') throw new Error('offline');
+            return {success: true, actions: mode === 'foreign action' ? [{...action,company_id:'foreign'}] :
+              mode === 'duplicate' ? [action,action] : mode === 'terminal' ? [{...action, execution_state:'executed'}] : [action]};
+          }
+          return null;
+        },
+      };
+      return {env, stored: () => stored};
+    };
+    for (const mode of ['valid','foreign status','status fails','actions fail','foreign action','duplicate','terminal']) {
+      const t = setup(mode);
+      await make(t.env)();
+      assert.equal(t.env.confirmedRef.current, ['valid','terminal'].includes(mode));
+      assert.equal(t.env.uncertainActions.current.has('a1'), mode !== 'terminal');
+      if (['foreign action','duplicate','actions fail'].includes(mode)) assert.equal(t.stored().length,0);
+    }
+    const t = setup();
+    let release: any;
+    const old = new Promise(resolve => { release = resolve; });
+    let requests = 0;
+    t.env.apiRequest = async (url: string) => {
+      if (url.includes('/actions?')) return ++requests === 1 ? old : {success:true,actions:[{...action,id:'new'}]};
+      if (url.includes('/status?')) return status;
+      return null;
+    };
+    const refresh = make(t.env);
+    const earlier = refresh();
+    await refresh();
+    release({success:true,actions:[action]});
+    await earlier;
+    assert.equal(t.stored()[0].id,'new');
+    assert.equal(t.env.confirmedRef.current,true);
+    const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    assert.ok(api.includes("executionResult.code === 'ACTION_FINALIZATION_UNCONFIRMED' ? 503 : 400"));
+    assert.ok(api.includes('{ error: executionResult.message }'));
+  });
+
   await runTest('Audit lifecycle is server-owned across settings and score persistence', async () => {
     const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
