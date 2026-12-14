@@ -1,5 +1,12 @@
 # Implementation State
 
+## 2026-12-15 IST — Shared CRM stage metrics (acceptance pending)
+
+- Growth Score and Executive Summary now use one CRM stage evidence helper (c1ace7f, 7cc11e6). Qualification includes qualified, opportunity, quotation, proposal and won stages. Invalid stages, blank identities, duplicate identities and explicitly foreign/conflicting tenant identities are excluded; telemetry records excluded count. Won is a recorded CRM stage, not payment or verified customer conversion. Existing score weighting retained.
+- Executive Summary CRM metrics use CALCULATED (or DEMO), rather than VERIFIED, and label new/won stages as recorded CRM state. Empty eligible records do not establish pipeline inactivity.
+- Permanent regression and existing fixture correction (191b938). Executed 97/97 existing and new Executive Summary/shared-engine assertions using extracted committed TypeScript code with annotations removed and a fixture-only URL shim. Includes 16 new CRM assertions. Not independent end-to-end tests.
+- Scope: already scoped repository inputs may lack explicit tenant aliases; the helper rejects conflicting/foreign aliases when present. Historical qualification progression and actual paid conversions are not inferred. Full imported test suites, TypeScript build, real MySQL and browser/provider acceptance remain pending; no push workflow runs found for application/test checkpoint 191b938. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). No original task closure claimed.
+
 ## 2026-12-15 IST — Safe configuration-block retry (acceptance pending)
 
 - Autonomous execution now permits blocked-action replay only for explicitly approved WhatsApp or Meta campaign actions with stored unavailable verification, NOT_ATTEMPTED dispatch status, BLOCKED_PROVIDER_NOT_CONFIGURED code and retryEligible=true. Both existing adapters return that code before a WhatsApp reservation or provider mutation. Other blocked outcomes, including kill-switch/reservation/eligibility blocks and legacy rows without evidence, remain non-replayable. A fresh execution claim clears old provider response and verification (3d02795).
