@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Shared audit and intelligence verification (acceptance pending)
+
+- Centralized existing tenant-scoped profile, Google Places integration, custom-domain and schedule verification in deriveCompanyVerificationEvidence (4461775). Rejects mismatched company identity, blank Place ID/API key, recorded integration errors, invalid/future last-tested timestamps when present, foreign domain/integration rows, and invalid/future domain verification timestamps. Canonical company profile identity and configured phone/website text are shared. Schedule IDs require valid tenant identity, recorded scheduled state and finite nonpast timestamp.
+- Audit GET, scan and manual remediation request pass their existing observation cutoff through the audit engine and shared verification helper. Growth Score GET/recalculate and Executive Summary use the same interpretation with their own request observation time. Audit retains only its necessary reads, without introducing dependence on advertising or publishing ledgers.
+- Permanent regression commit c20ec3e; executed 273/273 combined isolated assertions from extracted committed code with TS annotations removed and mocked repository/scheduler dependencies, including repeated tenant-read assertions and new audit reader checks. Not independent E2E tests.
+- Scope: stored verification only, not fresh Places/OAuth, DNS or SSL checks. Legacy verified integration status without last_tested_at remains supported; connected status alone does not establish Places verification. The separate audit and intelligence repository reads are not one transaction. Full imported suites, TypeScript build, real MySQL, browser and provider acceptance pending.
+- Existing GAP-AUDIT-REMEDIATION, GAP-GROWTH-SCORE and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Shared CRM stage metrics (acceptance pending)
 
 - Growth Score and Executive Summary now use one CRM stage evidence helper (c1ace7f, 7cc11e6). Qualification includes qualified, opportunity, quotation, proposal and won stages. Invalid stages, blank identities, duplicate identities and explicitly foreign/conflicting tenant identities are excluded; telemetry records excluded count. Won is a recorded CRM stage, not payment or verified customer conversion. Existing score weighting retained.
