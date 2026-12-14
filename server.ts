@@ -90,10 +90,9 @@ import {
   getExternalAdCampaigns,
   upsertExternalAdCampaign,
   getAutonomousRecommendationsByCompany,
-  updateAutonomousRecommendationStatus,
   getAutonomousActionsByCompany,
   getAutonomousActionById,
-  updateAutonomousAction,
+  decideAutonomousAction,
   getAutonomousAuditLogsByCompany,
   recordAutonomousAuditLog,
   reconcileAutonomousWhatsAppDelivery,
@@ -6193,26 +6192,11 @@ app.post('/api/autonomous/actions/:id/approve', async (req, res) => {
       return;
     }
 
-    const updated = await updateAutonomousAction(actionId, {
-      approval_status: 'approved',
-    }, action);
-
+    const updated = await decideAutonomousAction(action, 'approved', user.email || user.id);
     if (!updated) {
       res.status(409).json({ success: false, error: 'Action changed before the decision could be saved.' });
       return;
     }
-
-    if (action.recommendation_id) {
-      await updateAutonomousRecommendationStatus(action.recommendation_id, 'approved');
-    }
-
-    await recordAutonomousAuditLog({
-      company_id: action.company_id,
-      action_id: actionId,
-      actor: user.email || user.id,
-      event_type: 'ACTION_APPROVED_BY_USER',
-      details: { actionType: action.action_type },
-    });
 
     res.json({
       success: true,
@@ -6252,28 +6236,11 @@ app.post('/api/autonomous/actions/:id/reject', async (req, res) => {
       return;
     }
 
-    const updated = await updateAutonomousAction(actionId, {
-      approval_status: 'rejected',
-      execution_state: 'blocked',
-      error: 'Rejected by user',
-    }, action);
-
+    const updated = await decideAutonomousAction(action, 'rejected', user.email || user.id);
     if (!updated) {
       res.status(409).json({ success: false, error: 'Action changed before the decision could be saved.' });
       return;
     }
-
-    if (action.recommendation_id) {
-      await updateAutonomousRecommendationStatus(action.recommendation_id, 'rejected');
-    }
-
-    await recordAutonomousAuditLog({
-      company_id: action.company_id,
-      action_id: actionId,
-      actor: user.email || user.id,
-      event_type: 'ACTION_REJECTED_BY_USER',
-      details: { actionType: action.action_type },
-    });
 
     res.json({
       success: true,
