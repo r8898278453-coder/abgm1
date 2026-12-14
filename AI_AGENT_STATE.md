@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Settings/domain/provider score refresh — 2026-12-15 IST
+
+Application commits 5c3f421, b5ca33a, c7ac4e9, 4c3e9ba, 5ed3b28 and 2966d52; regression commit 091e4bb. Existing settings save, domain add/verify/delete, integration save/disconnect and confirmed external ad sync callbacks now trigger canonical Growth Score refresh. Domain and provider mutation responses validated for tenant/target. 44/44 isolated assertions passed (extracted TS logic, mocked requests and source checks). Full build, imported suites, MySQL, browser and provider acceptance pending. No polling/formula changes; original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Mutation-triggered Growth Score refresh — 2026-12-15 IST
 
 Application commit 210cf97; regression commit 04fbd36. Existing audit, review, content, CRM lead, keyword and autonomous execution callbacks refresh the canonical server score; pending refresh invalidates stale display and only the latest current-workspace response is applied. 44/44 isolated assertions passed (extracted TypeScript helper, mocked async requests and mutation-hook source checks). Full build, imported suites, MySQL, browser and provider acceptance pending. No polling, formula changes or automatic refresh for every settings/domain/integration change. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
