@@ -144,8 +144,8 @@ function runTests() {
     ];
 
     const mockPosts: ContentPost[] = [
-      { id: 'p1', title: 'Special Promo', type: 'offer', platforms: ['google'], caption: 'Save 20%', headline: 'Special', cta: 'Call', hashtags: [], imageUrl: '', status: 'published', scheduledDate: '2026-09-15', timeSlot: '10:00' },
-      { id: 'p2', title: 'Tech Tips', type: 'educational', platforms: ['instagram'], caption: 'SEO Guide', headline: 'Tips', cta: 'Read', hashtags: [], imageUrl: '', status: 'scheduled', scheduledDate: '2026-09-22', timeSlot: '11:00' },
+      { id: 'p1', companyId: 'comp_1', title: 'Special Promo', type: 'offer', platforms: ['google'], caption: 'Save 20%', headline: 'Special', cta: 'Call', hashtags: [], imageUrl: '', status: 'published', scheduledDate: '2026-09-15', timeSlot: '10:00' },
+      { id: 'p2', companyId: 'comp_1', title: 'Tech Tips', type: 'educational', platforms: ['instagram'], caption: 'SEO Guide', headline: 'Tips', cta: 'Read', hashtags: [], imageUrl: '', status: 'scheduled', scheduledDate: '2026-09-22', timeSlot: '11:00' },
     ];
 
     const fullInputs: GrowthScoreInputs = {
@@ -153,6 +153,8 @@ function runTests() {
       reviews: mockReviews,
       rankObservations: mockRankObs,
       contentPosts: mockPosts,
+      publishingRecords: [{ company_id: 'comp_1', post_id: 'p1', platform: 'google', status: 'PUBLISHED', provider_post_id: 'receipt1', published_at: '2026-09-15T00:00:00Z' }],
+      upcomingScheduledPostIds: [],
       customDomainVerified: true,
       auditItems: [],
     };
