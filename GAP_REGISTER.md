@@ -1,5 +1,14 @@
 # Gap Register
 
+## Website configuration remediation lifecycle — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | 078d28a: configured website closes missing-configuration finding with explicit non-verification evidence; reopens when removed | 90/90 isolated assertions passed; full acceptance pending |
+| GAP-P0-TRUTH | 078d28a, 759b4a0: scoped lifecycle findings, duplicate rejection, URL/ownership distinction and permanent regression | Full imported suites, build, DB and browser/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Fixture URL parser used for isolated checks; no live domain verification or historical repair. No original task closure claimed.
+
 ## Audit subject and observation integrity — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
