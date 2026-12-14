@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Atomic autonomous decisions — 2026-12-15 IST
+
+Application commits aaf9756, eec6b89; regression commit db4f28e. Both user decision endpoints use a single tenant-scoped transaction for action state, linked recommendation status and audit event. 85/85 isolated assertions passed (mocked SQL, in-memory and route-source checks). Real MySQL concurrency, full imported suites, TypeScript build, browser and provider acceptance pending. Legacy inconsistent recommendation state fails closed; provider execution finalization still separate. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Atomic autonomous recommendation pairs — 2026-12-15 IST
 
 Application commits 0b858b7, 2f6304e; regression commit da7a056. Recommendation and action persistence now use a tenant row lock and single transaction across four cycle triggers, with unpaginated duplicate checking and rollback. 70/70 isolated assertions passed (48 mocked persistence, 22 recommendation). Real MySQL concurrency, full imported suites, TypeScript build, browser and provider acceptance pending. Legacy standalone writers are outside the lock protocol; no orphan repair or cooldown implemented. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
