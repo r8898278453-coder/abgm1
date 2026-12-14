@@ -2663,8 +2663,8 @@ async function main() {
       .replace('id: string, company: DbCompany', 'id, company')
       .replace('payload: any', 'payload').replace('d.verified_at!', 'd.verified_at');
     const dependencies = ['getCompanyDataPayload', 'getCompanyReviews', 'getCompanyPosts', 'getAllLeads',
-      'getCustomDomainsByCompany', 'getLatestKeywordObservations', 'getCompanyIntegrations', 'getExternalAdCampaigns'];
-    const make = new Function('env', 'const {' + dependencies.join(',') + '}=env;\n' + code + '\nreturn readCompanyIntelligenceEvidence;');
+      'getCustomDomainsByCompany', 'getLatestKeywordObservations', 'getCompanyIntegrations', 'getExternalAdCampaigns', 'getCompanyPublishingRecords'];
+    const make = new Function('env', 'const {' + dependencies.join(',') + ',resolveScheduledTimestamp}=env;\n' + code + '\nreturn readCompanyIntelligenceEvidence;');
     const company = { id: 'c1', name: 'Tenant', category: 'Services', city: 'Mumbai', phone: '', website: '', google_place_id: 'place1' };
     const integration = { company_id: 'c1', provider: 'google', status: 'verified', credentials: { apiKey: 'test' } };
     const domain = { company_id: 'c1', status: 'active', ssl_status: 'active', verified_at: '2026-12-14T00:00:00Z' };
@@ -2681,6 +2681,16 @@ async function main() {
     assert.equal(confirmed.isDomainVerified, true);
     assert.deepEqual(confirmed.activeReviews, []);
     assert.deepEqual(confirmed.externalAdCampaigns, []);
+    assert.deepEqual(confirmed.publishingRecords, []);
+    assert.deepEqual(confirmed.upcomingScheduledPostIds, []);
+    const scheduled = await make({ ...env, getCompanyPosts: async () => [
+      { id: 'future', company_id: 'c1', status: 'scheduled', scheduled_date: 'future' },
+      { id: 'expired', company_id: 'c1', status: 'scheduled', scheduled_date: 'expired' },
+      { id: 'invalid', company_id: 'c1', status: 'scheduled', scheduled_date: 'invalid' },
+      { id: 'foreign', company_id: 'foreign', status: 'scheduled', scheduled_date: 'future' },
+      { id: 'draft', company_id: 'c1', status: 'draft', scheduled_date: 'future' },
+    ], resolveScheduledTimestamp: (date: string) => date === 'future' ? Date.now() + 3600000 : date === 'expired' ? Date.now() - 3600000 : null })('c1', company);
+    assert.deepEqual(scheduled.upcomingScheduledPostIds, ['future']);
     assert.equal(confirmed.businessProfile.address, undefined);
     for (const invalid of [
       { ...integration, status: 'unverified' }, { ...integration, company_id: 'foreign' },
@@ -2710,6 +2720,7 @@ async function main() {
       const handler = source.slice(routeStart, routeEnd);
       assert.ok(handler.includes('await readCompanyIntelligenceEvidence(id, company)'));
       assert.ok(handler.includes('externalAdCampaigns,'));
+      assert.ok(handler.includes('publishingRecords, upcomingScheduledPostIds, overrideTimestamp: observedAt,'));
       assert.ok(!handler.includes('.catch(() => [])'));
       assert.ok(handler.includes('res.status(503)'));
     }
