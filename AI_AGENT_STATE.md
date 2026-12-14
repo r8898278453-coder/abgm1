@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Shared CRM stage metrics — 2026-12-15 IST
+
+Application commits c1ace7f, 7cc11e6; regression commit 191b938. Growth Score and Executive Summary share distinct eligible CRM stage counts; opportunity/proposal count towards qualification and won does not establish verified customer/payment conversion. 97/97 combined isolated assertions passed (16 new CRM assertions; fixture URL shim). Full build, imported suites, DB, browser and provider acceptance pending; no push workflow runs for 191b938. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Safe configuration-block retry — 2026-12-15 IST
 
 Application commits 3d02795, e018bc7; regression commit 25498d8. Backend and UI permit retry only for explicitly approved WhatsApp/Meta campaign configuration blocks with stored NOT_ATTEMPTED evidence. Legacy, reservation and other uncertain blocked actions cannot replay. 82/82 isolated assertions passed. Local Git DNS failure and no push workflow runs for ee598fc prevent full repository acceptance in this environment; full imported suites, build, MySQL, browser and provider acceptance pending. No automatic retry/reconciliation introduced. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
