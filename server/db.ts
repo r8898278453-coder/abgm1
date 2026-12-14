@@ -5672,6 +5672,89 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
 }
 
 // A user decision, its linked recommendation and its audit record must commit together.
+// Finalize a claimed action without splitting the result, recommendation and audit writes.
+export async function finalizeAutonomousExecution(
+  expected: DbAutonomousAction,
+  outcome: { state: 'executed' | 'blocked' | 'failed'; verification: 'verified' | 'failed' | 'unavailable'; providerResponse?: any; error?: string },
+  actor: string
+): Promise<DbAutonomousAction | null> {
+  if (!expected.id || !expected.company_id || !actor ||
+      !['approved', 'auto_approved'].includes(expected.approval_status) ||
+      !['executed', 'blocked', 'failed'].includes(outcome.state) ||
+      (outcome.state === 'executed' ? outcome.verification !== 'verified' || outcome.providerResponse?.verified !== true :
+        !['failed', 'unavailable'].includes(outcome.verification) || !outcome.error)) {
+    throw new Error('INVALID_AUTONOMOUS_OUTCOME');
+  }
+  const eligible = (row: any) => row && row.id === expected.id && row.company_id === expected.company_id &&
+    row.action_type === expected.action_type && row.approval_status === expected.approval_status &&
+    row.execution_state === 'executing' && (row.recommendation_id || null) === (expected.recommendation_id || null);
+  const now = new Date().toISOString();
+  const patch: Partial<DbAutonomousAction> = {
+    execution_state: outcome.state, verification_state: outcome.verification,
+    provider_response: outcome.providerResponse ?? null,
+    executed_at: outcome.state === 'executed' ? now : null, error: outcome.error ?? null,
+  };
+  const log: DbAutonomousAuditLog = {
+    id: 'aal_' + crypto.randomUUID().replace(/-/g, ''), company_id: expected.company_id,
+    action_id: expected.id, actor, timestamp: now,
+    event_type: outcome.state === 'executed' ? 'ACTION_EXECUTED_VERIFIED' :
+      outcome.state === 'blocked' ? 'ACTION_EXECUTION_BLOCKED' : 'ACTION_EXECUTION_FAILED',
+    details: { actionType: expected.action_type, providerResponse: patch.provider_response, error: patch.error,
+      verificationState: outcome.verification },
+  };
+  const validRec = (row: any) => row && row.id === expected.recommendation_id &&
+    row.company_id === expected.company_id && row.action_type === expected.action_type &&
+    ['pending', 'approved'].includes(row.status);
+  const db = await getDbPool();
+  if (db) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows]: any = await conn.query('SELECT * FROM autonomous_actions WHERE id = ? AND company_id = ? FOR UPDATE',
+        [expected.id, expected.company_id]);
+      if (!Array.isArray(rows)) throw new Error('INVALID_AUTONOMOUS_ACTION_QUERY');
+      if (rows.length !== 1 || !eligible(rows[0])) { await conn.rollback(); return null; }
+      if (outcome.state === 'executed' && expected.recommendation_id) {
+        const [recs]: any = await conn.query('SELECT id, company_id, action_type, status FROM autonomous_recommendations WHERE id = ? AND company_id = ? FOR UPDATE',
+          [expected.recommendation_id, expected.company_id]);
+        if (!Array.isArray(recs) || recs.length !== 1 || !validRec(recs[0])) throw new Error('AUTONOMOUS_FINALIZATION_RECOMMENDATION_UNCONFIRMED');
+        const [recWrite] = await conn.query<mysql.ResultSetHeader>(
+          "UPDATE autonomous_recommendations SET status = 'executed' WHERE id = ? AND company_id = ? AND status = ?",
+          [expected.recommendation_id, expected.company_id, recs[0].status]);
+        if (recWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_FINALIZATION_RECOMMENDATION_UNCONFIRMED');
+      }
+      const [write] = await conn.query<mysql.ResultSetHeader>(
+        "UPDATE autonomous_actions SET execution_state = ?, verification_state = ?, provider_response = ?, executed_at = ?, error = ? WHERE id = ? AND company_id = ? AND approval_status = ? AND execution_state = 'executing'",
+        [patch.execution_state, patch.verification_state, patch.provider_response === null ? null : JSON.stringify(patch.provider_response),
+          patch.executed_at, patch.error, expected.id, expected.company_id, expected.approval_status]);
+      if (write.affectedRows !== 1) throw new Error('AUTONOMOUS_FINALIZATION_ACTION_UNCONFIRMED');
+      const [auditWrite] = await conn.query<mysql.ResultSetHeader>(
+        'INSERT INTO autonomous_audit_logs (id, company_id, action_id, actor, event_type, details, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [log.id, log.company_id, log.action_id, log.actor, log.event_type, JSON.stringify(log.details), now]);
+      if (auditWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_FINALIZATION_AUDIT_UNCONFIRMED');
+      const row = rows[0];
+      const result: DbAutonomousAction = { ...row, ...patch,
+        payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
+        source_evidence: typeof row.source_evidence === 'string' ? JSON.parse(row.source_evidence) : row.source_evidence };
+      await conn.commit();
+      return result;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally { conn.release(); }
+  }
+  assertNotProductionFallback('finalizeAutonomousExecution');
+  const row = inMemoryAutonomousActions.find(a => a.id === expected.id && a.company_id === expected.company_id);
+  if (!row || !eligible(row)) return null;
+  const rec = outcome.state === 'executed' && expected.recommendation_id
+    ? inMemoryAutonomousRecommendations.find(r => r.id === expected.recommendation_id && r.company_id === expected.company_id) : undefined;
+  if (outcome.state === 'executed' && expected.recommendation_id && (!rec || !validRec(rec))) throw new Error('AUTONOMOUS_FINALIZATION_RECOMMENDATION_UNCONFIRMED');
+  Object.assign(row, patch);
+  if (rec) rec.status = 'executed';
+  inMemoryAutonomousAuditLogs.unshift(log);
+  return { ...row };
+}
+
 export async function decideAutonomousAction(
   expected: DbAutonomousAction, decision: 'approved' | 'rejected', actor: string
 ): Promise<DbAutonomousAction | null> {
