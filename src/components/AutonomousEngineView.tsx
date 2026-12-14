@@ -44,6 +44,16 @@ interface AutonomousEngineViewProps {
   companyId?: string;
 }
 
+export function getAutonomousActionControls(action: AutonomousAction, companyId: string | undefined, confirmed: boolean, paused: boolean, busy: boolean, uncertain: boolean) {
+  const owned = Boolean(companyId && action.company_id === companyId);
+  const ready = action.execution_state === 'idle' || action.execution_state === 'queued';
+  const canDecide = owned && confirmed && !busy && !uncertain && ready && action.approval_status === 'pending_approval';
+  const canExecute = owned && confirmed && !busy && !uncertain && !paused && ready &&
+    (action.approval_status === 'approved' || action.approval_status === 'auto_approved');
+  return { canDecide, canExecute, reconciliation: uncertain || action.execution_state === 'executing' || action.execution_state === 'failed' ||
+    (action.execution_state === 'blocked' && action.approval_status !== 'rejected') };
+}
+
 const DEFAULT_SETTINGS: ApprovalRules = {
   googlePosts: 'approval',
   reviewReplies: 'approval',
@@ -72,6 +82,16 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   const actionInFlight = useRef(new Set<string>());
   const [busyActionIds, setBusyActionIds] = useState<string[]>([]);
   const isMounted = useRef(true);
+  const refreshGeneration = useRef(0);
+  const confirmedRef = useRef(false);
+  const [dataConfirmed, setDataConfirmed] = useState(false);
+  const uncertainActions = useRef(new Set<string>());
+  const [uncertainIds, setUncertainIds] = useState<string[]>([]);
+  const invalidateConfirmation = () => {
+    refreshGeneration.current++;
+    confirmedRef.current = false;
+    setDataConfirmed(false);
+  };
   const [isTogglingAutopilot, setIsTogglingAutopilot] = useState(false);
   const [isTogglingEmergency, setIsTogglingEmergency] = useState(false);
   const [activeTab, setActiveTab] = useState<'actions' | 'recommendations' | 'audit'>('actions');
@@ -80,27 +100,39 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   const approvalSettings = propSettings || localSettings;
 
   const fetchAutonomousData = async () => {
+    if (!companyId || !isMounted.current) return;
+    const generation = ++refreshGeneration.current;
+    confirmedRef.current = false;
+    setDataConfirmed(false);
     try {
-      if (!companyId) return;
       const compParam = `?companyId=${encodeURIComponent(companyId)}`;
       const [actionsData, recsData, logsData, statusData] = await Promise.all([
         apiRequest<{ success: boolean; actions: AutonomousAction[] }>(`/api/autonomous/actions${compParam}`).catch(() => null),
         apiRequest<{ success: boolean; recommendations: AutonomousRecommendation[] }>(`/api/autonomous/recommendations${compParam}`).catch(() => null),
         apiRequest<{ success: boolean; logs: AutonomousAuditLog[] }>(`/api/autonomous/audit-logs${compParam}`).catch(() => null),
-        apiRequest<{ success: boolean; autopilotEnabled: boolean; globalEmergencyStop: boolean }>(`/api/autonomous/status${compParam}`).catch(() => null),
+        apiRequest<{ success: boolean; companyId: string; autopilotEnabled: boolean; globalEmergencyStop: boolean }>(`/api/autonomous/status${compParam}`).catch(() => null),
       ]);
 
-      if (!isMounted.current) return;
-      if (actionsData?.success && Array.isArray(actionsData.actions)) {
+      if (!isMounted.current || generation !== refreshGeneration.current) return;
+      const actionReadConfirmed = actionsData?.success === true && Array.isArray(actionsData.actions) &&
+        actionsData.actions.every(a => a && a.company_id === companyId && typeof a.id === 'string' && a.id.length > 0) &&
+        new Set(actionsData.actions.map(a => a.id)).size === actionsData.actions.length;
+      if (actionReadConfirmed && actionsData) {
         setActions(actionsData.actions);
+        for (const a of actionsData.actions) {
+          if (['executed', 'failed', 'executing', 'blocked'].includes(a.execution_state || '')) uncertainActions.current.delete(a.id);
+        }
+        setUncertainIds([...uncertainActions.current]);
       }
       if (recsData?.success && Array.isArray(recsData.recommendations)) {
-        setRecommendations(recsData.recommendations);
+        setRecommendations(recsData.recommendations.filter(r => r.company_id === companyId));
       }
       if (logsData?.success && Array.isArray(logsData.logs)) {
-        setAuditLogs(logsData.logs);
+        setAuditLogs(logsData.logs.filter(l => l.company_id === companyId));
       }
-      if (statusData?.success) {
+      const statusConfirmed = statusData?.success === true && statusData.companyId === companyId &&
+        typeof statusData.autopilotEnabled === 'boolean' && typeof statusData.globalEmergencyStop === 'boolean';
+      if (statusConfirmed && statusData) {
         if (typeof statusData.autopilotEnabled === 'boolean') {
           setIsAutopilotOn(statusData.autopilotEnabled);
         }
@@ -108,19 +140,22 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
           setIsEmergencyPaused(statusData.globalEmergencyStop);
         }
       }
+      confirmedRef.current = Boolean(actionReadConfirmed && statusConfirmed);
+      setDataConfirmed(confirmedRef.current);
     } catch {
-      // Keep existing state on error
+      // Keep existing state on error; execution controls remain disabled.
     }
   };
 
   useEffect(() => {
     isMounted.current = true;
     void fetchAutonomousData();
-    return () => { isMounted.current = false; };
+    return () => { isMounted.current = false; refreshGeneration.current++; confirmedRef.current = false; };
   }, [companyId]);
 
   const handleToggleAutopilot = async () => {
     if (!companyId || !isMounted.current) return;
+    invalidateConfirmation();
     setIsTogglingAutopilot(true);
     const targetState = !isAutopilotOn;
     try {
@@ -150,13 +185,14 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         message: err?.message || 'Network error updating Autopilot state.',
       });
     } finally {
-      setIsTogglingAutopilot(false);
+      if (isMounted.current) { setIsTogglingAutopilot(false); await fetchAutonomousData(); }
       setTimeout(() => setStatusNotice(null), 5000);
     }
   };
 
   const handleToggleEmergencyStop = async () => {
     if (!companyId || !isMounted.current) return;
+    invalidateConfirmation();
     setIsTogglingEmergency(true);
     const targetState = !isEmergencyPaused;
     try {
@@ -188,7 +224,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         message: err?.message || 'Network error updating Emergency Stop.',
       });
     } finally {
-      setIsTogglingEmergency(false);
+      if (isMounted.current) { setIsTogglingEmergency(false); await fetchAutonomousData(); }
       setTimeout(() => setStatusNotice(null), 5000);
     }
   };
@@ -204,6 +240,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
 
   const handleRunCycle = async () => {
     if (!companyId || !isMounted.current) return;
+    invalidateConfirmation();
     setIsRunningCycle(true);
     try {
       const data = await apiRequest<{ success: boolean; result?: any; error?: string }>('/api/autonomous/run-cycle', {
@@ -229,16 +266,20 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
     } catch (err: any) {
       setStatusNotice({ type: 'error', message: err?.message || 'Network error running autonomous cycle.' });
     } finally {
-      setIsRunningCycle(false);
+      if (isMounted.current) { setIsRunningCycle(false); await fetchAutonomousData(); }
       setTimeout(() => setStatusNotice(null), 6000);
     }
   };
 
-  const beginAction = (actionId: string) => {
-    if (!companyId || !isMounted.current || actionInFlight.current.has(actionId)) return false;
+  const beginAction = (actionId: string, mode: 'decision' | 'execute') => {
+    if (!companyId || !isMounted.current || actionInFlight.current.size > 0) return false;
     const action = actions.find(a => a.id === actionId);
-    if (!action || action.company_id !== companyId || action.approval_status !== 'pending_approval') return false;
+    if (!action) return false;
+    const controls = getAutonomousActionControls(action, companyId, confirmedRef.current,
+      isEmergencyPaused || !isAutopilotOn, false, uncertainActions.current.has(actionId));
+    if (mode === 'decision' ? !controls.canDecide : !controls.canExecute) return false;
     actionInFlight.current.add(actionId);
+    invalidateConfirmation();
     setBusyActionIds(prev => [...prev, actionId]);
     return true;
   };
@@ -248,55 +289,50 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
     if (isMounted.current) setBusyActionIds(prev => prev.filter(id => id !== actionId));
   };
 
-  const handleApproveAndExecute = async (actionId: string) => {
-    if (isEmergencyPaused || !beginAction(actionId)) return;
+  const handleDecision = async (actionId: string, decision: 'approve' | 'reject') => {
+    if (!beginAction(actionId, 'decision')) return;
     try {
-      const approval = await apiRequest<{ success: boolean; action?: AutonomousAction; error?: string }>(
-        `/api/autonomous/actions/${encodeURIComponent(actionId)}/approve`, { method: 'POST' }
+      const result = await apiRequest<{ success: boolean; action?: AutonomousAction; error?: string }>(
+        `/api/autonomous/actions/${encodeURIComponent(actionId)}/${decision}`, { method: 'POST' }
       );
       if (!isMounted.current) return;
-      if (!approval.success || approval.action?.id !== actionId ||
-          approval.action?.company_id !== companyId || approval.action?.approval_status !== 'approved') {
-        throw new Error(approval.error || 'Server did not confirm action approval.');
+      const expected = decision === 'approve' ? 'approved' : 'rejected';
+      if (!result.success || result.action?.id !== actionId ||
+          result.action?.company_id !== companyId || result.action?.approval_status !== expected) {
+        throw new Error(result.error || 'Server did not confirm action decision.');
       }
-      // Record the confirmed approval immediately, including when execution fails.
-      const approvedAction = approval.action;
-      setActions(prev => prev.map(a => a.id === actionId ? approvedAction : a));
-
-      const execData = await apiRequest<{ success: boolean; result?: any; error?: string }>(
-        `/api/autonomous/actions/${encodeURIComponent(actionId)}/execute`, { method: 'POST' }
-      );
-      if (!isMounted.current) return;
-      if (execData.success && execData.result?.status === 'EXECUTED') {
-        setStatusNotice({ type: 'success', message: `Executed: ${execData.result.message || 'Server confirmed execution.'}` });
-        await onApproveAction(actionId);
-      } else {
-        setStatusNotice({ type: 'error', message: execData.result?.message || execData.error || 'Execution blocked by guardrails.' });
-      }
+      const confirmedAction = result.action;
+      setActions(prev => prev.map(a => a.id === actionId ? confirmedAction : a));
+      setStatusNotice({ type: 'info', message: decision === 'approve'
+        ? 'Action approved. Execution is a separate step.' : 'Action rejected by user.' });
     } catch (err: any) {
-      if (isMounted.current) setStatusNotice({ type: 'error', message: err?.message || 'Error approving action.' });
+      if (isMounted.current) setStatusNotice({ type: 'error', message: err?.message || 'Decision not confirmed. Refresh records.' });
     } finally {
       if (isMounted.current) await fetchAutonomousData();
       finishAction(actionId);
     }
   };
 
-  const handleRejectAction = async (actionId: string) => {
-    if (!beginAction(actionId)) return;
+  const handleExecuteAction = async (actionId: string) => {
+    if (!beginAction(actionId, 'execute')) return;
+    uncertainActions.current.add(actionId);
+    setUncertainIds([...uncertainActions.current]);
     try {
-      const result = await apiRequest<{ success: boolean; action?: AutonomousAction; error?: string }>(
-        `/api/autonomous/actions/${encodeURIComponent(actionId)}/reject`, { method: 'POST' }
+      const execData = await apiRequest<{ success: boolean; result?: any; error?: string }>(
+        `/api/autonomous/actions/${encodeURIComponent(actionId)}/execute`, { method: 'POST' }
       );
       if (!isMounted.current) return;
-      if (!result.success || result.action?.id !== actionId ||
-          result.action?.company_id !== companyId || result.action?.approval_status !== 'rejected') {
-        throw new Error(result.error || 'Server did not confirm action rejection.');
+      if (execData.success === true && execData.result?.status === 'EXECUTED' &&
+          execData.result?.verificationState === 'verified' && execData.result?.companyId === companyId &&
+          execData.result?.actionId === actionId) {
+        setStatusNotice({ type: 'success', message: execData.result.message || 'Server confirmed execution.' });
+        await onApproveAction(actionId);
+      } else {
+        throw new Error(execData.result?.message || execData.error || 'Execution outcome not confirmed.');
       }
-      const rejectedAction = result.action;
-      setActions(prev => prev.map(a => a.id === actionId ? rejectedAction : a));
-      setStatusNotice({ type: 'info', message: 'Action rejected by user.' });
     } catch (err: any) {
-      if (isMounted.current) setStatusNotice({ type: 'error', message: err?.message || 'Error rejecting action.' });
+      if (isMounted.current) setStatusNotice({ type: 'error', message: (err?.message || 'Execution outcome not confirmed.') +
+        ' Refresh records and reconcile provider evidence before another dispatch.' });
     } finally {
       if (isMounted.current) await fetchAutonomousData();
       finishAction(actionId);
@@ -321,7 +357,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={handleRunCycle}
-            disabled={!companyId || isRunningCycle || isEmergencyPaused}
+            disabled={!companyId || !dataConfirmed || busyActionIds.length > 0 || isRunningCycle || isEmergencyPaused || !isAutopilotOn}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isRunningCycle
                 ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
@@ -334,7 +370,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
 
           <button
             onClick={handleToggleAutopilot}
-            disabled={!companyId || isTogglingAutopilot}
+            disabled={!companyId || !dataConfirmed || isTogglingAutopilot || isTogglingEmergency || busyActionIds.length > 0}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isAutopilotOn
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
@@ -347,7 +383,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
 
           <button
             onClick={handleToggleEmergencyStop}
-            disabled={!companyId || isTogglingEmergency}
+            disabled={!companyId || !dataConfirmed || isTogglingEmergency || isTogglingAutopilot}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isEmergencyPaused
                 ? 'bg-rose-600 text-white border-rose-600'
@@ -360,6 +396,11 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         </div>
       </div>
 
+      <div className="flex items-center justify-between gap-3 text-xs text-slate-600">
+        <span>{dataConfirmed ? 'Action records and safety state confirmed.' : 'Action records or safety state unconfirmed. Controls are disabled.'}</span>
+        <button onClick={() => void fetchAutonomousData()} disabled={!companyId || busyActionIds.length > 0 || isTogglingAutopilot || isTogglingEmergency || isRunningCycle}
+          className="border rounded-xl px-3 py-2 font-bold">Refresh records</button>
+      </div>
       {/* Kill Switch Alert Banner */}
       {isEmergencyPaused && (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs font-medium text-rose-900 flex items-center gap-3 shadow-xs">
@@ -544,8 +585,10 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                 </div>
               ) : (
                 actions.map((act) => {
-                  const isPending = act.approval_status === 'pending_approval' || act.status === 'pending_approval';
-                  const isExecuted = act.execution_state === 'executed' || act.status === 'auto_executed' || act.status === 'executed';
+                  const isPending = act.approval_status === 'pending_approval';
+                  const controls = getAutonomousActionControls(act, companyId, dataConfirmed,
+                    isEmergencyPaused || !isAutopilotOn, busyActionIds.length > 0, uncertainIds.includes(act.id));
+                  const isExecuted = act.execution_state === 'executed' && act.verification_state === 'verified';
                   const isBlocked = act.execution_state === 'blocked' || act.status === 'blocked';
                   const isFailed = act.execution_state === 'failed' || act.status === 'failed';
 
@@ -616,21 +659,23 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                         </div>
                       )}
 
-                      {isPending && (
+                      {controls.reconciliation && <p className="text-amber-800 bg-amber-50 rounded-lg p-2">Reconciliation required or execution in progress. Refresh records; do not replay an uncertain dispatch.</p>}
+                      {controls.canExecute && <button onClick={() => void handleExecuteAction(act.id)} className="bg-indigo-600 text-white rounded-xl px-4 py-2 font-bold">Execute approved action</button>}
+                      {controls.canDecide && (
                         <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                           <button
-                            onClick={() => handleRejectAction(act.id)}
+                            onClick={() => handleDecision(act.id, 'reject')}
                             disabled={!companyId || busyActionIds.includes(act.id)}
                             className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold px-3 py-1.5 rounded-xl transition text-xs flex items-center gap-1"
                           >
                             <XCircle className="w-3.5 h-3.5 text-slate-500" /> Reject
                           </button>
                           <button
-                            onClick={() => handleApproveAndExecute(act.id)}
-                            disabled={!companyId || isEmergencyPaused || busyActionIds.includes(act.id)}
+                            onClick={() => handleDecision(act.id, 'approve')}
+                            disabled={!companyId || busyActionIds.includes(act.id)}
                             className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-1.5 rounded-xl transition shadow-xs text-xs flex items-center gap-1"
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Execute
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Approve
                           </button>
                         </div>
                       )}
