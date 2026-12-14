@@ -29,6 +29,7 @@ import {
 import { getCompanyExternalAdCampaigns } from './adCampaignService';
 import { sendWhatsAppCloudMessage, resolveWhatsAppCredentials } from './metaWhatsAppService';
 import { executePublishingJob } from './publishingEngine';
+import { readRankMetricEvidence } from './growthScoreEngine';
 
 // Global emergency stop state, persisted atomically on the shared application filesystem.
 const EMERGENCY_STOP_FILE = path.join(process.cwd(), 'uploads', '.emergency_stop.json');
@@ -98,6 +99,35 @@ export interface RunCycleResult {
   message: string;
 }
 
+// A recommendation is not a provider receipt. Avoid repeating an existing
+// non-rejected action for the same subject, including actions awaiting reconciliation.
+export function hasExistingAutonomousSubject(actions: any[], companyId: string, type: string, subject: string): boolean {
+  return actions.some(a => a && a.company_id === companyId && a.action_type === type &&
+    a.approval_status !== 'rejected' && (type === 'review_reply' ? a.payload?.reviewId === subject :
+      type === 'publish_post' ? typeof a.payload?.keyword === 'string' &&
+        a.payload.keyword.trim().toLowerCase() === subject.trim().toLowerCase() :
+      type === 'adjust_campaign' ? a.payload?.adCampaignId === subject : false));
+}
+
+export function buildReviewRecommendationEvidence(review: any, companyName: string) {
+  const rating = typeof review.rating === 'number' && Number.isFinite(review.rating) &&
+    review.rating >= 1 && review.rating <= 5 ? review.rating : null;
+  const verified = review.provenance_status === 'GOOGLE_VERIFIED' &&
+    typeof review.external_review_id === 'string' && Boolean(review.external_review_id.trim());
+  const risk = rating === null || rating <= 3 ? 'medium' as const : 'low' as const;
+  const author = typeof review.author === 'string' && review.author.trim() ? review.author.trim() : 'customer';
+  const ratingLabel = rating === null ? 'rating unavailable' : rating + '★';
+  return {
+    rating, risk,
+    observation: (verified ? 'Provider-verified' : 'Recorded') + ' customer review by ' + author +
+      ' (' + ratingLabel + ') has no recorded reply.',
+    recommendedAction: 'Review and record an owner reply to ' + author + '. External publication requires provider confirmation.',
+    replyText: risk === 'medium'
+      ? 'Thank you for sharing your feedback, ' + author + '. We appreciate the opportunity to understand your experience. Please contact our team if you would like to discuss it.'
+      : 'Thank you for your feedback, ' + author + '! We appreciate your support of ' + companyName + '.',
+  };
+}
+
 /**
  * OBSERVE -> DETECT -> ANALYZE -> RECOMMEND
  * Evaluates strictly verified database observations. Never invents observations.
@@ -141,16 +171,21 @@ export async function runAutonomousCycle(
   }
 
   // 1. [OBSERVE] - Retrieve real grounded observations from DB
-  const [keywordObs, competitorObs, reviews, leads, adCampaigns] = await Promise.all([
+  const [rawKeywordObs, competitorObs, rawReviews, leads, adCampaigns, existingActions] = await Promise.all([
     getLatestKeywordObservations(companyId),
     getLatestCompetitorObservations(companyId),
     getCompanyReviews(companyId),
     getAllLeads(companyId),
     getCompanyExternalAdCampaigns(companyId),
+    getAutonomousActionsByCompany(companyId),
   ]);
+  const nowStr = new Date().toISOString();
+  const keywordObs = readRankMetricEvidence(rawKeywordObs, companyId, nowStr);
+  const reviews = rawReviews.filter(r => r && r.company_id === companyId && typeof r.id === 'string' && r.id.trim());
 
   const totalObservations =
-    keywordObs.length + competitorObs.length + reviews.length + leads.length + adCampaigns.length;
+    keywordObs.length + competitorObs.filter(o => o.company_id === companyId).length + reviews.length +
+    leads.filter(l => l.company_id === companyId).length + adCampaigns.filter(a => a.company_id === companyId).length;
 
   // Zero-invention rule: If no real verified data points exist, return INSUFFICIENT_EVIDENCE
   if (totalObservations === 0) {
@@ -162,44 +197,42 @@ export async function runAutonomousCycle(
       recommendations: [],
       actionsCreated: 0,
       status: 'INSUFFICIENT_EVIDENCE',
-      message: 'No verified telemetry observations found for company. Zero synthetic recommendations produced.',
+      message: 'No eligible recorded observations found for company. Zero synthetic recommendations produced.',
     };
   }
 
   const generatedRecommendations: DbAutonomousRecommendation[] = [];
   const createdActions: DbAutonomousAction[] = [];
-  const nowStr = new Date().toISOString();
 
   // 2. [DETECT] & 3. [ANALYZE] & 4. [RECOMMEND]
 
   // --- TRIGGER A: Unreplied Customer Reviews ---
   const unrepliedReviews = reviews.filter(
-    (r) => !r.replied && (!r.reply_text || r.reply_text.trim().length === 0)
+    (r) => !r.replied && (!r.reply_text || r.reply_text.trim().length === 0) &&
+      !hasExistingAutonomousSubject(existingActions, companyId, 'review_reply', r.id)
   );
 
   for (const review of unrepliedReviews.slice(0, 3)) {
-    const isCritical = Number(review.rating) <= 3;
-    const risk: 'low' | 'medium' | 'high' = isCritical ? 'medium' : 'low';
+    const evidence = buildReviewRecommendationEvidence(review, company.name);
+    const risk = evidence.risk;
+    // Local-only / unknown provenance replies always require a human review.
     const policy = approvalPolicy.reviewReplies || 'approval';
-    const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' ? 'auto' : 'required';
-
-    const suggestedReply = isCritical
-      ? `Thank you for sharing your feedback, ${review.author}. We take customer satisfaction seriously and would like to resolve this directly. Please contact our support team at ${company.phone || 'support'}.`
-      : `Thank you for the wonderful ${review.rating}-star review, ${review.author}! We appreciate your trust in ${company.name}.`;
+    const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' &&
+      review.provenance_status === 'GOOGLE_VERIFIED' && review.external_review_id?.trim() ? 'auto' : 'required';
 
     const rec = await createAutonomousRecommendation({
       company_id: companyId,
-      observation: `Verified customer review by ${review.author} (${review.rating}★) has no recorded owner reply.`,
+      observation: evidence.observation,
       evidence_ids: [review.id],
       source: 'reviews',
       timestamp: review.created_at || nowStr,
-      recommended_action: `Publish verified AI-assisted owner reply to ${review.author}'s ${review.rating}★ review.`,
+      recommended_action: evidence.recommendedAction,
       action_type: 'review_reply',
       action_payload: {
         reviewId: review.id,
-        replyText: suggestedReply,
+        replyText: evidence.replyText,
         author: review.author,
-        rating: review.rating,
+        rating: evidence.rating,
       },
       affected_metric: 'Reputation & Google Local Review Response Rate',
       confidence: 96,
@@ -230,7 +263,6 @@ export async function runAutonomousCycle(
   }
 
   // --- TRIGGER B: Uncontacted High-Intent CRM Leads ---
-  const existingActions = await getAutonomousActionsByCompany(companyId);
   const alreadyRecommendedLeads = new Set(existingActions.filter(a => a.company_id === companyId &&
     a.action_type === 'send_whatsapp' && a.approval_status !== 'rejected').map(a => a.payload?.leadId));
   const newHighIntentLeads = leads.filter(l => l.company_id === companyId && l.stage === 'new' &&
@@ -284,17 +316,24 @@ export async function runAutonomousCycle(
   }
 
   // --- TRIGGER C: Local SEO Rank Drop or Map Pack Opportunity ---
-  const droppedKeywords = keywordObs.filter((k) => k.position !== null && k.position > 3);
+  const seenKeywords = new Set<string>();
+  const droppedKeywords = keywordObs.filter(k => {
+    if (typeof k.keyword !== 'string' || !k.keyword.trim() || typeof k.id !== 'string' || !k.id.trim() || k.position <= 3) return false;
+    const key = k.keyword.trim().toLowerCase();
+    if (seenKeywords.has(key) || hasExistingAutonomousSubject(existingActions, companyId, 'publish_post', key)) return false;
+    seenKeywords.add(key);
+    return true;
+  });
   for (const kw of droppedKeywords.slice(0, 2)) {
     const risk: 'low' | 'medium' | 'high' = 'low';
     const policy = approvalPolicy.googlePosts || 'approval';
     const approvalReq: 'auto' | 'required' = policy === 'auto' ? 'auto' : 'required';
 
-    const postCaption = `Looking for top-tier ${kw.keyword} in ${company.city || 'your area'}? ${company.name} delivers proven solutions with expert support. Contact us today!`;
+    const postCaption = `Learn more about ${company.name} in ${company.city || 'your area'}. Contact our team to discuss your needs.`;
 
     const rec = await createAutonomousRecommendation({
       company_id: companyId,
-      observation: `Tracked keyword "${kw.keyword}" is currently ranking at position #${kw.position} (outside top 3 Map Pack).`,
+      observation: `Tracked keyword "${kw.keyword}" was observed at position #${kw.position} (outside top 3 Map Pack).`,
       evidence_ids: [kw.id],
       source: 'local_seo',
       timestamp: kw.timestamp || nowStr,
@@ -338,7 +377,8 @@ export async function runAutonomousCycle(
   const activeAdsWithSpend = adCampaigns.filter(ad => ad.company_id === companyId &&
     ad.provider === 'meta_ads' && ad.status === 'ACTIVE' && typeof ad.spend === 'number' &&
     Number.isFinite(ad.spend) && ad.spend > 0 && ad.conversion_tracking_status === 'ACTIVE' &&
-    ad.conversions === 0 && isFreshAdEvidence(ad.fetched_at));
+    ad.conversions === 0 && isFreshAdEvidence(ad.fetched_at) &&
+    !hasExistingAutonomousSubject(existingActions, companyId, 'adjust_campaign', ad.id));
   for (const ad of activeAdsWithSpend.slice(0, 1)) {
     // Ad budget and mass marketing changes are strictly classified as HIGH risk
     const risk: 'low' | 'medium' | 'high' = 'high';
@@ -408,7 +448,7 @@ export async function runAutonomousCycle(
     recommendations: generatedRecommendations,
     actionsCreated: createdActions.length,
     status: 'SUCCESS',
-    message: `Evaluated ${totalObservations} verified telemetry signals. Produced ${generatedRecommendations.length} grounded recommendations.`,
+    message: `Evaluated ${totalObservations} eligible recorded observations. Produced ${generatedRecommendations.length} grounded recommendations.`,
   };
 }
 
