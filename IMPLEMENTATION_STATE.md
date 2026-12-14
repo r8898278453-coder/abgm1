@@ -1,5 +1,14 @@
 # Implementation State
 
+## 2026-12-15 IST — Confirmed content activity evidence (acceptance pending)
+
+- Added tenant-scoped publishing ledger repository read with parameterized query, strict query failure propagation, and production fallback guard (8b53b80).
+- Growth Score and Executive Summary share content evidence filtering (50a13cc, 337918a). A published post counts only once, requires the current published state, exact tenant identity and nonempty successful provider receipts dated no later than the observation time for every selected destination. Duplicate post identities, partial/unconfirmed publishing and foreign receipts do not count. Future scheduled plans are distinguished from delivery; draft-only or no qualifying content activity does not establish a score.
+- All three intelligence APIs retrieve the publishing ledger and upcoming scheduled IDs using the existing canonical schedule resolver and a shared observedAt timestamp (f9f4d2a). Failed repository reads propagate rather than returning empty records.
+- Permanent test and fixture commits d4e432a, 140e4c0, 89fc465, eb14da1, 4d0dcec. Executed 81/81 existing and new summary/shared-engine assertions against extracted committed code with TypeScript annotations removed and a fixture URL shim; 198/198 mocked canonical reader assertions (including repeated identity checks and mocked schedule resolution); 11/11 mocked ledger repository assertions. Total 290/290 isolated assertions, not independent E2E tests. Full Growth Score and Phase 5 fixtures updated but imported suites not run.
+- Scope is recorded publishing evidence, not fresh provider verification. Existing content weighting and social-media-to-content mapping remain unchanged. Ledger and post reads are not one transaction; schedule IDs depend on canonical reader validation, not independently parsed inside the engine. Historical provider receipts may not establish current external visibility. Full TypeScript build, imported test suites, real MySQL, browser and provider acceptance remain pending.
+- Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). No original task closure claimed.
+
 ## 2026-12-15 IST — Website and campaign metric evidence (acceptance pending)
 
 - Website scoring requires a valid HTTP(S) URL or stored verified custom domain. Configured URL alone scores 50 and is USER_ENTERED; verified domain scores 80; the additional 20 points require a single matching, nonfuture, explicitly resolved website audit. No recorded audit yields null unresolved-issue count, not a clean audit. Score describes presence/configuration, not measured uptime, performance or conversion (da783bb).
