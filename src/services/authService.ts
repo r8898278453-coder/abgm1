@@ -652,11 +652,13 @@ export async function syncExternalAdCampaignsApi(
   companyId?: string,
   provider = 'meta_ads'
 ): Promise<{ success: boolean; syncResult?: any; error?: string }> {
+  if (!companyId) return { success: false, error: 'Select a company first.' };
   try {
-    const res = await apiRequest<{ success: boolean; syncResult?: any; error?: string }>('/api/campaigns/external/sync', {
+    const res = await apiRequest<{ success: boolean; companyId: string; provider: string; syncResult?: any; error?: string }>('/api/campaigns/external/sync', {
       method: 'POST',
       body: JSON.stringify({ company_id: companyId, provider }),
     });
+    if (res.companyId !== companyId || res.provider !== provider) return { success: false, error: 'Provider sync response was not confirmed.' };
     return res;
   } catch (err: any) {
     return { success: false, error: err?.message || 'Sync request failed' };
@@ -1369,13 +1371,13 @@ export async function verifyCompanyDomainApi(
 }
 
 export async function deleteCompanyDomainApi(companyId: string, domainId: string): Promise<boolean> {
-  const res = await apiRequest<{ success: boolean; message: string }>(
+  const res = await apiRequest<{ success: boolean; companyId: string; domainId: string; message: string }>(
     `/api/companies/${encodeURIComponent(companyId)}/domains/${encodeURIComponent(domainId)}`,
     {
       method: 'DELETE',
     }
   );
-  if (res.success !== true) throw new Error('Domain deletion was not confirmed');
+  if (res.success !== true || res.companyId !== companyId || res.domainId !== domainId) throw new Error('Domain deletion was not confirmed');
   return true;
 }
 
