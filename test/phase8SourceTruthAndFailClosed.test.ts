@@ -2091,7 +2091,7 @@ async function main() {
       .replaceAll(": ContentPost['status']", '')
       .replaceAll(' as const', '');
     const makeHandlers = new Function('env',
-      'const {activeCompanyId, activeCompanyIdRef, workspaceLoadGeneration, dashboardPublishInFlight, setPostActionError, setContentPosts, contentPosts, publishContentPostApi, reconcileContentPostApi} = env;\\n' +
+      'const {activeCompanyId, activeCompanyIdRef, workspaceLoadGeneration, dashboardPublishInFlight, setPostActionError, setContentPosts, contentPosts, publishContentPostApi, reconcileContentPostApi,refreshGrowthScore = () => {}} = env;\\n' +
       handlers + '\\nreturn {handlePublishPost, handleConfirmedPostPublished, handleConfirmedPostDeleted};');
     const setup = (initialStatus = 'scheduled') => {
       let posts = [{ id: 'p1', status: initialStatus }, { id: 'p2', status: 'draft' }];
@@ -2293,7 +2293,7 @@ async function main() {
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end).replace('(): Promise<boolean>', '()');
     const make = new Function('env',
-      'const {activeCompanyId,isCurrentPostWorkspace,postRefreshGeneration,contentPostsRevision,fetchCompanyPosts,setContentPosts}=env;\n' +
+      'const {activeCompanyId,isCurrentPostWorkspace,postRefreshGeneration,contentPostsRevision,fetchCompanyPosts,setContentPosts,refreshGrowthScore = () => {}}=env;\n' +
       code + '\nreturn handleRefreshContentPosts;');
     for (const mode of ['confirmed', 'empty', 'workspace', 'revision', 'generation', 'failure']) {
       let writes = 0;
@@ -2331,7 +2331,7 @@ async function main() {
       .replaceAll(': ContentPost', '')
       .replaceAll(' as ReviewItem', '');
     const makeHandlers = new Function('env',
-      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,quickReviewInFlight,setPostActionError,reviews,business,setReviews,setContentPosts,replyToReviewApi}=env;\\n' +
+      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,quickReviewInFlight,setPostActionError,reviews,business,setReviews,setContentPosts,replyToReviewApi,refreshGrowthScore = () => {}}=env;\\n' +
       code + '\\nreturn {handleQuickApproveReviews,handleAddReviewReply,handleAddNewReview,handleDeleteReview,handleAddNewPost};');
     const setup = () => {
       const initial = [{ id: 'rev_1', replied: false }, { id: 'rev_2', replied: false }];
@@ -2410,7 +2410,7 @@ async function main() {
       .replaceAll('<{ success: boolean; actions: AutonomousAction[] }>', '')
       .replaceAll(': string', '');
     const makeHandler = new Function('env',
-      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,fetchCompanyReviews,fetchCompanyPosts,apiRequest,setReviews,setContentPosts,setActions,setPostActionError}=env;\n' +
+      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,fetchCompanyReviews,fetchCompanyPosts,apiRequest,setReviews,setContentPosts,setActions,setPostActionError,refreshGrowthScore = () => {}}=env;\n' +
       code + '\nreturn handleApproveAction;');
     const setup = () => {
       const updates: any[] = [];
@@ -2770,7 +2770,7 @@ async function main() {
   await runTest('Workspace growth score uses confirmed live composite and rejects cached or malformed data', async () => {
     const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = app.indexOf('export function readConfirmedGrowthScore');
-    const end = app.indexOf('// Serialize settings writes', start);
+    const end = app.indexOf('// Every confirmed mutation', start);
     assert.ok(start >= 0 && end > start);
     const code = app.slice(start,end).replace('export function','function').replace('export async function','async function')
       .replace('response: any','response').replaceAll('companyId: string','companyId')
@@ -2822,7 +2822,7 @@ async function main() {
     }
     assert.ok(app.includes('fetchConfirmedGrowthScore(comp.id, apiRequest)'));
     assert.ok(!app.includes('payload?.growth_score || freshBlankGrowthScore'));
-    assert.ok(app.includes('scoreRefreshGeneration.current === refresh'));
+    assert.ok(app.includes('scoreRefreshGeneration.current !== refresh'));
     const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     for (const route of ["app.get('/api/companies/:id/growth-score',","app.post('/api/companies/:id/growth-score/recalculate',"]) {
       const i = api.indexOf(route), j = api.indexOf('\n});',i);
@@ -2833,6 +2833,65 @@ async function main() {
     assert.ok(!ui.includes("label: 'Social Media Activity'"));
     assert.ok(ui.includes('Lead Conversion (diagnostic)'));
     assert.ok(ui.includes('Campaign Performance (diagnostic)'));
+  });
+
+  await runTest('Growth score refresh invalidates stale display and applies only latest current-workspace result', async () => {
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = app.indexOf('export async function refreshWorkspaceGrowthScore');
+    const end = app.indexOf('// Serialize settings writes',start);
+    assert.ok(start >= 0 && end > start);
+    const code = app.slice(start,end).replace('export async function','async function')
+      .replace('companyId: string','companyId').replace('workspaceGeneration: number','workspaceGeneration')
+      .replace('activeCompanyIdRef: { current: string | null }','activeCompanyIdRef')
+      .replace('workspaceLoadGeneration: { current: number }','workspaceLoadGeneration')
+      .replace('scoreRefreshGeneration: { current: number }','scoreRefreshGeneration')
+      .replace('request: (url: string) => Promise<any>','request').replace('setGrowthScore: (score: GrowthScore) => void','setGrowthScore')
+      .replace(': Promise<boolean>','');
+    const make = new Function('freshBlankGrowthScore','fetchConfirmedGrowthScore', code+'\nreturn refreshWorkspaceGrowthScore;');
+    const blank = {overall:null,status:'UNAVAILABLE',telemetry:[]};
+    const refresh = make(blank,async (id: string,request: any)=>request(id));
+    const active = {current:'c1'}, workspace = {current:1}, generation = {current:0};
+    const writes: any[] = [], pending: any[] = [];
+    const request = (id: string) => new Promise(resolve => pending.push({id,resolve}));
+    const run = (id='c1',version=1) => refresh(id,version,active,workspace,generation,request,(score: any)=>writes.push(score));
+    assert.equal(await run('foreign'),false);
+    assert.equal(await run('c1',0),false);
+    assert.equal(writes.length,0);
+    assert.equal(pending.length,0);
+    const old = run();
+    assert.equal(writes[0].overall,null);
+    assert.equal(writes[0].timestamp,undefined);
+    assert.equal(pending[0].id,'c1');
+    const newer = run();
+    pending[1].resolve({overall:75});
+    assert.equal(await newer,true);
+    pending[0].resolve({overall:10});
+    assert.equal(await old,false);
+    assert.equal(writes.at(-1).overall,75);
+    const switched = run();
+    active.current='c2';
+    pending[2].resolve({overall:99});
+    assert.equal(await switched,false);
+    assert.equal(writes.at(-1).overall,null);
+    active.current='c1';
+    const reopened = run();
+    workspace.current++;
+    pending[3].resolve({overall:88});
+    assert.equal(await reopened,false);
+    const failed = run('c1',2);
+    pending[4].resolve(blank);
+    assert.equal(await failed,true);
+    assert.equal(writes.at(-1).status,'UNAVAILABLE');
+    for (const name of ['handleRescanAudit','handleAddReviewReply','handleAddNewReview','handleDeleteReview',
+      'handleAddNewPost','handleConfirmedPostPublished','handleConfirmedPostDeleted','handleRefreshContentPosts',
+      'handleUpdateLeadStage','handleAddKeyword','handleRefreshAllKeywords','handleDeleteKeyword','handleApproveAction']) {
+      const i=app.indexOf('  const '+name+' =');
+      const j=app.indexOf('\n  };',i);
+      assert.ok(i>=0 && j>i);
+      assert.ok(app.slice(i,j).includes('refreshGrowthScore()'));
+    }
+    assert.ok(app.includes("res.lead?.id !== leadId || res.lead?.stage !== stage"));
+    assert.ok(app.includes('onLeadAdded={(newLead) =>'));
   });
 
   await runTest('Intelligence routes share confirmed repository evidence and fail closed', async () => {
