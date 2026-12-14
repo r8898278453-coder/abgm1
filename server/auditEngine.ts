@@ -59,6 +59,7 @@ export interface AuditResolutionEvidence {
   progressedLeadIds: string[];
   upcomingScheduledPostIds: string[];
   verifiedDomain: boolean;
+  configuredWebsite?: boolean;
   improvedRatingObservations: { key: string; timestamp: string }[];
   topThreeObservations: { key: string; timestamp: string }[];
 }
@@ -117,6 +118,16 @@ function verifiedRatingObservation(review: any, companyId: string): { key: strin
   return { key: review.id, timestamp: new Date(review.retrieved_at || review.retrievedAt).toISOString() };
 }
 
+// A configured public web URL resolves only the missing-configuration finding.
+// It is not evidence of DNS ownership, SSL, uptime, or conversion performance.
+function hasConfiguredAuditWebsite(profile: any): boolean {
+  if (typeof profile?.website !== 'string' || !profile.website.trim()) return false;
+  try {
+    const url = new URL(profile.website.trim());
+    return ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname) && !url.username && !url.password;
+  } catch { return false; }
+}
+
 export function collectAuditResolutionEvidence(inputs: AuditEngineInputs): AuditResolutionEvidence {
   const reviews = uniqueAuditSubjects(inputs.reviews || [], inputs.companyId);
   const leads = uniqueAuditSubjects(inputs.leads || [], inputs.companyId);
@@ -128,6 +139,7 @@ export function collectAuditResolutionEvidence(inputs: AuditEngineInputs): Audit
       ['contacted', 'qualified', 'opportunity', 'quotation', 'proposal', 'won', 'lost'].includes(l.stage)).map(l => l.id),
     upcomingScheduledPostIds: Array.isArray(inputs.upcomingScheduledPostIds) ? inputs.upcomingScheduledPostIds : [],
     verifiedDomain: inputs.customDomainVerified === true,
+    configuredWebsite: hasConfiguredAuditWebsite(inputs.businessProfile),
     improvedRatingObservations: reviews.filter(r => typeof r.rating === 'number' && r.rating > 3 && r.rating <= 5)
       .map(r => verifiedRatingObservation(r, inputs.companyId)).filter((r): r is { key: string; timestamp: string } => r !== null && Date.parse(r.timestamp) <= cutoff),
     topThreeObservations: auditRankNodes(inputs).filter(node => node.position <= 3).map(({ key, timestamp }) => ({ key, timestamp })),
@@ -334,24 +346,19 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 6. Website & Domain Verification
-  let validWebsite = false;
-  try {
-    const url = new URL(profile?.website || '');
-    validWebsite = ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname);
-  } catch { /* Invalid or absent configured URL. */ }
-  if (!inputs.customDomainVerified && !validWebsite) {
+  if (!inputs.customDomainVerified && !hasConfiguredAuditWebsite(profile)) {
     auditItems.push({
       id: `aud_website_missing_${inputs.companyId}`,
       issue: 'Custom domain and business website not configured',
-      title: 'No Verified Web Storefront',
+      title: 'Website Configuration Missing',
       category: 'website',
       severity: 'recommended',
       evidence: 'No verified custom domain or website URL registered',
       source: 'Custom Domain & SSL Gateway',
       timestamp,
-      recommendation: 'Connect a custom domain with automated SSL edge caching in Custom Domains.',
+      recommendation: 'Save a valid HTTP(S) business website URL or connect and verify a custom domain.',
       impact: 'Dedicated websites provide higher conversion authority for digital campaigns.',
-      actionText: 'Configure Custom Domain',
+      actionText: 'Configure Website',
       resolved: false,
       status: 'MANUAL_ACTION_REQUIRED',
       remediationType: 'manual',
@@ -374,7 +381,9 @@ export function mergeAuditLifecycle(
     'seo_outside_3pack', 'seo_perimeter_drop', 'content_no_scheduled', 'leads_uncontacted', 'website_missing'];
   const known = new Set(prefixes.map(prefix => 'aud_' + prefix + '_' + companyId));
   const prior = new Map(previous.filter(item => item && known.has(item.id)).map(item => [item.id, item]));
-  const current = new Map(fresh.map(item => [item.id, item]));
+  const scopedFresh = fresh.filter(item => item && known.has(item.id));
+  if (new Set(scopedFresh.map(item => item.id)).size !== scopedFresh.length) throw new Error('AUDIT_DUPLICATE_CURRENT_FINDING');
+  const current = new Map(scopedFresh.map(item => [item.id, item]));
   const output: AuditItemWithEvidence[] = [];
   const append = (item: AuditItemWithEvidence, old?: AuditItemWithEvidence, force = false) => {
     const history = Array.isArray(old?.lifecycleHistory) ? old.lifecycleHistory.slice(-19) : [];
@@ -383,7 +392,7 @@ export function mergeAuditLifecycle(
     }
     output.push({ ...item, timestamp: observedAt, lifecycleHistory: history });
   };
-  for (const item of fresh) {
+  for (const item of scopedFresh) {
     const old = prior.get(item.id);
     const requested = request?.auditId === item.id && !item.resolved;
     const carryRequest = !item.resolved && old && !old.resolved && old.requestedAt;
@@ -425,8 +434,12 @@ export function mergeAuditLifecycle(
     if (id === 'aud_content_no_scheduled_' + companyId && resolution?.upcomingScheduledPostIds.length) {
       proof = 'At least one saved post has a valid upcoming schedule; publication is not verified.';
     }
-    if (id === 'aud_website_missing_' + companyId && resolution?.verifiedDomain) {
-      proof = 'Active custom domain, active SSL and stored domain verification evidence recorded.';
+    if (id === 'aud_website_missing_' + companyId) {
+      if (resolution?.verifiedDomain) {
+        proof = 'Active custom domain, active SSL and stored domain verification evidence recorded.';
+      } else if (resolution?.configuredWebsite === true) {
+        proof = 'A valid business website URL is configured; domain ownership, SSL and uptime are not verified.';
+      }
     }
     if (id === 'aud_reviews_low_rating_' + companyId && subjects.length > 0 && subjects.every(subject => baselines.some(b => b.key === subject)) &&
         allNewer(resolution?.improvedRatingObservations)) {
