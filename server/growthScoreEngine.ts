@@ -50,6 +50,8 @@ export interface GrowthScoreInputs {
   rankObservations?: (RankObservation | any)[] | null;
   keywordRanks?: (KeywordRank | any)[] | null;
   contentPosts?: (ContentPost | any)[] | null;
+  publishingRecords?: any[] | null;
+  upcomingScheduledPostIds?: string[] | null;
   leads?: (LeadItem | any)[] | null;
   campaigns?: (Campaign | any)[] | null;
   externalAdCampaigns?: any[] | null;
@@ -87,6 +89,41 @@ export function readRankMetricEvidence(records: any[], companyId?: string, obser
     Number.isFinite(Date.parse(r.timestamp)) && Date.parse(r.timestamp) <= cutoff &&
     (!companyId || ((r.company_id || r.companyId) === companyId &&
       (!r.company_id || r.company_id === companyId) && (!r.companyId || r.companyId === companyId))));
+}
+
+// Count distinct posts, not dispatch attempts. Every selected destination needs a receipt.
+export function readContentMetricEvidence(posts: any[], records: any[] | null | undefined,
+    upcomingIds: string[] | null | undefined, companyId?: string, observedAt?: string) {
+  const cutoff = observedAt ? Date.parse(observedAt) : Date.now();
+  const scoped = posts.filter(p => p && companyId && (p.company_id || p.companyId) === companyId &&
+    (!p.company_id || p.company_id === companyId) && (!p.companyId || p.companyId === companyId) &&
+    typeof p.id === 'string' && p.id.length > 0);
+  const counts = new Map<string, number>();
+  for (const p of scoped) counts.set(p.id, (counts.get(p.id) || 0) + 1);
+  const unique = scoped.filter(p => counts.get(p.id) === 1);
+  const destinations = (p: any) => {
+    const values = Array.isArray(p.platforms) && p.platforms.length ? p.platforms : p.channel ? [p.channel] : [];
+    return values.length && values.every((v: any) => typeof v === 'string' &&
+      ['google', 'facebook', 'instagram', 'whatsapp'].includes(v)) ? [...new Set<string>(values)] : [];
+  };
+  const ledger = records || [];
+  const published = unique.filter(p => {
+    const platforms = destinations(p);
+    return p.status === 'published' && platforms.length > 0 && platforms.every(platform =>
+      ledger.some(r => r && r.company_id === companyId && r.post_id === p.id &&
+        r.platform === platform && r.status === 'PUBLISHED' &&
+        typeof r.provider_post_id === 'string' && r.provider_post_id.trim().length > 0 &&
+        Number.isFinite(Date.parse(r.published_at)) && Date.parse(r.published_at) <= cutoff));
+  });
+  const upcoming = unique.filter(p => p.status === 'scheduled' &&
+    destinations(p).length > 0 && (upcomingIds || []).includes(p.id));
+  return {
+    totalPosts: unique.length,
+    publishedCount: records != null && unique.length ? published.length : null,
+    scheduledCount: upcomingIds != null && unique.length ? upcoming.length : null,
+    unconfirmedPublishedCount: unique.filter(p => p.status === 'published').length - published.length,
+    draftCount: unique.filter(p => p.status === 'draft').length,
+  };
 }
 
 /**
@@ -322,41 +359,27 @@ export function calculateGrowthIntelligenceScore(
   });
 
   // 6. Content Consistency & Activity
-  const posts = inputs.contentPosts || [];
-  const totalPosts = posts.length;
-  const publishedCount = posts.filter((p) => p.status === 'published').length;
-  const scheduledCount = posts.filter((p) => p.status === 'scheduled').length;
-
+  const content = readContentMetricEvidence(inputs.contentPosts || [], inputs.publishingRecords,
+    inputs.upcomingScheduledPostIds, profile?.id, nowIso);
+  const { publishedCount, scheduledCount } = content;
   let contentScore: number | null = null;
-  let contentStatus: PillarScoreTelemetry['status'] = 'UNAVAILABLE';
   const contentFormula =
-    'round(((min(10, publishedCount) / 10.0) * 60) + ((min(5, scheduledCount) / 5.0) * 40))';
-
-  if (totalPosts > 0) {
-    const pubScore = (Math.min(10, publishedCount) / 10.0) * 60;
-    const schedScore = (Math.min(5, scheduledCount) / 5.0) * 40;
-    contentScore = Math.min(100, Math.max(0, Math.round(pubScore + schedScore)));
-    contentStatus = 'CALCULATED';
+    'round(((min(10, confirmedPublishedCount) / 10.0) * 60) + ((min(5, upcomingScheduledCount) / 5.0) * 40))';
+  if (publishedCount !== null && scheduledCount !== null && (publishedCount > 0 || scheduledCount > 0)) {
+    const pubScore = Math.min(10, publishedCount) / 10 * 60;
+    const schedScore = Math.min(5, scheduledCount) / 5 * 40;
+    contentScore = Math.round(pubScore + schedScore);
   }
-
   telemetry.push({
     pillarKey: 'content',
-    metricName: 'Content Consistency & Activity',
+    metricName: 'Confirmed Publishing & Upcoming Schedule',
     score: contentScore,
-    status: contentStatus,
-    inputValues: {
-      totalPosts,
-      publishedCount,
-      scheduledCount,
-      draftCount: posts.filter((p) => p.status === 'draft').length,
-    },
+    status: contentScore === null ? 'UNAVAILABLE' : 'CALCULATED',
+    inputValues: content,
     formula: contentFormula,
-    source: 'Content Studio Database & Scheduler',
+    source: 'Tenant publishing receipt ledger & scheduler',
     timestamp: nowIso,
-    notes:
-      contentScore === null
-        ? 'No content posts created or scheduled in content calendar'
-        : undefined,
+    notes: 'Only posts with receipts for every selected destination count as published. Upcoming schedules are plans, not delivery.',
   });
 
   // 7. Lead Conversion & Pipeline Activity
