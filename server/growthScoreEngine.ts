@@ -126,6 +126,24 @@ export function readContentMetricEvidence(posts: any[], records: any[] | null | 
   };
 }
 
+// CRM stages are recorded pipeline state, not payment or customer verification.
+export function readLeadMetricEvidence(records: any[], companyId?: string) {
+  const stages = ['new', 'contacted', 'qualified', 'opportunity', 'quotation', 'proposal', 'won', 'lost'];
+  const scoped = records.filter(r => r && typeof r.id === 'string' && r.id.trim() &&
+    (!companyId || ((!r.company_id || r.company_id === companyId) && (!r.companyId || r.companyId === companyId))) &&
+    (!r.company_id || !r.companyId || r.company_id === r.companyId));
+  const counts = new Map<string, number>();
+  for (const row of scoped) counts.set(row.id, (counts.get(row.id) || 0) + 1);
+  const leads = scoped.filter(row => counts.get(row.id) === 1 && stages.includes(row.stage));
+  return {
+    totalLeads: leads.length,
+    qualifiedLeads: leads.filter(l => ['qualified', 'opportunity', 'quotation', 'proposal', 'won'].includes(l.stage)).length,
+    wonLeads: leads.filter(l => l.stage === 'won').length,
+    newLeads: leads.filter(l => l.stage === 'new').length,
+    excludedCount: records.length - leads.length,
+  };
+}
+
 /**
  * Centralized Growth Intelligence Score Engine
  * Pure deterministic calculation based strictly on verified and calculated signals.
@@ -383,12 +401,8 @@ export function calculateGrowthIntelligenceScore(
   });
 
   // 7. Lead Conversion & Pipeline Activity
-  const leads = inputs.leads || [];
-  const totalLeads = leads.length;
-  const qualifiedLeads = leads.filter(
-    (l) => l.stage === 'qualified' || l.stage === 'quotation' || l.stage === 'won'
-  ).length;
-  const wonLeads = leads.filter((l) => l.stage === 'won').length;
+  const leadMetrics = readLeadMetricEvidence(inputs.leads || [], profile?.id);
+  const { totalLeads, qualifiedLeads, wonLeads } = leadMetrics;
 
   let leadConversionScore: number | null = null;
   let leadConversionStatus: PillarScoreTelemetry['status'] = 'UNAVAILABLE';
@@ -415,6 +429,7 @@ export function calculateGrowthIntelligenceScore(
       totalLeads,
       qualifiedLeads,
       wonLeads,
+      excludedCount: leadMetrics.excludedCount,
       qualificationRatePercent:
         totalLeads > 0 ? Math.round((qualifiedLeads / totalLeads) * 100) : null,
       winRatePercent:
@@ -424,7 +439,7 @@ export function calculateGrowthIntelligenceScore(
     source: 'CRM Leads Database',
     timestamp: nowIso,
     notes:
-      leadConversionScore === null ? 'No leads recorded in CRM pipeline' : undefined,
+      leadConversionScore === null ? 'No eligible CRM leads recorded' : 'Recorded pipeline stages only; won does not establish payment or verified customer conversion.',
   });
 
   // 8. Campaign Performance — internal plans are not ad telemetry.
