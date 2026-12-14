@@ -2949,6 +2949,102 @@ async function main() {
     }
   });
 
+  await runTest('Autonomous approval decisions persist action, recommendation and audit together', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function decideAutonomousAction');
+    const end = source.indexOf('export async function updateAutonomousAction(', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('export async function', 'async function')
+      .replace("expected: DbAutonomousAction, decision: 'approved' | 'rejected', actor: string", 'expected, decision, actor')
+      .replace(': Promise<DbAutonomousAction | null>', '').replaceAll(': any', '')
+      .replace(': Partial<DbAutonomousAction>', '').replace(': DbAutonomousAuditLog', '')
+      .replace(': DbAutonomousAction', '').replaceAll('<mysql.ResultSetHeader>', '');
+    const make = new Function('env', 'const {getDbPool,crypto,assertNotProductionFallback,inMemoryAutonomousActions,inMemoryAutonomousRecommendations,inMemoryAutonomousAuditLogs}=env;\n' + code + '\nreturn decideAutonomousAction;');
+    const action = { id: 'a1', company_id: 'c1', recommendation_id: 'r1', action_type: 'review_reply',
+      approval_status: 'pending_approval', execution_state: 'idle', verification_state: 'unverified',
+      payload: { reviewId: 'review1' }, error: null };
+    const rec = { id: 'r1', company_id: 'c1', action_type: 'review_reply', status: 'pending' };
+    let sequence = 0;
+    const setup = () => ({
+      getDbPool: async () => null, crypto: { randomUUID: () => String(++sequence) },
+      assertNotProductionFallback: () => {}, inMemoryAutonomousActions: [{ ...action }],
+      inMemoryAutonomousRecommendations: [{ ...rec }], inMemoryAutonomousAuditLogs: [],
+    });
+    for (const decision of ['approved', 'rejected']) {
+      const env = setup(), decide = make(env);
+      const result = await decide(action, decision, 'u1');
+      assert.equal(result.approval_status, decision);
+      assert.equal(result.execution_state, decision === 'rejected' ? 'blocked' : 'idle');
+      assert.equal(env.inMemoryAutonomousRecommendations[0].status, decision);
+      assert.equal(env.inMemoryAutonomousAuditLogs.length, 1);
+      assert.equal(await decide(action, decision, 'u1'), null);
+      assert.equal(env.inMemoryAutonomousAuditLogs.length, 1);
+    }
+    const concurrent = setup(), decide = make(concurrent);
+    const outcomes = await Promise.all([decide(action, 'approved', 'u1'), decide(action, 'rejected', 'u2')]);
+    assert.equal(outcomes.filter(Boolean).length, 1);
+    assert.equal(concurrent.inMemoryAutonomousAuditLogs.length, 1);
+    assert.equal(concurrent.inMemoryAutonomousActions[0].approval_status, concurrent.inMemoryAutonomousRecommendations[0].status);
+    for (const patch of [{ company_id: 'foreign' }, { execution_state: 'executing' }, { recommendation_id: 'other' }]) {
+      const env = setup();
+      assert.equal(await make(env)({ ...action, ...patch }, 'approved', 'u1'), null);
+      assert.equal(env.inMemoryAutonomousAuditLogs.length, 0);
+    }
+    const foreign = setup();
+    foreign.inMemoryAutonomousRecommendations[0].company_id = 'foreign';
+    await assert.rejects(make(foreign)(action, 'approved', 'u1'), /RECOMMENDATION_STATE_NOT_CONFIRMED/);
+    assert.equal(foreign.inMemoryAutonomousActions[0].approval_status, 'pending_approval');
+    assert.equal(foreign.inMemoryAutonomousAuditLogs.length, 0);
+    for (const mode of ['success', 'stale', 'foreign recommendation', 'action write fails', 'recommendation write fails', 'audit write fails']) {
+      const events: string[] = [];
+      const conn = {
+        beginTransaction: async () => { events.push('begin'); },
+        query: async (sql: string, params: any[]) => {
+          if (sql.startsWith('SELECT * FROM autonomous_actions')) {
+            assert.ok(sql.includes('FOR UPDATE')); assert.deepEqual(params, ['a1','c1']);
+            events.push('action lock'); return [[{ ...action, approval_status: mode === 'stale' ? 'approved' : 'pending_approval' }]];
+          }
+          if (sql.startsWith('SELECT id, company_id, action_type')) {
+            assert.ok(sql.includes('FOR UPDATE')); assert.deepEqual(params, ['r1','c1']);
+            events.push('recommendation lock'); return [[{ ...rec, company_id: mode === 'foreign recommendation' ? 'foreign' : 'c1' }]];
+          }
+          if (sql.startsWith('UPDATE autonomous_actions')) {
+            events.push('action write'); assert.deepEqual(params.slice(-4), ['a1','c1','pending_approval','idle']);
+            return [{ affectedRows: mode === 'action write fails' ? 0 : 1 }];
+          }
+          if (sql.startsWith('UPDATE autonomous_recommendations')) {
+            events.push('recommendation write'); assert.deepEqual(params, ['rejected','r1','c1','pending']);
+            return [{ affectedRows: mode === 'recommendation write fails' ? 0 : 1 }];
+          }
+          if (sql.startsWith('INSERT INTO autonomous_audit_logs')) {
+            events.push('audit write'); assert.equal(params[4], 'ACTION_REJECTED_BY_USER');
+            return [{ affectedRows: mode === 'audit write fails' ? 0 : 1 }];
+          }
+          throw new Error('unexpected SQL');
+        },
+        commit: async () => { events.push('commit'); }, rollback: async () => { events.push('rollback'); },
+        release: () => { events.push('release'); },
+      };
+      const run = make({ ...setup(), getDbPool: async () => ({ getConnection: async () => conn }) });
+      if (mode === 'success') assert.equal((await run(action,'rejected','u1')).execution_state,'blocked');
+      else if (mode === 'stale') assert.equal(await run(action,'rejected','u1'),null);
+      else await assert.rejects(run(action,'rejected','u1'), /UNCONFIRMED|NOT_CONFIRMED/);
+      assert.equal(events[0], 'begin');
+      assert.deepEqual(events.slice(-2), [mode === 'success' ? 'commit' : 'rollback', 'release']);
+      if (mode === 'success') assert.deepEqual(events, ['begin','action lock','recommendation lock','action write','recommendation write','audit write','commit','release']);
+    }
+    const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    for (const [route, decision] of [['approve','approved'], ['reject','rejected']]) {
+      const begin = api.indexOf("app.post('/api/autonomous/actions/:id/" + route + "'");
+      const handler = api.slice(begin, api.indexOf('\n});',begin));
+      assert.ok(begin >= 0);
+      assert.ok(handler.includes("decideAutonomousAction(action, '" + decision + "'"));
+      assert.ok(handler.includes('verifyCompanyWorkspaceAccess'));
+      assert.ok(!handler.includes('updateAutonomousRecommendationStatus('));
+      assert.ok(!handler.includes('recordAutonomousAuditLog('));
+    }
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
