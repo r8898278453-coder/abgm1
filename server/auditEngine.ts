@@ -63,19 +63,30 @@ export interface AuditResolutionEvidence {
   topThreeObservations: { key: string; timestamp: string }[];
 }
 
+// Conflicting duplicate identities cannot substantiate either a finding or its closure.
+function uniqueAuditSubjects(records: any[], companyId: string) {
+  const scoped = records.filter(r => r && typeof r.id === 'string' && r.id.trim() &&
+    (!r.company_id || r.company_id === companyId) && (!r.companyId || r.companyId === companyId));
+  const counts = new Map<string, number>();
+  for (const row of scoped) counts.set(row.id, (counts.get(row.id) || 0) + 1);
+  return scoped.filter(row => counts.get(row.id) === 1);
+}
+
 function hasConfirmedAuditReply(review: any): boolean {
   const source = String(review.source || '').toLowerCase();
   const status = review.reply_status || review.replyStatus;
   const replied = review.replied === true || review.replied === 1;
-  if (source === 'google' || source === 'google_verified' || review.provenance_status === 'GOOGLE_VERIFIED') {
+  if (source === 'google' || source === 'google_verified' || (review.provenance_status || review.provenanceStatus) === 'GOOGLE_VERIFIED') {
     return replied && ['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
   }
-  return replied && status !== 'FAILED';
+  return replied && ['manual', 'user_entered'].includes(source) && status !== 'FAILED';
 }
 
 // Only comparable provider observations can establish a ranking change.
 function auditRankNodes(inputs: AuditEngineInputs): { key: string; timestamp: string; position: number; index: number }[] {
+  const cutoff = Date.parse(inputs.overrideTimestamp || new Date().toISOString());
   const candidates = (inputs.rankObservations || []).flatMap(o => {
+    if (!o) return [];
     const company = o.company_id || o.companyId;
     if ((o.company_id && o.company_id !== inputs.companyId) || (o.companyId && o.companyId !== inputs.companyId)) return [];
     const target = o.target_place_id || o.targetPlaceId;
@@ -89,7 +100,7 @@ function auditRankNodes(inputs: AuditEngineInputs): { key: string; timestamp: st
         !Number.isFinite(o.latitude) || !Number.isFinite(o.longitude) ||
         Math.abs(o.latitude) > 90 || Math.abs(o.longitude) > 180 ||
         !Number.isInteger(o.position) || o.position < 1 ||
-        !Number.isFinite(Date.parse(o.timestamp))) return [];
+        !Number.isFinite(Date.parse(o.timestamp)) || !Number.isFinite(cutoff) || Date.parse(o.timestamp) > cutoff) return [];
     return [{ key: JSON.stringify([o.keyword.trim().toLowerCase(), target, provider, index, o.latitude, o.longitude]),
       timestamp: new Date(o.timestamp).toISOString(), position: o.position as number, index: index as number }];
   });
@@ -107,20 +118,18 @@ function verifiedRatingObservation(review: any, companyId: string): { key: strin
 }
 
 export function collectAuditResolutionEvidence(inputs: AuditEngineInputs): AuditResolutionEvidence {
-  const scoped = (record: any) => record && typeof record.id === 'string' && record.id.length > 0 &&
-    (!record.company_id || record.company_id === inputs.companyId) &&
-    (!record.companyId || record.companyId === inputs.companyId);
+  const reviews = uniqueAuditSubjects(inputs.reviews || [], inputs.companyId);
+  const leads = uniqueAuditSubjects(inputs.leads || [], inputs.companyId);
+  const cutoff = Date.parse(inputs.overrideTimestamp || new Date().toISOString());
   return {
     // For non-Google reviews, only a manual record can substantiate local reply completion.
-    confirmedReviewIds: (inputs.reviews || []).filter(r => scoped(r) && hasConfirmedAuditReply(r) &&
-      (['google', 'google_verified', 'manual', 'user_entered'].includes(String(r.source || '').toLowerCase()) ||
-       r.provenance_status === 'GOOGLE_VERIFIED')).map(r => r.id),
-    progressedLeadIds: (inputs.leads || []).filter(l => scoped(l) &&
-      ['contacted', 'qualified', 'opportunity', 'quotation', 'won', 'lost'].includes(l.stage)).map(l => l.id),
+    confirmedReviewIds: reviews.filter(hasConfirmedAuditReply).map(r => r.id),
+    progressedLeadIds: leads.filter(l =>
+      ['contacted', 'qualified', 'opportunity', 'quotation', 'proposal', 'won', 'lost'].includes(l.stage)).map(l => l.id),
     upcomingScheduledPostIds: Array.isArray(inputs.upcomingScheduledPostIds) ? inputs.upcomingScheduledPostIds : [],
     verifiedDomain: inputs.customDomainVerified === true,
-    improvedRatingObservations: (inputs.reviews || []).filter(r => typeof r.rating === 'number' && r.rating > 3 && r.rating <= 5)
-      .map(r => verifiedRatingObservation(r, inputs.companyId)).filter((r): r is { key: string; timestamp: string } => r !== null),
+    improvedRatingObservations: reviews.filter(r => typeof r.rating === 'number' && r.rating > 3 && r.rating <= 5)
+      .map(r => verifiedRatingObservation(r, inputs.companyId)).filter((r): r is { key: string; timestamp: string } => r !== null && Date.parse(r.timestamp) <= cutoff),
     topThreeObservations: auditRankNodes(inputs).filter(node => node.position <= 3).map(({ key, timestamp }) => ({ key, timestamp })),
   };
 }
@@ -143,8 +152,8 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   if (!isGoogleConnected) {
     auditItems.push({
       id: `aud_gmb_unlinked_${inputs.companyId}`,
-      issue: 'Google Business Profile not linked',
-      title: 'Google Business Profile Disconnected',
+      issue: 'Google Places verification not recorded',
+      title: 'Google Places Verification Required',
       category: 'google',
       severity: 'critical',
       evidence: 'No verified Google Places integration evidence supplied',
@@ -160,15 +169,15 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   } else {
     auditItems.push({
       id: `aud_gmb_verified_${inputs.companyId}`,
-      issue: 'Google Business Profile connection active',
-      title: 'Google Business Profile Connected',
+      issue: 'Google Places verification recorded',
+      title: 'Google Places Verification Recorded',
       category: 'google',
       severity: 'good',
       evidence: 'Verified Google Places integration and place ID recorded',
       source: 'Google Places API',
       timestamp,
       recommendation: 'Maintain accurate operational hours and verified location metadata.',
-      impact: 'Enables continuous synchronization of reviews and Google Maps place details.',
+      impact: 'Stored Places verification does not establish OAuth account access or ongoing synchronization.',
       actionText: 'View Google Profile',
       resolved: true,
       status: 'RESOLVED',
@@ -177,7 +186,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 2. Reviews & Reputation Engagement
-  const reviews = (inputs.reviews || []).filter(r => r && (!r.company_id || r.company_id === inputs.companyId) && (!r.companyId || r.companyId === inputs.companyId));
+  const reviews = uniqueAuditSubjects(inputs.reviews || [], inputs.companyId);
   if (reviews.length > 0) {
     const unreplied = reviews.filter(r => !hasConfirmedAuditReply(r));
     const lowRatingReviews = reviews.filter(r => typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating >= 1 && r.rating <= 3);
@@ -300,7 +309,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 5. CRM Leads & Pipeline Response Velocity
-  const leads = (inputs.leads || []).filter(l => l && (!l.company_id || l.company_id === inputs.companyId) && (!l.companyId || l.companyId === inputs.companyId));
+  const leads = uniqueAuditSubjects(inputs.leads || [], inputs.companyId);
   if (leads.length > 0) {
     const newLeads = leads.filter((l) => l.stage === 'new');
     if (newLeads.length > 0) {
@@ -325,7 +334,12 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 6. Website & Domain Verification
-  if (!inputs.customDomainVerified && (!profile?.website || profile.website.trim().length === 0)) {
+  let validWebsite = false;
+  try {
+    const url = new URL(profile?.website || '');
+    validWebsite = ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname);
+  } catch { /* Invalid or absent configured URL. */ }
+  if (!inputs.customDomainVerified && !validWebsite) {
     auditItems.push({
       id: `aud_website_missing_${inputs.companyId}`,
       issue: 'Custom domain and business website not configured',
