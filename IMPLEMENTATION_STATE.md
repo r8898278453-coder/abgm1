@@ -1,5 +1,12 @@
 # Implementation State
 
+## 2026-12-15 IST — Live workspace Growth Score integration (acceptance pending)
+
+- Both existing Growth Score endpoints return canonical companyId (6b0db27). Workspace load now requests the live score rather than displaying persisted payload.growth_score as current; failed or malformed responses return an unavailable score without cached telemetry. The validator checks tenant identity, timestamp agreement, numeric range, six independent core metric count, composite mean/status, legacy content alias and eight diagnostic rows (2ca6b88).
+- Confirmed audit updates refresh Growth Score with workspace and refresh-generation guards. AuditView now shows six core metrics and two additional diagnostics rather than presenting socialMedia (content alias) as an independent seventh pillar (f5b909e). Existing score weights are unchanged.
+- Permanent regression commit 02be281; executed 42/42 isolated assertions against extracted committed TypeScript helper logic with annotations removed and mocked API responses, plus route/UI source checks. Full imported test suites, TypeScript build, real MySQL, browser and provider acceptance not run.
+- Scope: current score fetched on workspace load and confirmed audit updates, not continuously after every business mutation. This iteration does not change provider verification or add new score metrics. Existing GAP-GROWTH-SCORE, GAP-P2-E2E-SYNC and GAP-P0-TRUTH implementation evidence updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Audit frontend snapshot integrity (acceptance pending)
 
 - Added validateAuditSnapshot in AuditView.tsx (06b718e). Validates known tenant-specific finding IDs, uniqueness, consistent resolution/status, timestamps, category/severity, display fields and optional lifecycle history. Scan/remediation responses reject the entire invalid snapshot and retain previous state; remediation requires the requested finding to remain MANUAL_ACTION_REQUIRED. Unmounted and foreign remediation calls are blocked. Resolved label no longer implies external verification.
