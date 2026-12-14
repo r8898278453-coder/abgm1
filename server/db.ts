@@ -2626,57 +2626,82 @@ export async function deleteReview(reviewId: string, companyId?: string): Promis
   return false;
 }
 
+export async function persistGoogleReviewBatch(connection: mysql.PoolConnection, companyId: string, reviews: DbReview[]): Promise<number> {
+  let insertedCount = 0;
+  try {
+    await connection.beginTransaction();
+    // All Google ingestion entry points share a tenant lock, including GET cache refresh.
+    const [companies] = await connection.query('SELECT id FROM companies WHERE id = ? FOR UPDATE', [companyId]);
+    if (!Array.isArray(companies) || companies.length !== 1 || (companies[0] as { id: string }).id !== companyId) {
+      throw new Error('GOOGLE_REVIEW_WORKSPACE_NOT_CONFIRMED');
+    }
+    for (const review of reviews) {
+      if (review.company_id !== companyId || review.source !== 'google') throw new Error('GOOGLE_REVIEW_TENANT_MISMATCH');
+      const [existing] = await connection.query(
+        'SELECT id FROM reviews WHERE company_id = ? AND source = ? AND author = ? AND content = ? AND date <=> ? AND rating <=> ? LIMIT 1 FOR UPDATE',
+        [companyId, 'google', review.author, review.content, review.date, review.rating]
+      );
+      if (!Array.isArray(existing)) throw new Error('GOOGLE_REVIEW_LOOKUP_NOT_CONFIRMED');
+      if (existing.length > 0) continue;
+      const [write] = await connection.query<mysql.ResultSetHeader>(
+        `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [review.id, companyId, review.author, review.rating, review.date, review.relative_time,
+          review.content, review.sentiment, review.topic, review.is_operational_issue ? 1 : 0, 0, 'google']
+      );
+      if (write.affectedRows !== 1) throw new Error('GOOGLE_REVIEW_WRITE_NOT_CONFIRMED');
+      insertedCount++;
+    }
+    await connection.commit();
+    return insertedCount;
+  } catch (err) {
+    try { await connection.rollback(); } catch { /* Preserve the original failure; never report a count. */ }
+    throw err;
+  } finally {
+    connection.release();
+  }
+}
+
 export async function syncGoogleReviewsToDatabase(companyId: string, googleReviews: any[]): Promise<number> {
   if (!companyId) throw new Error('Company ID required for Google review ingestion');
   if (!Array.isArray(googleReviews) || googleReviews.length === 0) return 0;
-  let insertedCount = 0;
   const retrievedAt = new Date().toISOString();
-  const db = await getDbPool();
-  if (!db) assertNotProductionFallback('syncGoogleReviewsToDatabase');
-
+  const candidates: DbReview[] = [];
+  // Normalize the complete batch before any writes, including development memory writes.
   for (const gr of googleReviews) {
+    if (!gr || typeof gr !== 'object') throw new Error('INVALID_GOOGLE_REVIEW');
     const author = gr.author_name || gr.author || 'Google User';
     const content = (gr.text || gr.content || '').trim();
-    if (!content && typeof gr.rating !== 'number') continue;
-
-    const rating = typeof gr.rating === 'number' ? gr.rating : null;
+    const rating = typeof gr.rating === 'number' && Number.isInteger(gr.rating) && gr.rating >= 1 && gr.rating <= 5 ? gr.rating : null;
+    if (!content && rating === null) continue;
     const sentiment = rating === null ? null : rating >= 4 ? 'positive' : rating === 3 ? 'neutral' : 'negative';
     const date = gr.time ? new Date(gr.time * 1000).toISOString().split('T')[0] : null;
-    const relativeTime = gr.relative_time_description || null;
     const externalReviewId = gr.review_id || gr.name || (gr.time ? `gmb_${author}_${gr.time}` : null);
-
-    if (db) {
-      // Only confirmed MySQL inserts count. Never mirror a live row into development memory.
-      try {
-        const [existing] = await db.query(
-          'SELECT id FROM reviews WHERE company_id = ? AND source = ? AND author = ? AND content = ? AND date <=> ? AND rating <=> ? LIMIT 1',
-          [companyId, 'google', author, content, date, rating]
-        );
-        if (Array.isArray(existing) && existing.length > 0) continue;
-        await db.query(
-          `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, source)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [`rev_gmb_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`, companyId, author, rating, date,
-            relativeTime, content, sentiment, 'Google Review', rating !== null && rating <= 2 ? 1 : 0, 0, 'google']
-        );
-        insertedCount++;
-      } catch (err) {
-        handleDbError('syncGoogleReviewsToDatabase', err);
-        throw err;
-      }
-      continue;
-    }
-
-    const memExisting = inMemoryReviews.find(r => r.company_id === companyId && r.source === 'google' &&
-      r.author === author && r.content === content && r.date === date && r.rating === rating);
-    if (memExisting) continue;
-    inMemoryReviews.unshift({
+    candidates.push({
       id: `rev_gmb_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`,
-      company_id: companyId, author, rating, date, relative_time: relativeTime, content, sentiment,
-      topic: 'Google Review', is_operational_issue: rating !== null && rating <= 2, replied: false,
+      company_id: companyId, author, rating, date, relative_time: gr.relative_time_description || null,
+      content, sentiment, topic: 'Google Review', is_operational_issue: rating !== null && rating <= 2, replied: false,
       source: 'google', provenance_status: 'GOOGLE_VERIFIED', external_review_id: externalReviewId,
       retrieved_at: retrievedAt, reply_status: null,
     });
+  }
+  if (!candidates.length) return 0;
+  const db = await getDbPool();
+  if (db) {
+    try {
+      return await persistGoogleReviewBatch(await db.getConnection(), companyId, candidates);
+    } catch (err) {
+      handleDbError('syncGoogleReviewsToDatabase', err);
+      throw err;
+    }
+  }
+  assertNotProductionFallback('syncGoogleReviewsToDatabase');
+  let insertedCount = 0;
+  // No await inside this memory check/write loop.
+  for (const review of candidates) {
+    if (inMemoryReviews.some(r => r.company_id === companyId && r.source === 'google' &&
+      r.author === review.author && r.content === review.content && r.date === review.date && r.rating === review.rating)) continue;
+    inMemoryReviews.unshift(review);
     insertedCount++;
   }
   return insertedCount;

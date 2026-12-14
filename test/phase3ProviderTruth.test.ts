@@ -4,6 +4,7 @@ import {
   createReview,
   updateReviewReply,
   syncGoogleReviewsToDatabase,
+  persistGoogleReviewBatch,
   getCompanyReviews,
   UniversalProviderStatus,
 } from '../server/db';
@@ -21,7 +22,88 @@ import {
   UnconfiguredCompetitorProvider,
 } from '../server/competitorProvider';
 
+// Regression: all provider review writes use one transaction and a tenant row lock.
+async function testGoogleReviewTransactions() {
+  const rows: any[] = [];
+  const events: string[] = [];
+  let lock = Promise.resolve();
+  let companyExists = true;
+  let malformedLookup = false;
+  let failWriteAt = 0;
+  let uncertainWrite = false;
+  let failCommit = false;
+  let writes = 0;
+  const makeConnection = () => {
+    let unlock = () => {};
+    let staged: any[] = [];
+    return {
+      beginTransaction: async () => { events.push('begin'); },
+      query: async (sql: string, params: any[]) => {
+        if (sql.startsWith('SELECT id FROM companies')) {
+          assert.ok(sql.endsWith('FOR UPDATE'));
+          const previous = lock;
+          lock = new Promise<void>(resolve => { unlock = resolve; });
+          await previous;
+          events.push('lock');
+          return [companyExists ? [{ id: params[0] }] : []];
+        }
+        if (sql.startsWith('SELECT id FROM reviews')) {
+          assert.ok(sql.endsWith('FOR UPDATE'));
+          if (malformedLookup) return [null];
+          return [[...rows, ...staged].filter(row => row[1] === params[0] && row[11] === params[1] &&
+            row[2] === params[2] && row[6] === params[3] && row[4] === params[4] && row[3] === params[5])];
+        }
+        assert.ok(sql.includes('INSERT INTO reviews'));
+        writes++;
+        if (writes === failWriteAt) throw new Error('fixture write failure');
+        staged.push(params);
+        return [{ affectedRows: uncertainWrite ? 0 : 1 }];
+      },
+      commit: async () => {
+        if (failCommit) throw new Error('fixture commit failure');
+        rows.push(...staged); staged = []; events.push('commit');
+      },
+      rollback: async () => { staged = []; events.push('rollback'); },
+      release: () => { events.push('release'); unlock(); },
+    };
+  };
+  const review = (id: string, company_id = 'tenant-a'): any => ({
+    id, company_id, author: 'Customer', content: 'Real review', rating: 4, date: '2026-12-01',
+    relative_time: null, sentiment: 'positive', topic: 'Google Review', replied: false, source: 'google',
+  });
+  const persist = (items: any[], tenant = 'tenant-a') => persistGoogleReviewBatch(makeConnection() as any, tenant, items);
+  const counts = await Promise.all([persist([review('one')]), persist([review('two')])]);
+  assert.deepStrictEqual(counts, [1, 0]);
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(await persist([review('foreign', 'tenant-b')], 'tenant-b'), 1);
+  assert.strictEqual(await persist([review('repeat'), review('repeat2')]), 0);
+  assert.strictEqual(rows.length, 2);
+  await assert.rejects(persist([review('bad', 'tenant-b')]), /TENANT_MISMATCH/);
+  companyExists = false;
+  await assert.rejects(persist([review('missing')]), /WORKSPACE_NOT_CONFIRMED/);
+  companyExists = true; malformedLookup = true;
+  await assert.rejects(persist([review('lookup')]), /LOOKUP_NOT_CONFIRMED/);
+  malformedLookup = false;
+  const first = { ...review('first'), content: 'first new row' };
+  const second = { ...review('second'), content: 'second new row' };
+  failWriteAt = writes + 2;
+  await assert.rejects(persist([first, second]), /fixture write failure/);
+  assert.strictEqual(rows.length, 2);
+  failWriteAt = 0; uncertainWrite = true;
+  await assert.rejects(persist([first]), /WRITE_NOT_CONFIRMED/);
+  assert.strictEqual(rows.length, 2);
+  uncertainWrite = false; failCommit = true;
+  await assert.rejects(persist([first]), /fixture commit failure/);
+  assert.strictEqual(rows.length, 2);
+  failCommit = false;
+  assert.strictEqual(await persist([first, second]), 2);
+  assert.strictEqual(rows.length, 4);
+  assert.strictEqual(events.filter(e => e === 'begin').length, events.filter(e => e === 'release').length);
+  assert.strictEqual(events.filter(e => e === 'rollback').length, 6);
+}
+
 async function runProviderTruthTests() {
+  await testGoogleReviewTransactions();
   console.log('🧪 Starting Phase 3 Provider Integrations & Verified Telemetry Tests...');
 
   // =========================================================================
