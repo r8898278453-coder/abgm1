@@ -2663,7 +2663,7 @@ async function main() {
       .replace('id: string, company: DbCompany', 'id, company')
       .replace('payload: any', 'payload').replace('d.verified_at!', 'd.verified_at');
     const dependencies = ['getCompanyDataPayload', 'getCompanyReviews', 'getCompanyPosts', 'getAllLeads',
-      'getCustomDomainsByCompany', 'getLatestKeywordObservations', 'getCompanyIntegrations'];
+      'getCustomDomainsByCompany', 'getLatestKeywordObservations', 'getCompanyIntegrations', 'getExternalAdCampaigns'];
     const make = new Function('env', 'const {' + dependencies.join(',') + '}=env;\n' + code + '\nreturn readCompanyIntelligenceEvidence;');
     const company = { id: 'c1', name: 'Tenant', category: 'Services', city: 'Mumbai', phone: '', website: '', google_place_id: 'place1' };
     const integration = { company_id: 'c1', provider: 'google', status: 'verified', credentials: { apiKey: 'test' } };
@@ -2680,6 +2680,7 @@ async function main() {
     assert.equal(confirmed.businessProfile.connectedAccounts.googleBusiness, true);
     assert.equal(confirmed.isDomainVerified, true);
     assert.deepEqual(confirmed.activeReviews, []);
+    assert.deepEqual(confirmed.externalAdCampaigns, []);
     assert.equal(confirmed.businessProfile.address, undefined);
     for (const invalid of [
       { ...integration, status: 'unverified' }, { ...integration, company_id: 'foreign' },
@@ -2708,6 +2709,7 @@ async function main() {
       assert.ok(routeStart >= 0 && routeEnd > routeStart);
       const handler = source.slice(routeStart, routeEnd);
       assert.ok(handler.includes('await readCompanyIntelligenceEvidence(id, company)'));
+      assert.ok(handler.includes('externalAdCampaigns,'));
       assert.ok(!handler.includes('.catch(() => [])'));
       assert.ok(handler.includes('res.status(503)'));
     }
