@@ -2450,76 +2450,108 @@ async function main() {
     assert.ok(!source.includes('autonomous_actions: actions,'));
   });
 
-  await runTest('Autonomous action handlers enforce confirmation, scope, emergency stop and single in-flight decision', async () => {
+  await runTest('Autonomous action handlers separate decisions from dispatch and require confirmed workspace state', async () => {
     const source = readFileSync(new URL('../src/components/AutonomousEngineView.tsx', import.meta.url), 'utf8');
+    const controlStart = source.indexOf('export function getAutonomousActionControls');
+    const controlEnd = source.indexOf('const DEFAULT_SETTINGS', controlStart);
     const start = source.indexOf('  const beginAction =');
     const end = source.indexOf('\n  return (', start);
-    assert.ok(start >= 0 && end > start);
-    const code = source.slice(start, end)
+    assert.ok(controlStart >= 0 && controlEnd > controlStart && start >= 0 && end > start);
+    const code = (source.slice(controlStart, controlEnd) + source.slice(start, end))
+      .replace('export function', 'function').replace(': AutonomousAction', '')
+      .replace(': string | undefined', '').replaceAll(': boolean', '')
       .replaceAll('<{ success: boolean; action?: AutonomousAction; error?: string }>', '')
       .replaceAll('<{ success: boolean; result?: any; error?: string }>', '')
-      .replaceAll(': string', '')
-      .replaceAll('err: any', 'err');
+      .replaceAll('<{ success; action?: AutonomousAction; error?: string }>', '')
+      .replaceAll('<{ success; result?: any; error?: string }>', '')
+      .replace(": 'decision' | 'execute'", '').replace(": 'approve' | 'reject'", '')
+      .replaceAll(': string', '').replaceAll('err: any', 'err');
     const makeHandlers = new Function('env',
-      'const {companyId,isMounted,actionInFlight,actions,setBusyActionIds,isEmergencyPaused,apiRequest,setActions,setStatusNotice,onApproveAction,fetchAutonomousData}=env;\n' +
-      code + '\nreturn {handleApproveAndExecute,handleRejectAction};');
-    const setup = () => {
-      const calls: string[] = [];
-      const states: any[] = [];
-      let notice: any = null;
-      let callback = 0;
-      const action = { id: 'a1', company_id: 'c1', approval_status: 'pending_approval' };
+      'const {companyId,isMounted,switchInFlight,actionInFlight,actions,setBusyActionIds,isEmergencyPaused,isAutopilotOn,safetyRef,confirmedRef,uncertainActions,setUncertainIds,invalidateConfirmation,apiRequest,setActions,setStatusNotice,onApproveAction,fetchAutonomousData}=env;\n' +
+      code + '\nreturn {handleDecision,handleExecuteAction,getAutonomousActionControls};');
+    const setup = (approval = 'pending_approval', state = 'idle') => {
+      const calls: string[] = [], states: any[] = [];
+      let notice: any = null, callback = 0;
+      const action = { id: 'a1', company_id: 'c1', approval_status: approval, execution_state: state };
       const env = {
-        companyId: 'c1', isMounted: { current: true }, actionInFlight: { current: new Set<string>() },
-        actions: [action], setBusyActionIds: () => {}, isEmergencyPaused: false,
+        companyId: 'c1', isMounted: { current: true }, switchInFlight: { current: false }, actionInFlight: { current: new Set<string>() },
+        actions: [action], setBusyActionIds: () => {}, isEmergencyPaused: false, isAutopilotOn: true,
+        safetyRef: { current: { paused: false } }, confirmedRef: { current: true }, uncertainActions: { current: new Set<string>() },
+        setUncertainIds: () => {}, invalidateConfirmation: () => { env.confirmedRef.current = false; },
         apiRequest: async (url: string): Promise<any> => {
           calls.push(url);
           if (url.endsWith('/approve')) return { success: true, action: { ...action, approval_status: 'approved' } };
           if (url.endsWith('/reject')) return { success: true, action: { ...action, approval_status: 'rejected' } };
-          return { success: true, result: { status: 'EXECUTED' } };
+          return { success: true, result: { status: 'EXECUTED', verificationState: 'verified', companyId: 'c1', actionId: 'a1' } };
         },
         setActions: (fn: (previous: any[]) => any[]) => states.push(fn([action])),
         setStatusNotice: (v: any) => { notice = v; },
         onApproveAction: async () => { callback++; },
-        fetchAutonomousData: async () => {},
+        fetchAutonomousData: async () => { env.confirmedRef.current = true; },
       };
       return { env, calls, states, notice: () => notice, callback: () => callback };
     };
     let t = setup();
-    await makeHandlers(t.env).handleApproveAndExecute('a1');
-    assert.equal(t.calls.length, 2);
-    assert.equal(t.callback(), 1);
-    assert.equal(t.states[0][0].approval_status, 'approved');
-    t = setup();
-    t.env.apiRequest = async (url: string) => { t.calls.push(url); return { success: false }; };
-    await makeHandlers(t.env).handleApproveAndExecute('a1');
+    await makeHandlers(t.env).handleDecision('a1', 'approve');
     assert.equal(t.calls.length, 1);
+    assert.ok(t.calls[0].endsWith('/approve'));
     assert.equal(t.callback(), 0);
-    assert.equal(t.notice().type, 'error');
-    t = setup();
-    t.env.actions[0].company_id = 'foreign';
-    await makeHandlers(t.env).handleApproveAndExecute('a1');
-    assert.equal(t.calls.length, 0);
-    t = setup();
-    const handlers = makeHandlers(t.env);
-    await Promise.all([handlers.handleApproveAndExecute('a1'), handlers.handleRejectAction('a1')]);
-    assert.equal(t.calls.length, 2);
+    assert.equal(t.states[0][0].approval_status, 'approved');
+    t = setup('approved');
+    await makeHandlers(t.env).handleExecuteAction('a1');
+    assert.equal(t.calls.length, 1);
     assert.equal(t.callback(), 1);
+    t = setup('auto_approved');
+    await makeHandlers(t.env).handleExecuteAction('a1');
+    assert.equal(t.callback(), 1);
+    for (const state of ['executing','failed','blocked','executed']) {
+      t = setup('approved', state);
+      await makeHandlers(t.env).handleExecuteAction('a1');
+      assert.equal(t.calls.length, 0);
+    }
+    for (const mode of ['foreign','paused','unconfirmed','busy','switch','uncertain','pending']) {
+      t = setup(mode === 'pending' ? 'pending_approval' : 'approved');
+      if (mode === 'foreign') t.env.actions[0].company_id = 'other';
+      if (mode === 'paused') t.env.safetyRef.current.paused = true;
+      if (mode === 'unconfirmed') t.env.confirmedRef.current = false;
+      if (mode === 'busy') t.env.actionInFlight.current.add('other');
+      if (mode === 'switch') t.env.switchInFlight.current = true;
+      if (mode === 'uncertain') t.env.uncertainActions.current.add('a1');
+      await makeHandlers(t.env).handleExecuteAction('a1');
+      assert.equal(t.calls.length, 0);
+    }
+    for (const result of [{ status: 'EXECUTED', verificationState: 'verified', companyId: 'foreign', actionId: 'a1' },
+      { status: 'EXECUTED', verificationState: 'unavailable', companyId: 'c1', actionId: 'a1' },
+      { status: 'EXECUTED', verificationState: 'verified', companyId: 'c1', actionId: 'wrong' }]) {
+      t = setup('approved');
+      t.env.apiRequest = async (url: string) => { t.calls.push(url); return { success: true, result }; };
+      const h = makeHandlers(t.env);
+      await h.handleExecuteAction('a1');
+      assert.equal(t.callback(), 0);
+      assert.equal(t.notice().type, 'error');
+      await h.handleExecuteAction('a1');
+      assert.equal(t.calls.length, 1);
+    }
+    t = setup('approved');
+    t.env.apiRequest = async (url: string) => { t.calls.push(url); throw new Error('timeout'); };
+    const h = makeHandlers(t.env);
+    await Promise.all([h.handleExecuteAction('a1'), h.handleExecuteAction('a1')]);
+    assert.equal(t.calls.length, 1);
+    assert.ok(t.env.uncertainActions.current.has('a1'));
+    assert.equal(t.callback(), 0);
     t = setup();
-    const pending = makeHandlers(t.env).handleApproveAndExecute('a1');
+    await makeHandlers(t.env).handleDecision('a1', 'reject');
+    assert.equal(t.states[0][0].approval_status, 'rejected');
+    t = setup();
+    const pending = makeHandlers(t.env).handleDecision('a1', 'approve');
     t.env.isMounted.current = false;
     await pending;
-    assert.equal(t.calls.length, 1);
-    assert.equal(t.callback(), 0);
-    t = setup();
-    t.env.isEmergencyPaused = true;
-    await makeHandlers(t.env).handleApproveAndExecute('a1');
-    assert.equal(t.calls.length, 0);
-    t = setup();
-    t.env.apiRequest = async (url: string) => { t.calls.push(url); return { success: false }; };
-    await makeHandlers(t.env).handleRejectAction('a1');
     assert.equal(t.states.length, 0);
-    assert.equal(t.notice().type, 'error');
+    assert.ok(source.includes('const targetState = !confirmedRef.current || !isEmergencyPaused'));
+    assert.ok(source.includes('generation !== refreshGeneration.current'));
+    assert.ok(source.includes('statusData.companyId === companyId'));
+    assert.ok(source.includes('Refresh records'));
+    assert.ok(!source.includes('Approve & Execute'));
   });
 
   await runTest('Audit lifecycle is server-owned across settings and score persistence', async () => {
