@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Website and campaign metrics — 2026-12-15 IST
+
+Application commits da783bb, 4377e46; test/fixture commits da7fad8, 2b60a7d, bfc4c3a, a766a2b. Website scoring distinguishes configured URL, verified domain and explicit audit resolution. Ad performance uses eligible stored external provider conversions/clicks rather than internal plans. 246/246 isolated assertions passed (88 engine with fixture URL shim, 158 mocked reader); full imported suites, TypeScript build, DB, browser and live provider acceptance pending. GitHub clone failed due to DNS; connector commits succeeded. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Executive Summary output authority — 2026-12-15 IST
 
 Application commits eeb8350, 05da100; regression commits 57cc941, ea6e0be. AI selects known available evidence IDs only; server renders facts and falls back on provider failure or invalid selection. 114/114 isolated assertions passed (65 engine, 49 mocked route; includes existing assertions). Full build, imported suites, database, browser and live Gemini acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
