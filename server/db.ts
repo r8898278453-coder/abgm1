@@ -3228,6 +3228,32 @@ export async function updatePublishingRecord(
   return false;
 }
 
+// Intelligence metrics use a tenant-scoped ledger read, never an unscoped post lookup.
+export async function getCompanyPublishingRecords(companyId: string): Promise<DbPublishingRecord[]> {
+  if (!companyId) throw new Error('PUBLISHING_COMPANY_REQUIRED');
+  try {
+    const db = await getDbPool();
+    if (db) {
+      const [rows]: any = await db.query(
+        'SELECT * FROM publishing_records WHERE company_id = ? ORDER BY created_at DESC',
+        [companyId]
+      );
+      if (!Array.isArray(rows)) throw new Error('INVALID_PUBLISHING_RECORD_QUERY');
+      return rows.map((r: any) => ({
+        ...r,
+        published_at: r.published_at ? new Date(r.published_at).toISOString() : null,
+        created_at: r.created_at ? new Date(r.created_at).toISOString() : null,
+        updated_at: r.updated_at ? new Date(r.updated_at).toISOString() : null,
+      }));
+    }
+  } catch (err: any) {
+    handleDbError('getCompanyPublishingRecords', err);
+    throw err;
+  }
+  assertNotProductionFallback('getCompanyPublishingRecords');
+  return inMemoryPublishingRecords.filter(r => r.company_id === companyId);
+}
+
 export async function getPublishingRecordsByPostId(postId: string): Promise<DbPublishingRecord[]> {
   try {
     const db = await getDbPool();
