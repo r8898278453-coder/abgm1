@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Atomic autonomous approval and rejection (acceptance pending)
+
+- Added decideAutonomousAction in server/db.ts (aaf9756). Locks the tenant-scoped action and linked recommendation, verifies the expected pending approval/execution state and matching recommendation identity/type/status, then commits action decision, recommendation status and audit event together. Each write requires exactly one affected row; failure rolls back and releases the connection. In-memory decision performs validation and all writes without an intervening await.
+- Both existing approve/reject endpoints now use the canonical decision method (eec6b89), preserve authorization checks and return HTTP 409 for stale decisions rather than performing separate writes.
+- Permanent regression commit db4f28e. Executed 85/85 isolated assertions from extracted committed source with TypeScript annotations removed, mocked SQL connections, in-memory concurrent invocations and route-source checks. Includes action/recommendation/audit write failures, tenant mismatch and repeat decision rejection. Not independent E2E tests.
+- Scope: user decision persistence only. Linked legacy recommendations already inconsistent with pending action state fail closed and are not automatically repaired. Provider execution finalization and external provider side effects are outside this transaction. Real MySQL concurrency, full imported test suites, TypeScript build, browser and live provider acceptance remain pending.
+- Existing GAP-AUTONOMOUS-GOV and GAP-AUTONOMOUS-SYNC updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Atomic autonomous recommendation/action persistence (acceptance pending)
 
 - Added createAutonomousRecommendationPair in server/db.ts (0b858b7). A tenant company row lock serializes participating recommendation writers; the transaction checks autopilot state and all non-rejected actions of the relevant type without the UI pagination limit, then inserts the linked recommendation and action together. Both affected-row counts must be confirmed before commit. Errors roll back and release the connection. Non-production in-memory paired creation performs its duplicate check and writes without an intervening await.
