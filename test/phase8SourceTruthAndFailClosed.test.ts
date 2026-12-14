@@ -3258,6 +3258,77 @@ async function main() {
 
   });
 
+  await runTest('Autonomous configuration retries require durable pre-dispatch evidence on both server and UI', async () => {
+    const engine = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+    const ui = readFileSync(new URL('../src/components/AutonomousEngineView.tsx', import.meta.url), 'utf8');
+    const start = engine.indexOf('export function canRetryAutonomousConfigurationBlock');
+    const execStart = engine.indexOf('export async function executeAutonomousAction', start);
+    const uiStart = ui.indexOf('export function getAutonomousActionControls');
+    const uiEnd = ui.indexOf('const DEFAULT_SETTINGS', uiStart);
+    assert.ok(start >= 0 && execStart > start && uiStart >= 0 && uiEnd > uiStart);
+    const helper = engine.slice(start,execStart).replace('export function','function').replace('action: DbAutonomousAction','action').replace('): boolean',')');
+    const controlsCode = ui.slice(uiStart,uiEnd).replace('export function','function').replace(': AutonomousAction','')
+      .replace(': string | undefined','').replaceAll(': boolean','');
+    const eligible = new Function(helper + '\nreturn canRetryAutonomousConfigurationBlock;')();
+    const controls = new Function(controlsCode + '\nreturn getAutonomousActionControls;')();
+    const marker = { dispatchStatus: 'NOT_ATTEMPTED', blockCode: 'BLOCKED_PROVIDER_NOT_CONFIGURED', retryEligible: true };
+    const action = { id: 'a1', company_id: 'c1', action_type: 'send_whatsapp', approval_status: 'approved',
+      execution_state: 'blocked', verification_state: 'unavailable', provider_response: marker };
+    for (const candidate of [action, { ...action, action_type: 'adjust_campaign' }]) {
+      assert.equal(eligible(candidate), true);
+      const c = controls(candidate,'c1',true,false,false,false);
+      assert.equal(c.canExecute,true);
+      assert.equal(c.canDecide,false);
+      assert.equal(c.reconciliation,false);
+      for (const flags of [[false,false,false,false],[true,true,false,false],[true,false,true,false],[true,false,false,true]]) {
+        assert.equal(controls(candidate,'c1',...flags).canExecute,false);
+      }
+      assert.equal(controls(candidate,'foreign',true,false,false,false).canExecute,false);
+    }
+    for (const patch of [{provider_response:null},{provider_response:{...marker,retryEligible:false}},
+      {provider_response:{...marker,dispatchStatus:'ACCEPTED'}},{provider_response:{...marker,blockCode:'BLOCKED_KILL_SWITCH'}},
+      {provider_response:{...marker,blockCode:'BLOCKED_DUPLICATE_OR_CHANGED_LEAD'}},
+      {provider_response:{...marker,blockCode:'BLOCKED_WHATSAPP_SERVICE_ELIGIBILITY'}},
+      {execution_state:'failed'},{execution_state:'executing'},{verification_state:'verified'},
+      {approval_status:'auto_approved'},{approval_status:'rejected'},{action_type:'publish_post'}]) {
+      const candidate = {...action,...patch};
+      assert.equal(eligible(candidate),false);
+      assert.equal(controls(candidate,'c1',true,false,false,false).canExecute,false);
+    }
+    const executable = engine.slice(execStart).replace('export async function','async function')
+      .replace('actionId: string','actionId').replace(/context\?: \{[\s\S]*?\}/,'context')
+      .replace(': Promise<ExecutionResult>','').replace('outcome: Parameters<typeof finalizeAutonomousExecution>[1]','outcome')
+      .replace('(): ExecutionResult','()').replace("let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED'",'let replyStatus')
+      .replace('let googleError: string | null','let googleError').replaceAll('err: any','err').replace('apiErr: any','apiErr');
+    const make = new Function('env','const {getAutonomousActionById,getCompanyById,isGlobalEmergencyStopActive,checkActionRateLimit,updateAutonomousAction,dispatchApprovedLeadFollowup,executeVerifiedMetaCampaignStatusChange,finalizeAutonomousExecution}=env;\n'+helper+executable+'\nreturn executeAutonomousAction;');
+    for (const mode of ['configuration','kill switch','reservation','legacy','retry','campaign retry']) {
+      const base = mode === 'legacy' ? {...action,provider_response:null} :
+        mode === 'retry' ? action : mode === 'campaign retry' ? {...action,action_type:'adjust_campaign'} : {...action,execution_state:'idle'};
+      let claims = 0, dispatches = 0, writes = 0;
+      let outcome: any;
+      const dispatch = async () => {
+        dispatches++;
+        return {status:'BLOCKED',code: mode === 'kill switch' ? 'BLOCKED_KILL_SWITCH' :
+          mode === 'reservation' ? 'BLOCKED_DUPLICATE_OR_CHANGED_LEAD' : 'BLOCKED_PROVIDER_NOT_CONFIGURED',message:'fixture block'};
+      };
+      const run = make({getAutonomousActionById:async()=>base,getCompanyById:async()=>({autopilot_enabled:true}),
+        isGlobalEmergencyStopActive:()=>false,checkActionRateLimit:()=>true,
+        updateAutonomousAction:async (_id: string, patch: any)=>{claims++;assert.equal(patch.provider_response,null);return {...base,...patch};},
+        dispatchApprovedLeadFollowup:dispatch,executeVerifiedMetaCampaignStatusChange:dispatch,
+        finalizeAutonomousExecution:async (_a: any, value: any)=>{writes++;outcome=value;return {execution_state:value.state,verification_state:value.verification};}});
+      const result = await run('a1',{companyId:'c1'});
+      assert.equal(claims,mode==='legacy'?0:1);
+      assert.equal(dispatches,mode==='legacy'?0:1);
+      assert.equal(writes,mode==='legacy'?0:1);
+      if (mode==='legacy') assert.equal(result.code,'ACTION_NOT_REPLAYABLE');
+      else {
+        assert.equal(result.status,'BLOCKED');
+        assert.equal(outcome.providerResponse.retryEligible,!['kill switch','reservation'].includes(mode));
+        assert.equal(outcome.providerResponse.dispatchStatus, ['kill switch','reservation'].includes(mode)?undefined:'NOT_ATTEMPTED');
+      }
+    }
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
