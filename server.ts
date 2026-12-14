@@ -146,6 +146,7 @@ import {
   buildStructuredEvidence,
   buildEvidenceGroundedPrompt,
   generateDeterministicSummary,
+  renderSelectedExecutiveTakeaways,
   StructuredEvidenceItem,
   ExecutiveSummaryResult,
 } from './server/aiExecutiveSummary';
@@ -1119,54 +1120,23 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       isDemoMode,
     });
 
-    // Try AI generation with grounded prompt
-    const prompt = buildEvidenceGroundedPrompt(
-      company.name,
-      company.city || '',
-      company.category || '',
-      evidence
-    );
-
-    const aiText = await safeGenerateContent({
-      prompt,
-      responseMimeType: 'application/json',
-    });
-
-    if (aiText) {
+    // Render all factual narrative on the server. AI may prioritize existing evidence only.
+    const result = generateDeterministicSummary(company.name, company.city || '', evidence);
+    let selectedTakeaways: string[] | null = null;
+    if (result.overallStatus !== 'UNAVAILABLE' && !isDemoMode) {
       try {
-        const parsed = JSON.parse(aiText);
-        if (parsed.headline && parsed.summary) {
-          const overallStatus = isDemoMode
-            ? 'DEMO'
-            : evidence.some((e) => e.status === 'VERIFIED')
-            ? 'VERIFIED'
-            : evidence.some((e) => e.status === 'CALCULATED')
-            ? 'CALCULATED'
-            : 'UNAVAILABLE';
-
-          res.json({
-            success: true,
-            headline: parsed.headline,
-            summary: parsed.summary,
-            keyTakeaways: Array.isArray(parsed.keyTakeaways) ? parsed.keyTakeaways : [],
-            evidence,
-            overallStatus,
-            source: 'Gemini AI (Evidence-Grounded)',
-            timestamp: new Date().toISOString(),
-          });
-          return;
-        }
+        const prompt = buildEvidenceGroundedPrompt(company.name, company.city || '', company.category || '', evidence);
+        const aiText = await safeGenerateContent({ prompt, responseMimeType: 'application/json' });
+        if (aiText) selectedTakeaways = renderSelectedExecutiveTakeaways(aiText, evidence);
       } catch {
-        // Fall back to deterministic grounded generator
+        // Provider failure or invalid selection must not suppress grounded output.
       }
     }
-
-    // Deterministic fallback
-    const result = generateDeterministicSummary(company.name, company.city || '', evidence);
     res.json({
       success: true,
       ...result,
-      source: 'Deterministic Grounded Engine',
+      keyTakeaways: selectedTakeaways || result.keyTakeaways,
+      source: selectedTakeaways ? 'Gemini AI (Evidence Selection; Server Rendered)' : 'Deterministic Grounded Engine',
     });
   } catch (err: any) {
     res.status(503).json({ success: false, error: 'Intelligence evidence or calculation could not be confirmed.' });
