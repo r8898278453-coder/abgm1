@@ -1,5 +1,14 @@
 # Implementation State
 
+## 2026-12-15 IST — Executive Summary output authority (acceptance pending)
+
+- AI output is restricted to a JSON evidenceIds selection of two to four distinct, available, known evidence IDs. Invalid shape, extra keys, duplicate/unknown IDs, ambiguous evidence, nonfinite values and oversized output are rejected. All factual takeaways are rendered from server evidence with source and status; headline and summary remain deterministic (eeb8350).
+- Executive Summary route uses the deterministic result as the canonical response, allows valid AI prioritization of takeaways only, and falls back on invalid/empty output or provider exception. Demo and unavailable results bypass AI selection (05da100).
+- Recorded CRM leads are distinguished from active leads in the combined headline; demo narrative explicitly warns against treating demo figures as live, and domain takeaway retains its actual evidence status.
+- Permanent regressions committed (57cc941, ea6e0be). Executed 65/65 existing and new engine assertions against extracted committed code with TypeScript annotations removed and 49/49 isolated mocked route assertions. Total 114/114 assertions, not independent end-to-end tests.
+- Scope: factual output authority, not a new AI feature. No guarantee that upstream evidence is correct; existing other metric formulas and evidence coverage remain unchanged. Full imported suites, TypeScript build, MySQL, browser and live Gemini acceptance pending.
+- Existing GAP-P0-TRUTH updated. Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Shared rank, rating and reply metric evidence (acceptance pending)
 
 - Growth Score now excludes absent, non-numeric and out-of-range ratings from the average, reports rated-review coverage, and leaves the reputation score unavailable when no valid ratings exist. Volume still uses recorded review count. Provider verification is no longer inferred from a connected account; explicit review provenance is required for verified classification. Google reply drafts and local-only statuses no longer count as confirmed replies; manual recorded replies are counted locally (30aa252).
