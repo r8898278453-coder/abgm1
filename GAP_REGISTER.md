@@ -1,5 +1,14 @@
 # Gap Register
 
+## Confirmed content activity evidence — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | 50a13cc, 337918a, f9f4d2a: shared receipt-backed publication metrics and canonical upcoming schedules | 81/81 shared-engine and 198/198 mocked reader assertions passed; full acceptance pending |
+| GAP-P0-TRUTH | 8b53b80, 4d0dcec: tenant-scoped publishing ledger and failure boundaries; regression commits d4e432a, 140e4c0, 89fc465, eb14da1 | 11/11 mocked ledger assertions passed; real DB/browser/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Stored receipts do not establish fresh external visibility; separate repository reads are not a transaction. No original task closure claimed.
+
 ## Website and campaign metric evidence — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
