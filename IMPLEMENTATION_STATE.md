@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Canonical intelligence evidence reads (acceptance pending)
+
+- Growth Score GET, recalculation POST and AI Executive Summary GET now use one repository evidence reader. Rejected reads propagate rather than being replaced with empty lists. Route failures return HTTP 503; score recalculation retains its atomic score-only persistence (b0bb03d).
+- Shared profile uses company identity and recorded profile fields, removes fabricated address fallback, derives Google connection from a tenant-scoped verified integration and configured place ID, and recognizes active custom domains with active SSL and parseable verification timestamps.
+- Permanent regression coverage in phase8SourceTruthAndFailClosed (d99fadd). Executed 130/130 assertions from the committed source and extracted regression block with mocked repository dependencies, including seven individual read failure paths. Count includes repeated repository identity assertions, not independent end-to-end tests.
+- Scope: existing GAP-GROWTH-SCORE and GAP-P0-TRUTH data consistency; no new feature or original task closure claimed. Stored integration/domain verification is not a live provider check. Existing score/summary formula internals, legacy rank fallbacks and competitor evidence selection remain unchanged. Full imported suite, TypeScript/build, MySQL and browser/provider acceptance pending.
+- Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked).
+
 ## 2026-12-14 IST — Audit remediation workspace navigation (acceptance pending)
 
 - Audit findings now offer an explicit destination in the existing Integrations, Reviews, Local SEO, Calendar, Leads or Website module, based on an exact tenant-scoped allowlist of eight recognized issue IDs. Resolved, foreign, unknown and busy findings cannot invoke navigation (fda9b59).
