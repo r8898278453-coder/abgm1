@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Website configuration remediation lifecycle (acceptance pending)
+
+- Fixed website audit lifecycle mismatch in server/auditEngine.ts (078d28a). The same HTTP(S) URL validation is used by issue generation and positive resolution evidence collection. A valid configured website closes only the missing-configuration issue, not ownership, SSL, uptime or conversion verification. Credential-bearing URLs are excluded. Verified custom domain remains a distinct stronger resolution path; removal of website configuration reopens the finding on a subsequent scan.
+- Lifecycle merger now filters unknown/foreign current finding IDs and rejects duplicate recognized current IDs rather than persisting ambiguous current findings.
+- Permanent regression commit 759b4a0. Executed 90/90 combined isolated audit assertions (69 existing and 21 new) from extracted committed code with TypeScript annotations removed and a fixture URL parser including credential handling. Not the full imported Phase 5 suite or native URL acceptance.
+- Existing Growth Score weighting unchanged; website configuration alone does not grant domain-verification bonus. No live website checks or historical duplicate repair introduced. Full TypeScript build, imported suites, real MySQL, browser and provider acceptance remain pending.
+- Existing GAP-AUDIT-REMEDIATION and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Audit subject and observation integrity (acceptance pending)
 
 - Audit generation and resolution now share distinct tenant-compatible review/lead subject filtering (ba59db3). Blank identities and conflicting duplicate records are excluded; source-aware reply confirmation requires Google publication/verification for Google provenance (including camelCase) or recorded manual/user-entered reply for local sources. Proposal is recognized as a progressed CRM stage.
