@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Audit subject and observation integrity (acceptance pending)
+
+- Audit generation and resolution now share distinct tenant-compatible review/lead subject filtering (ba59db3). Blank identities and conflicting duplicate records are excluded; source-aware reply confirmation requires Google publication/verification for Google provenance (including camelCase) or recorded manual/user-entered reply for local sources. Proposal is recognized as a progressed CRM stage.
+- Rank evidence rejects null and future observations at the audit cutoff; rating improvement evidence also rejects future retrieval timestamps. Website presence requires a parseable HTTP(S) URL or stored verified custom domain. Google Places finding titles no longer imply Business Profile OAuth access or continuous synchronization.
+- Permanent regression and legacy fixture identity corrections (33ef4e0). Executed 69/69 combined isolated audit assertions from extracted committed TypeScript source with annotations removed, using a fixture URL parser in place of the unavailable native URL API. Includes existing lifecycle and new duplicate, reply-provenance, cutoff, website and wording checks. Not the full imported Phase 5 suite.
+- Scope: ambiguous duplicate subjects are excluded, not automatically repaired; absence alone still cannot prove prior remediation. Records without explicit tenant aliases remain supported on the existing scoped-repository assumption. Stored observations do not establish fresh provider verification; URL validation is not a website uptime test. Full TypeScript build, imported suites, real MySQL, browser and provider acceptance pending.
+- Existing GAP-AUDIT-REMEDIATION and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Shared audit and intelligence verification (acceptance pending)
 
 - Centralized existing tenant-scoped profile, Google Places integration, custom-domain and schedule verification in deriveCompanyVerificationEvidence (4461775). Rejects mismatched company identity, blank Place ID/API key, recorded integration errors, invalid/future last-tested timestamps when present, foreign domain/integration rows, and invalid/future domain verification timestamps. Canonical company profile identity and configured phone/website text are shared. Schedule IDs require valid tenant identity, recorded scheduled state and finite nonpast timestamp.
