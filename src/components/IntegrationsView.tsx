@@ -61,10 +61,12 @@ interface IntegrationsViewProps {
   business: BusinessProfile;
   companyId?: string;
   onUpdateBusiness?: (business: BusinessProfile) => void;
+  onEvidenceChanged?: () => void;
 }
 
 export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   companyId,
+  onEvidenceChanged,
 }) => {
   const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -197,11 +199,11 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
   // Save credentials to MySQL backend
   const handleSaveCredentials = async () => {
-    if (!activeModalItem) return;
+    if (!companyId || !activeModalItem) return;
 
     setSavingConnection(true);
     try {
-      const data = await apiRequest<{ success: boolean; message?: string; error?: string }>('/api/integrations/save', {
+      const data = await apiRequest<{ success: boolean; integration?: { company_id: string; provider: string }; message?: string; error?: string }>('/api/integrations/save', {
         method: 'POST',
         body: JSON.stringify({
           companyId,
@@ -209,7 +211,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
           credentials: formCredentials,
         }),
       });
-      if (data.success) {
+      if (data.success === true && data.integration?.company_id === companyId && data.integration.provider === activeModalItem.id) {
+        onEvidenceChanged?.();
         await fetchIntegrations();
         closeModal();
       } else {
@@ -230,6 +233,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
   // Disconnect / Delete integration
   const handleDisconnect = async (providerId: string) => {
+    if (!companyId) return;
     try {
       if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
         if (!window.confirm('Are you sure you want to disconnect this integration and remove stored API credentials?')) {
@@ -242,14 +246,17 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
     try {
       setSyncingId(providerId);
-      const data = await apiRequest<{ success: boolean }>(
+      const data = await apiRequest<{ success: boolean; companyId: string; provider: string }>(
         `/api/integrations/${encodeURIComponent(providerId)}?companyId=${encodeURIComponent(companyId)}`,
         {
           method: 'DELETE',
         }
       );
-      if (data.success) {
+      if (data.success === true && data.companyId === companyId && data.provider === providerId) {
+        onEvidenceChanged?.();
         await fetchIntegrations();
+      } else {
+        throw new Error('Integration removal was not confirmed');
       }
     } catch (err) {
       console.warn('Failed to disconnect:', err);
@@ -425,15 +432,17 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
   // Meta Ads Direct Sync Handler
   const handleSyncMetaAds = async () => {
+    if (!companyId) return;
     setMetaAdsSyncing(true);
     setMetaAdsSyncMessage(null);
     try {
-      const data = await apiRequest<{ success: boolean; syncedCampaignsCount?: number; message?: string; error?: string }>('/api/campaigns/external/sync', {
+      const data = await apiRequest<{ success: boolean; companyId: string; provider: string; syncResult?: { status: string; campaignsCount?: number; message?: string }; message?: string; error?: string }>('/api/campaigns/external/sync', {
         method: 'POST',
         body: JSON.stringify({ companyId, provider: 'meta_ads' }),
       });
-      if (data.success) {
-        setMetaAdsSyncMessage(`Synced ${data.syncedCampaignsCount ?? 0} verified ad campaign(s) from Meta Marketing API.`);
+      if (data.success === true && data.companyId === companyId && data.provider === 'meta_ads' && data.syncResult?.status === 'SUCCESS') {
+        onEvidenceChanged?.();
+        setMetaAdsSyncMessage(`Provider sync confirmed: ${data.syncResult.campaignsCount ?? 0} campaign(s).`);
         await fetchIntegrations();
       } else {
         setMetaAdsSyncMessage(`Sync failed: ${data.message || data.error || 'Check Meta Ads credentials.'}`);
