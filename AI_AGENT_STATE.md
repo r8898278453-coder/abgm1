@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Autonomous recommendation evidence — 2026-12-15 IST
+
+Application commit e867a38; regression commit 3c9cde6. Recommendation generation filters provider ranks, distinguishes recorded/verified reviews, requires approval for unknown provenance and suppresses repeated non-rejected review/keyword/ad subjects. 22/22 isolated mocked assertions passed. Full build, imported suites, DB, browser and live provider acceptance pending; deduplication is not transactional and has no repeat cooldown. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Confirmed content activity — 2026-12-15 IST
 
 Application commits 8b53b80, 50a13cc, 337918a, f9f4d2a; regression/fixture commits d4e432a, 140e4c0, 89fc465, eb14da1, 4d0dcec. Content metrics now require tenant-scoped provider receipts for all destinations of a published post; upcoming schedules use the canonical schedule resolver. 290/290 isolated assertions passed (81 engine, 198 mocked reader, 11 mocked ledger; includes existing and repeated assertions). Full TypeScript build, imported suites, real DB, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
