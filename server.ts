@@ -1020,6 +1020,7 @@ app.get('/api/companies/:id/growth-score', async (req, res) => {
 
     res.json({
       success: true,
+      companyId: id,
       growthScore: growthPayload,
       telemetry: result.telemetry,
       status: result.status,
@@ -1082,6 +1083,7 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
 
     res.json({
       success: true,
+      companyId: id,
       growthScore: growthPayload,
       telemetry: result.telemetry,
       status: result.status,
