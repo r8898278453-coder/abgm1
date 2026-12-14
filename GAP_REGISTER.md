@@ -1,5 +1,14 @@
 # Gap Register
 
+## Atomic autonomous approval and rejection — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUTONOMOUS-GOV | aaf9756, eec6b89: action approval/rejection, linked recommendation and audit event committed in one tenant-scoped transaction | 85/85 isolated mocked SQL, in-memory and route-source assertions passed; real MySQL concurrency pending |
+| GAP-AUTONOMOUS-SYNC | db4f28e: permanent regression for stale decisions, mismatched recommendation, failed writes and canonical API routing | Full imported tests, build and browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Legacy inconsistent records are not repaired automatically; provider execution finalization is outside this transaction. No original task closure claimed.
+
 ## Atomic autonomous recommendation/action persistence — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
