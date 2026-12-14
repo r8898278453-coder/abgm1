@@ -580,7 +580,7 @@ async function main() {
       .replace('async (): Promise<boolean>', 'async ()')
       .replace('transition: () => void | Promise<void>', 'transition');
     const make = new Function('env', 'queueCompanySettingsSave',
-      'const {autoSaveTimerRef,clearTimeout,dirtySettingsRef,activeCompanyIdRef,workspaceLoadGeneration,pendingCompanySaves,saveCompanyData,setSaveStatus,workspaceTransitionRef,setIsWorkspaceTransitioning,setPostActionError,window}=env;\n' +
+      'const {autoSaveTimerRef,clearTimeout,dirtySettingsRef,activeCompanyIdRef,workspaceLoadGeneration,pendingCompanySaves,saveCompanyData,setSaveStatus,workspaceTransitionRef,setIsWorkspaceTransitioning,setPostActionError,window,refreshWorkspaceGrowthScore = () => {},scoreRefreshGeneration,apiRequest,setGrowthScore}=env;\n' +
       code + '\nreturn {flushWorkspaceSettings,runWorkspaceTransition};');
     const setup = () => {
       const writes: number[] = [];
@@ -2892,6 +2892,80 @@ async function main() {
     }
     assert.ok(app.includes("res.lead?.id !== leadId || res.lead?.stage !== stage"));
     assert.ok(app.includes('onLeadAdded={(newLead) =>'));
+  });
+
+  await runTest('Settings and provider evidence mutations refresh growth score only after confirmed scoped outcomes', async () => {
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = app.indexOf('  const flushWorkspaceSettings =');
+    const end = app.indexOf('  const runWorkspaceTransition',start);
+    assert.ok(start >= 0 && end > start);
+    const code = app.slice(start,end).replace('async (): Promise<boolean>','async ()');
+    const make = new Function('env','const {autoSaveTimerRef,clearTimeout,dirtySettingsRef,activeCompanyIdRef,workspaceLoadGeneration,pendingCompanySaves,saveCompanyData,setSaveStatus,queueCompanySettingsSave,refreshWorkspaceGrowthScore,scoreRefreshGeneration,apiRequest,setGrowthScore}=env;\n'+code+'\nreturn flushWorkspaceSettings;');
+    for (const mode of ['success','failure','foreign','stale','empty']) {
+      let saves=0, refreshes=0;
+      const env = {
+        autoSaveTimerRef:{current:null},clearTimeout:()=>{},
+        dirtySettingsRef:{current:mode==='empty'?null:{companyId:mode==='foreign'?'foreign':'c1',generation:mode==='stale'?0:1,payload:{}}},
+        activeCompanyIdRef:{current:'c1'},workspaceLoadGeneration:{current:1},
+        pendingCompanySaves:{current:new Map()},saveCompanyData:async()=>{saves++;return mode!=='failure';},
+        setSaveStatus:()=>{},queueCompanySettingsSave:async (_p: any,_id: string,work: any)=>work(),
+        refreshWorkspaceGrowthScore:(id: string,generation: number)=>{assert.equal(id,'c1');assert.equal(generation,1);refreshes++;},
+        scoreRefreshGeneration:{current:0},apiRequest:()=>{},setGrowthScore:()=>{},
+      };
+      assert.equal(await make(env)(), ['success','empty'].includes(mode));
+      assert.equal(saves,['success','failure'].includes(mode)?1:0);
+      assert.equal(refreshes,mode==='success'?1:0);
+    }
+    const services=readFileSync(new URL('../src/services/authService.ts',import.meta.url),'utf8');
+    const domainStart=services.indexOf('export async function deleteCompanyDomainApi');
+    const domainEnd=services.indexOf('export async function fetchWebsiteConfigApi',domainStart);
+    const domainCode=services.slice(domainStart,domainEnd).replace('export async function','async function')
+      .replaceAll(': string','').replace(': Promise<boolean>','').replace(/apiRequest<\{[^}]+\}>/,'apiRequest');
+    const makeDelete=new Function('apiRequest',domainCode+'\nreturn deleteCompanyDomainApi;');
+    for (const patch of [{},{companyId:'foreign'},{domainId:'wrong'},{success:false}]) {
+      const del=makeDelete(async()=>({success:true,companyId:'c1',domainId:'d1',...patch}));
+      if (!Object.keys(patch).length) assert.equal(await del('c1','d1'),true);
+      else await assert.rejects(del('c1','d1'),/not confirmed/);
+    }
+    const syncStart=services.indexOf('export async function syncExternalAdCampaignsApi');
+    const syncEnd=services.indexOf('export async function linkInternalToExternalCampaignApi',syncStart);
+    const syncCode=services.slice(syncStart,syncEnd).replace('export async function','async function')
+      .replace('companyId?: string','companyId').replace(': Promise<{ success: boolean; syncResult?: any; error?: string }>','')
+      .replace(/apiRequest<\{[^}]+\}>/,'apiRequest').replace('err: any','err');
+    const makeSync=new Function('apiRequest',syncCode+'\nreturn syncExternalAdCampaignsApi;');
+    for(const patch of [{},{companyId:'foreign'},{provider:'google_ads'},{success:false}]) {
+      let calls=0;
+      const run=makeSync(async()=>{calls++;return {success:true,companyId:'c1',provider:'meta_ads',syncResult:{status:'SUCCESS'},...patch};});
+      assert.equal((await run('c1','meta_ads')).success,!Object.keys(patch).length);
+      assert.equal((await run(undefined,'meta_ads')).success,false);
+      assert.equal(calls,1);
+    }
+    const integrations=readFileSync(new URL('../src/components/IntegrationsView.tsx',import.meta.url),'utf8');
+    const begin=integrations.indexOf('  const handleSaveCredentials');
+    const finish=integrations.indexOf('  // Direct Live Sync',begin);
+    const handlers=integrations.slice(begin,finish).replaceAll(/apiRequest<\{[^}]+\}(?:;[^}]+\})?>/g,'apiRequest')
+      .replace('providerId: string','providerId').replaceAll('err: any','err');
+    const makeIntegrations=new Function('env','const {companyId,activeModalItem,formCredentials,setSavingConnection,apiRequest,onEvidenceChanged,fetchIntegrations,closeModal,setTestResult,window,setSyncingId,console}=env;\n'+handlers+'\nreturn {handleSaveCredentials,handleDisconnect};');
+    for (const mode of ['confirmed','foreign','wrong provider','failure']) {
+      let callbacks=0;
+      const companyId=mode==='foreign'?'foreign':'c1',provider=mode==='wrong provider'?'other':'google_business';
+      const run=makeIntegrations({companyId:'c1',activeModalItem:{id:'google_business'},formCredentials:{},
+        setSavingConnection:()=>{},apiRequest:async()=>({success:mode!=='failure',companyId,provider,integration:{company_id:companyId,provider}}),
+        onEvidenceChanged:()=>{callbacks++;},fetchIntegrations:async()=>{},closeModal:()=>{},setTestResult:()=>{},
+        window:{confirm:()=>true},setSyncingId:()=>{},console:{warn:()=>{}}});
+      await run.handleSaveCredentials();
+      await run.handleDisconnect('google_business');
+      assert.equal(callbacks,mode==='confirmed'?2:0);
+    }
+    const website=readFileSync(new URL('../src/components/WebsiteBuilderView.tsx',import.meta.url),'utf8');
+    assert.equal((website.match(/onEvidenceChanged\?\.\(\)/g)||[]).length,3);
+    const campaigns=readFileSync(new URL('../src/components/CampaignsView.tsx',import.meta.url),'utf8');
+    assert.ok(campaigns.includes("res.success === true && res.syncResult?.status === 'SUCCESS') onEvidenceChanged?.()"));
+    assert.equal((app.match(/onEvidenceChanged=\{refreshGrowthScore\}/g)||[]).length,3);
+    const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+    assert.ok(server.includes("companyId, domainId, message: 'Domain deleted successfully'"));
+    assert.ok(server.includes('companyId, provider, message: \x60Disconnected'));
+    assert.ok(server.includes('companyId: resolved.companyId,\n      provider,\n      syncResult'));
   });
 
   await runTest('Intelligence routes share confirmed repository evidence and fail closed', async () => {
