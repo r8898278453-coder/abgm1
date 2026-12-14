@@ -9,10 +9,9 @@ import {
   getAllLeads,
   getLatestKeywordObservations,
   getLatestCompetitorObservations,
-  createAutonomousRecommendation,
+  createAutonomousRecommendationPair,
   getAutonomousRecommendationsByCompany,
   updateAutonomousRecommendationStatus,
-  createAutonomousAction,
   getAutonomousActionsByCompany,
   getAutonomousActionById,
   updateAutonomousAction,
@@ -220,7 +219,7 @@ export async function runAutonomousCycle(
     const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' &&
       review.provenance_status === 'GOOGLE_VERIFIED' && review.external_review_id?.trim() ? 'auto' : 'required';
 
-    const rec = await createAutonomousRecommendation({
+    const pair = await createAutonomousRecommendationPair({
       company_id: companyId,
       observation: evidence.observation,
       evidence_ids: [review.id],
@@ -240,26 +239,10 @@ export async function runAutonomousCycle(
       approval_requirement: approvalReq,
       status: 'pending',
     });
-
-    generatedRecommendations.push(rec);
-
-    const action = await createAutonomousAction({
-      company_id: companyId,
-      recommendation_id: rec.id,
-      action_type: 'review_reply',
-      payload: rec.action_payload,
-      source_evidence: {
-        evidence_ids: [review.id],
-        source: 'reviews',
-        observation: rec.observation,
-        timestamp: rec.timestamp,
-      },
-      approval_status: approvalReq === 'auto' ? 'auto_approved' : 'pending_approval',
-      execution_state: 'idle',
-      verification_state: 'unverified',
-    });
-
-    createdActions.push(action);
+    if (pair) {
+      generatedRecommendations.push(pair.recommendation);
+      createdActions.push(pair.action);
+    }
   }
 
   // --- TRIGGER B: Uncontacted High-Intent CRM Leads ---
@@ -274,7 +257,7 @@ export async function runAutonomousCycle(
 
     const followUpMsg = `Namaste ${lead.name}! Thank you for your inquiry regarding ${lead.service || 'our services'} at ${company.name}. How can we assist you today?`;
 
-    const rec = await createAutonomousRecommendation({
+    const pair = await createAutonomousRecommendationPair({
       company_id: companyId,
       observation: `High-intent inbound lead "${lead.name}" (Intent Score: ${lead.intent_score}/100) is pending in new stage.`,
       evidence_ids: [lead.id],
@@ -293,26 +276,10 @@ export async function runAutonomousCycle(
       approval_requirement: approvalReq,
       status: 'pending',
     });
-
-    generatedRecommendations.push(rec);
-
-    const action = await createAutonomousAction({
-      company_id: companyId,
-      recommendation_id: rec.id,
-      action_type: 'send_whatsapp',
-      payload: rec.action_payload,
-      source_evidence: {
-        evidence_ids: [lead.id],
-        source: 'leads_crm',
-        observation: rec.observation,
-        timestamp: rec.timestamp,
-      },
-      approval_status: 'pending_approval',
-      execution_state: 'idle',
-      verification_state: 'unverified',
-    });
-
-    createdActions.push(action);
+    if (pair) {
+      generatedRecommendations.push(pair.recommendation);
+      createdActions.push(pair.action);
+    }
   }
 
   // --- TRIGGER C: Local SEO Rank Drop or Map Pack Opportunity ---
@@ -331,7 +298,7 @@ export async function runAutonomousCycle(
 
     const postCaption = `Learn more about ${company.name} in ${company.city || 'your area'}. Contact our team to discuss your needs.`;
 
-    const rec = await createAutonomousRecommendation({
+    const pair = await createAutonomousRecommendationPair({
       company_id: companyId,
       observation: `Tracked keyword "${kw.keyword}" was observed at position #${kw.position} (outside top 3 Map Pack).`,
       evidence_ids: [kw.id],
@@ -351,26 +318,10 @@ export async function runAutonomousCycle(
       approval_requirement: approvalReq,
       status: 'pending',
     });
-
-    generatedRecommendations.push(rec);
-
-    const action = await createAutonomousAction({
-      company_id: companyId,
-      recommendation_id: rec.id,
-      action_type: 'publish_post',
-      payload: rec.action_payload,
-      source_evidence: {
-        evidence_ids: [kw.id],
-        source: 'local_seo',
-        observation: rec.observation,
-        timestamp: rec.timestamp,
-      },
-      approval_status: approvalReq === 'auto' ? 'auto_approved' : 'pending_approval',
-      execution_state: 'idle',
-      verification_state: 'unverified',
-    });
-
-    createdActions.push(action);
+    if (pair) {
+      generatedRecommendations.push(pair.recommendation);
+      createdActions.push(pair.action);
+    }
   }
 
   // --- TRIGGER D: High-Risk Budget / Ad Campaign Optimization ---
@@ -384,7 +335,7 @@ export async function runAutonomousCycle(
     const risk: 'low' | 'medium' | 'high' = 'high';
     const approvalReq: 'auto' | 'required' = 'required'; // HIGH RISK ALWAYS REQUIRES APPROVAL
 
-    const rec = await createAutonomousRecommendation({
+    const pair = await createAutonomousRecommendationPair({
       company_id: companyId,
       observation: `Meta campaign "${ad.name}" reported spend ₹${ad.spend} and zero tracked purchases in its synchronized reporting window.`,
       evidence_ids: [ad.id],
@@ -406,26 +357,10 @@ export async function runAutonomousCycle(
       approval_requirement: approvalReq,
       status: 'pending',
     });
-
-    generatedRecommendations.push(rec);
-
-    const action = await createAutonomousAction({
-      company_id: companyId,
-      recommendation_id: rec.id,
-      action_type: 'adjust_campaign',
-      payload: rec.action_payload,
-      source_evidence: {
-        evidence_ids: [ad.id],
-        source: 'meta_ads',
-        observation: rec.observation,
-        timestamp: rec.timestamp,
-      },
-      approval_status: 'pending_approval',
-      execution_state: 'idle',
-      verification_state: 'unverified',
-    });
-
-    createdActions.push(action);
+    if (pair) {
+      generatedRecommendations.push(pair.recommendation);
+      createdActions.push(pair.action);
+    }
   }
 
   // Record audit log for the cycle
