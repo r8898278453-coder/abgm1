@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Shared rank, rating and reply evidence — 2026-12-15 IST
+
+Application commits 30aa252, 78f1e72; fixture commits ff0a208, 203af48; regression commit 3833090. Score and summary share valid-rating, confirmed-reply and provider-rank filters; legacy rank fallback removed and deterministic review wording respects provenance. 18/18 isolated assertions passed. Full imported suite, TypeScript/build, MySQL and browser/provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Canonical intelligence evidence — 2026-12-15 IST
 
 Application commit b0bb03d; regression commit d99fadd. Shared evidence reader for Growth Score GET/recalculate and Executive Summary GET, fail-closed database reads, consistent workspace profile and verified integration/domain criteria. 130/130 isolated assertions passed (includes repeated repository identity assertions). Full build, imported suite, DB and browser/provider acceptance pending; existing metric formulas and legacy rank/competitor inputs unchanged. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
