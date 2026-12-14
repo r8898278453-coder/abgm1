@@ -1668,7 +1668,7 @@ async function main() {
     const code = source.slice(start, end)
       .replace("let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED'", 'let replyStatus')
       .replace('let googleError: string | null', 'let googleError').replace('apiErr: any', 'apiErr') + '}';
-    const make = new Function('env', 'const {action,actionId,nowIso,context,getCompanyReviews,getCompanyIntegration,getCompanyById,isGlobalEmergencyStopActive,fetch,AbortSignal,updateReviewReply,updateAutonomousAction,updateAutonomousRecommendationStatus,recordAutonomousAuditLog}=env;\nreturn (async()=>{' + code + '})();');
+    const make = new Function('env', 'const {action,actionId,nowIso,context,getCompanyReviews,getCompanyIntegration,getCompanyById,isGlobalEmergencyStopActive,fetch,AbortSignal,updateReviewReply,finalizeOutcome}=env;\nreturn (async()=>{' + code + '})();');
     const review = { id: 'r1', company_id: 'c1', replied: false, external_review_id: 'google1', provenance_status: 'GOOGLE_VERIFIED' };
     const setup = (opts: any = {}) => {
       const requests: any[] = [], writes: any[] = [];
@@ -1680,8 +1680,7 @@ async function main() {
         getCompanyById: async () => ({ autopilot_enabled: true }), isGlobalEmergencyStopActive: () => !!opts.emergency, AbortSignal,
         fetch: async (url: string, options: any) => { requests.push({ url, options }); return { ok: !opts.fail }; },
         updateReviewReply: async (...args: any[]) => { writes.push(args); return !opts.dbFail; },
-        updateAutonomousAction: async () => opts.stateFail ? null : { execution_state: 'executed', verification_state: 'verified' },
-        updateAutonomousRecommendationStatus: async () => true, recordAutonomousAuditLog: async () => {},
+        finalizeOutcome: async () => { if (opts.stateFail) throw new Error('AUTONOMOUS_FINALIZATION_UNCONFIRMED'); return { execution_state: 'executed', verification_state: 'verified' }; },
       }) };
     };
     let t = setup();
@@ -1712,7 +1711,7 @@ async function main() {
     t = setup({ dbFail: true });
     await assert.rejects(() => t.run(), /reply update failed/);
     t = setup({ stateFail: true });
-    await assert.rejects(() => t.run(), /REVIEW_ACTION_STATE_NOT_CONFIRMED/);
+    await assert.rejects(() => t.run(), /AUTONOMOUS_FINALIZATION_UNCONFIRMED/);
   });
 
   await runTest('Autonomous Meta pause requires explicit approval and provider status readback', async () => {
@@ -3043,6 +3042,89 @@ async function main() {
       assert.ok(!handler.includes('updateAutonomousRecommendationStatus('));
       assert.ok(!handler.includes('recordAutonomousAuditLog('));
     }
+  });
+
+  await runTest('Autonomous execution finalization commits outcomes and prevents misleading replay', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function finalizeAutonomousExecution');
+    const end = source.indexOf('export async function decideAutonomousAction', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('export async function', 'async function')
+      .replace('expected: DbAutonomousAction', 'expected')
+      .replace(/outcome: \{[^\n]+\}/, 'outcome').replace('actor: string', 'actor')
+      .replace(': Promise<DbAutonomousAction | null>', '').replaceAll(': any', '')
+      .replace(': Partial<DbAutonomousAction>', '').replace(': DbAutonomousAuditLog', '')
+      .replace(': DbAutonomousAction', '').replaceAll('<mysql.ResultSetHeader>', '');
+    const make = new Function('env', 'const {getDbPool,crypto,assertNotProductionFallback,inMemoryAutonomousActions,inMemoryAutonomousRecommendations,inMemoryAutonomousAuditLogs}=env;\n' + code + '\nreturn finalizeAutonomousExecution;');
+    const action = { id: 'a1', company_id: 'c1', recommendation_id: 'r1', action_type: 'review_reply',
+      approval_status: 'approved', execution_state: 'executing', verification_state: 'unverified', payload: {} };
+    const rec = { id: 'r1', company_id: 'c1', action_type: 'review_reply', status: 'approved' };
+    const outcome = { state: 'executed', verification: 'verified', providerResponse: { verified: true, receipt: 'p1' } };
+    let sequence = 0;
+    const setup = () => ({ getDbPool: async () => null, crypto: { randomUUID: () => String(++sequence) },
+      assertNotProductionFallback: () => {}, inMemoryAutonomousActions: [{ ...action }],
+      inMemoryAutonomousRecommendations: [{ ...rec }], inMemoryAutonomousAuditLogs: [] });
+    for (const result of [outcome, { state: 'blocked', verification: 'unavailable', error: 'not configured' },
+      { state: 'failed', verification: 'unavailable', error: 'timeout' }]) {
+      const env = setup(), run = make(env);
+      const saved = await run(action, result, 'u1');
+      assert.equal(saved.execution_state, result.state);
+      assert.equal(saved.verification_state, result.verification);
+      assert.equal(env.inMemoryAutonomousRecommendations[0].status, result.state === 'executed' ? 'executed' : 'approved');
+      assert.equal(env.inMemoryAutonomousAuditLogs.length, 1);
+      assert.equal(await run(action, result, 'u1'), null);
+      assert.equal(env.inMemoryAutonomousAuditLogs.length, 1);
+    }
+    const invalid = setup();
+    await assert.rejects(make(invalid)(action, { ...outcome, providerResponse: {} }, 'u1'), /INVALID_AUTONOMOUS_OUTCOME/);
+    assert.equal(invalid.inMemoryAutonomousActions[0].execution_state, 'executing');
+    const foreign = setup(); foreign.inMemoryAutonomousRecommendations[0].company_id = 'foreign';
+    await assert.rejects(make(foreign)(action, outcome, 'u1'), /RECOMMENDATION_UNCONFIRMED/);
+    assert.equal(foreign.inMemoryAutonomousActions[0].execution_state, 'executing');
+    assert.equal(foreign.inMemoryAutonomousAuditLogs.length, 0);
+    for (const mode of ['success', 'stale', 'rec failure', 'action failure', 'audit failure']) {
+      const events: string[] = [];
+      const conn = {
+        beginTransaction: async () => { events.push('begin'); },
+        query: async (sql: string, params: any[]) => {
+          if (sql.startsWith('SELECT * FROM autonomous_actions')) {
+            assert.ok(sql.includes('FOR UPDATE')); assert.deepEqual(params, ['a1','c1']);
+            events.push('action lock'); return [[{ ...action, execution_state: mode === 'stale' ? 'executed' : 'executing' }]];
+          }
+          if (sql.startsWith('SELECT id, company_id, action_type')) {
+            assert.ok(sql.includes('FOR UPDATE')); assert.deepEqual(params, ['r1','c1']);
+            events.push('rec lock'); return [[rec]];
+          }
+          if (sql.startsWith('UPDATE autonomous_recommendations')) {
+            events.push('rec write'); return [{ affectedRows: mode === 'rec failure' ? 0 : 1 }];
+          }
+          if (sql.startsWith('UPDATE autonomous_actions')) {
+            events.push('action write'); assert.deepEqual(params.slice(-3), ['a1','c1','approved']);
+            return [{ affectedRows: mode === 'action failure' ? 0 : 1 }];
+          }
+          if (sql.startsWith('INSERT INTO autonomous_audit_logs')) {
+            events.push('audit write'); assert.equal(params[4], 'ACTION_EXECUTED_VERIFIED');
+            return [{ affectedRows: mode === 'audit failure' ? 0 : 1 }];
+          }
+          throw new Error('unexpected SQL');
+        },
+        commit: async () => { events.push('commit'); }, rollback: async () => { events.push('rollback'); },
+        release: () => { events.push('release'); },
+      };
+      const run = make({ ...setup(), getDbPool: async () => ({ getConnection: async () => conn }) });
+      if (mode === 'success') assert.equal((await run(action,outcome,'u1')).execution_state,'executed');
+      else if (mode === 'stale') assert.equal(await run(action,outcome,'u1'),null);
+      else await assert.rejects(run(action,outcome,'u1'), /UNCONFIRMED/);
+      assert.deepEqual(events.slice(-2), [mode === 'success' ? 'commit' : 'rollback', 'release']);
+      if (mode === 'success') assert.deepEqual(events, ['begin','action lock','rec lock','rec write','action write','audit write','commit','release']);
+    }
+    const engine = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+    const execution = engine.slice(engine.indexOf('export async function executeAutonomousAction'));
+    assert.equal((execution.match(/finalizeOutcome\(\{ state: 'executed'/g) || []).length, 4);
+    assert.ok(!execution.includes('updateAutonomousRecommendationStatus('));
+    assert.ok(!execution.includes('recordAutonomousAuditLog('));
+    assert.ok(execution.includes('if (finalizationStarted) return unconfirmedFinalization();'));
+    assert.ok(execution.includes("code: 'ACTION_FINALIZATION_UNCONFIRMED'"));
   });
 
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
