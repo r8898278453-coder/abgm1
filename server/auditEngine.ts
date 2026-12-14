@@ -1,3 +1,4 @@
+import { reviewEvidenceState, scopedReviewEvidence } from './reviewEvidence';
 import { BusinessProfile, ReviewItem, ContentPost, LeadItem, RankObservation } from '../src/types';
 
 export type AuditItemLifecycleStatus =
@@ -74,13 +75,7 @@ function uniqueAuditSubjects(records: any[], companyId: string) {
 }
 
 function hasConfirmedAuditReply(review: any): boolean {
-  const source = String(review.source || '').toLowerCase();
-  const status = review.reply_status || review.replyStatus;
-  const replied = review.replied === true || review.replied === 1;
-  if (source === 'google' || source === 'google_verified' || (review.provenance_status || review.provenanceStatus) === 'GOOGLE_VERIFIED') {
-    return replied && ['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
-  }
-  return replied && ['manual', 'user_entered'].includes(source) && status !== 'FAILED';
+  return reviewEvidenceState(review).confirmed;
 }
 
 // Only comparable provider observations can establish a ranking change.
@@ -113,7 +108,7 @@ function verifiedRatingObservation(review: any, companyId: string): { key: strin
   if (!review || (review.company_id || review.companyId) !== companyId ||
       (review.company_id && review.company_id !== companyId) || (review.companyId && review.companyId !== companyId) ||
       typeof review.id !== 'string' || !review.id ||
-      !['GOOGLE_VERIFIED', 'FACEBOOK_VERIFIED', 'OTHER_PROVIDER_VERIFIED'].includes(review.provenance_status || review.provenanceStatus) ||
+      !reviewEvidenceState(review).providerVerified ||
       !Number.isFinite(Date.parse(review.retrieved_at || review.retrievedAt))) return null;
   return { key: review.id, timestamp: new Date(review.retrieved_at || review.retrievedAt).toISOString() };
 }
@@ -129,7 +124,7 @@ function hasConfiguredAuditWebsite(profile: any): boolean {
 }
 
 export function collectAuditResolutionEvidence(inputs: AuditEngineInputs): AuditResolutionEvidence {
-  const reviews = uniqueAuditSubjects(inputs.reviews || [], inputs.companyId);
+  const reviews = scopedReviewEvidence(inputs.reviews || [], inputs.companyId, true);
   const leads = uniqueAuditSubjects(inputs.leads || [], inputs.companyId);
   const cutoff = Date.parse(inputs.overrideTimestamp || new Date().toISOString());
   return {
@@ -198,7 +193,7 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
   }
 
   // 2. Reviews & Reputation Engagement
-  const reviews = uniqueAuditSubjects(inputs.reviews || [], inputs.companyId);
+  const reviews = scopedReviewEvidence(inputs.reviews || [], inputs.companyId, true);
   if (reviews.length > 0) {
     const unreplied = reviews.filter(r => !hasConfirmedAuditReply(r));
     const lowRatingReviews = reviews.filter(r => typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating >= 1 && r.rating <= 3);
@@ -214,8 +209,8 @@ export function generateEvidenceBasedAudit(inputs: AuditEngineInputs): AuditItem
         evidence: `${unreplied.length} of ${reviews.length} reviews without a confirmed reply for their source`,
         source: 'MySQL Reviews Database',
         timestamp,
-        recommendation: 'Respond to pending customer reviews to boost local consumer trust and Google engagement algorithm signals.',
-        impact: 'Unanswered reviews reduce conversion rates and customer satisfaction scores.',
+        recommendation: 'Review pending responses; for Google reviews, confirm publication separately from a saved CRM reply.',
+        impact: 'Unconfirmed responses remain an open reputation management task; conversion impact is not measured here.',
         actionText: 'Reply to Reviews',
         resolved: false,
         status: 'MANUAL_ACTION_REQUIRED',

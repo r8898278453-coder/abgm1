@@ -1,3 +1,4 @@
+import { reviewEvidenceState, scopedReviewEvidence } from './reviewEvidence';
 import {
   BusinessProfile,
   GrowthScore,
@@ -62,22 +63,14 @@ export interface GrowthScoreInputs {
 }
 
 // Shared evidence rules for score and executive-summary calculations.
-export function readReviewMetricEvidence(records: any[]) {
-  const reviews = records.filter(r => r && typeof r === 'object');
+export function readReviewMetricEvidence(records: any[], companyId?: string) {
+  const reviews = scopedReviewEvidence(records, companyId);
   const rated = reviews.filter(r => typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating >= 1 && r.rating <= 5);
-  const verified = reviews.length > 0 && reviews.every(r =>
-    ['GOOGLE_VERIFIED', 'FACEBOOK_VERIFIED', 'OTHER_PROVIDER_VERIFIED'].includes(r.provenance_status || r.provenanceStatus));
-  const replied = reviews.filter(r => {
-    const source = String(r.source || '').toLowerCase();
-    const provenance = r.provenance_status || r.provenanceStatus;
-    const status = r.reply_status || r.replyStatus;
-    if (r.replied !== true && r.replied !== 1) return false;
-    if (source === 'google' || source === 'google_verified' || provenance === 'GOOGLE_VERIFIED') {
-      return ['GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED'].includes(status);
-    }
-    return ['manual', 'user_entered'].includes(source) && status !== 'FAILED';
-  });
-  return { reviews, rated, verified, replied,
+  const verified = reviews.length > 0 && reviews.every(r => reviewEvidenceState(r).providerVerified);
+  const replied = reviews.filter(r => reviewEvidenceState(r).confirmed);
+  const localOnly = reviews.filter(r => reviewEvidenceState(r).localRecorded);
+  const googlePublished = reviews.filter(r => reviewEvidenceState(r).googlePublished);
+  return { reviews, rated, verified, replied, localOnly, googlePublished,
     averageRating: rated.length ? rated.reduce((sum, r) => sum + r.rating, 0) / rated.length : null };
 }
 
@@ -255,7 +248,7 @@ export function calculateGrowthIntelligenceScore(
   });
 
   // 3. Reviews & Reputation
-  const reviewMetrics = readReviewMetricEvidence(inputs.reviews || []);
+  const reviewMetrics = readReviewMetricEvidence(inputs.reviews || [], profile?.id);
   const reviews = reviewMetrics.reviews;
   const totalReviews = reviews.length;
   const avgRating = reviewMetrics.averageRating;
@@ -313,6 +306,8 @@ export function calculateGrowthIntelligenceScore(
       totalReviews,
       repliedReviewsCount: repliedReviews.length,
       unrepliedReviewsCount: unrepliedReviews,
+      locallyRecordedRepliesCount: reviewMetrics.localOnly.length,
+      googlePublishedRepliesCount: reviewMetrics.googlePublished.length,
       responseRatePercent:
         totalReviews > 0
           ? Math.round((repliedReviews.length / totalReviews) * 100)
@@ -324,7 +319,7 @@ export function calculateGrowthIntelligenceScore(
     notes:
       customerEngagementScore === null
         ? 'No reviews logged to assess engagement'
-        : undefined,
+        : 'Local CRM replies and confirmed Google publication are distinct; local-only Google replies do not satisfy this metric.',
   });
 
   // 5. Website Presence & Experience

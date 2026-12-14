@@ -81,7 +81,7 @@ export function buildStructuredEvidence(
   });
 
   // 2. Google / Customer Reviews
-  const reviewMetrics = readReviewMetricEvidence(inputs.reviews || []);
+  const reviewMetrics = readReviewMetricEvidence(inputs.reviews || [], profile?.id);
   const reviews = reviewMetrics.reviews;
   if (reviews.length > 0) {
     const totalReviews = reviews.length;
@@ -116,7 +116,8 @@ export function buildStructuredEvidence(
       value: unrepliedCount,
       source: 'Reputation Management Queue',
       timestamp,
-      status: reviewStatus,
+      status: isDemo ? 'DEMO' : 'CALCULATED',
+      notes: 'For Google reviews, a local CRM reply does not confirm public publication.',
     });
 
     evidence.push({

@@ -1,3 +1,5 @@
+import { reviewEvidenceState, scopedReviewEvidence } from '../server/reviewEvidence';
+import { readReviewMetricEvidence } from '../server/growthScoreEngine';
 import assert from 'assert';
 import { calculateGrowthIntelligenceScore } from '../server/growthScoreEngine';
 import {
@@ -491,3 +493,36 @@ assert.equal(calculateGrowthIntelligenceScore(excludedInput).breakdown.leadConve
 assert.equal(buildStructuredEvidence(excludedInput).find(e => e.evidenceId === 'ev_leads_total')?.status, 'UNAVAILABLE');
 assert.equal(buildStructuredEvidence({ ...stageInput, isDemoMode: true }).find(e => e.evidenceId === 'ev_leads_total')?.status, 'DEMO');
 console.log('Shared CRM stage evidence regression passed.');
+
+
+// Shared review evidence contract: publication, local recording, and automation are separate.
+{
+  const local = { id: 'g1', company_id: 'c1', source: 'google', provenance_status: 'GOOGLE_VERIFIED', replied: true, reply_status: 'LOCAL_ONLY', external_review_id: 'p1', rating: 5 };
+  const published = { ...local, id: 'g2', reply_status: 'GOOGLE_PUBLISHED' };
+  const manual = { id: 'm1', company_id: 'c1', source: 'manual', provenance_status: 'USER_ENTERED', replied: true, reply_status: 'LOCAL_ONLY', rating: 4 };
+  assert.equal(reviewEvidenceState(local).confirmed, false);
+  assert.equal(reviewEvidenceState(local).localRecorded, true);
+  assert.equal(reviewEvidenceState(local).mayCreateReply, false);
+  assert.equal(reviewEvidenceState(published).googlePublished, true);
+  assert.equal(reviewEvidenceState(published).confirmed, true);
+  assert.equal(reviewEvidenceState(manual).confirmed, true);
+  assert.equal(reviewEvidenceState(manual).googlePublished, false);
+  assert.equal(reviewEvidenceState({ ...published, provenance_status: 'USER_ENTERED' }).confirmed, false);
+  assert.equal(reviewEvidenceState({ ...local, replyStatus: 'GOOGLE_PUBLISHED' }).confirmed, false);
+  assert.equal(reviewEvidenceState({ ...local, provenanceStatus: 'USER_ENTERED' }).providerVerified, false);
+  assert.equal(reviewEvidenceState({ ...local, source: 'manual' }).providerDispatchEligible, false);
+  assert.equal(reviewEvidenceState({ ...local, externalReviewId: 'p2' }).providerDispatchEligible, false);
+  assert.equal(reviewEvidenceState({ ...local, replied: false, reply_status: null }).mayCreateReply, true);
+  assert.equal(reviewEvidenceState({ ...local, replied: false, reply_status: 'FAILED' }).mayCreateReply, false);
+  assert.equal(reviewEvidenceState({ ...local, replied: false, reply_status: null, replyText: 'draft' }).mayCreateReply, false);
+  assert.equal(reviewEvidenceState({ ...manual, reply_status: 'GOOGLE_PUBLISHED' }).confirmed, false);
+  assert.equal(reviewEvidenceState({ source: 'google', replied: true, reply_status: 'GOOGLE_PUBLISHED' }).confirmed, true);
+  assert.equal(scopedReviewEvidence([local, published, manual, { ...manual }, { ...local, id: 'foreign', companyId: 'c2' }], 'c1', true).length, 2);
+  assert.equal(scopedReviewEvidence([{ rating: 4 }], 'c1', true).length, 0);
+  const metrics = readReviewMetricEvidence([local, published, manual], 'c1');
+  assert.equal(metrics.replied.length, 2);
+  assert.equal(metrics.localOnly.length, 2);
+  assert.equal(metrics.googlePublished.length, 1);
+  assert.equal(metrics.verified, false);
+  assert.equal(readReviewMetricEvidence([local, published], 'c1').verified, true);
+}

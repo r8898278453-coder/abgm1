@@ -1,3 +1,4 @@
+import { reviewEvidenceState, scopedReviewEvidence } from './reviewEvidence';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -111,8 +112,7 @@ export function hasExistingAutonomousSubject(actions: any[], companyId: string, 
 export function buildReviewRecommendationEvidence(review: any, companyName: string) {
   const rating = typeof review.rating === 'number' && Number.isFinite(review.rating) &&
     review.rating >= 1 && review.rating <= 5 ? review.rating : null;
-  const verified = review.provenance_status === 'GOOGLE_VERIFIED' &&
-    typeof review.external_review_id === 'string' && Boolean(review.external_review_id.trim());
+  const verified = reviewEvidenceState(review).providerVerified;
   const risk = rating === null || rating <= 3 ? 'medium' as const : 'low' as const;
   const author = typeof review.author === 'string' && review.author.trim() ? review.author.trim() : 'customer';
   const ratingLabel = rating === null ? 'rating unavailable' : rating + '★';
@@ -180,7 +180,7 @@ export async function runAutonomousCycle(
   ]);
   const nowStr = new Date().toISOString();
   const keywordObs = readRankMetricEvidence(rawKeywordObs, companyId, nowStr);
-  const reviews = rawReviews.filter(r => r && r.company_id === companyId && typeof r.id === 'string' && r.id.trim());
+  const reviews = scopedReviewEvidence(rawReviews, companyId, true).filter(r => r.company_id === companyId);
 
   const totalObservations =
     keywordObs.length + competitorObs.filter(o => o.company_id === companyId).length + reviews.length +
@@ -207,7 +207,7 @@ export async function runAutonomousCycle(
 
   // --- TRIGGER A: Unreplied Customer Reviews ---
   const unrepliedReviews = reviews.filter(
-    (r) => !r.replied && (!r.reply_text || r.reply_text.trim().length === 0) &&
+    (r) => reviewEvidenceState(r).mayCreateReply &&
       !hasExistingAutonomousSubject(existingActions, companyId, 'review_reply', r.id)
   );
 
@@ -217,7 +217,7 @@ export async function runAutonomousCycle(
     // Local-only / unknown provenance replies always require a human review.
     const policy = approvalPolicy.reviewReplies || 'approval';
     const approvalReq: 'auto' | 'required' = risk === 'low' && policy === 'auto' &&
-      review.provenance_status === 'GOOGLE_VERIFIED' && review.external_review_id?.trim() ? 'auto' : 'required';
+      reviewEvidenceState(review).providerDispatchEligible ? 'auto' : 'required';
 
     const pair = await createAutonomousRecommendationPair({
       company_id: companyId,
@@ -233,7 +233,7 @@ export async function runAutonomousCycle(
         author: review.author,
         rating: evidence.rating,
       },
-      affected_metric: 'Reputation & Google Local Review Response Rate',
+      affected_metric: 'Recorded review response; provider publication separately confirmed',
       confidence: 96,
       risk,
       approval_requirement: approvalReq,
@@ -695,9 +695,9 @@ export async function executeAutonomousAction(
         throw new Error('Invalid review reply payload: reviewId and replyText are required');
       }
 
-      const targetReview = (await getCompanyReviews(action.company_id)).find(review => review.id === reviewId && review.company_id === action.company_id);
+      const targetReview = scopedReviewEvidence(await getCompanyReviews(action.company_id), action.company_id, true).find(review => review.id === reviewId && review.company_id === action.company_id);
       if (!targetReview) throw new Error('Review does not belong to the action workspace.');
-      if (targetReview.replied || targetReview.reply_text?.trim()) throw new Error('REVIEW_ALREADY_REPLIED');
+      if (!reviewEvidenceState(targetReview).mayCreateReply) throw new Error('REVIEW_ALREADY_REPLIED_OR_UNCERTAIN');
       if (externalReviewId && externalReviewId !== targetReview.external_review_id) throw new Error('REVIEW_PROVIDER_ID_MISMATCH');
 
       let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' = 'LOCAL_ONLY';
@@ -710,7 +710,7 @@ export async function executeAutonomousAction(
       const accountId = gmbIntegration?.credentials?.accountId;
       const locationId = gmbIntegration?.credentials?.locationId;
 
-      const providerReviewId = targetReview.provenance_status === 'GOOGLE_VERIFIED' ? targetReview.external_review_id : null;
+      const providerReviewId = reviewEvidenceState(targetReview).providerDispatchEligible ? targetReview.external_review_id : null;
       if (oauthToken && accountId && locationId && providerReviewId) {
         const latestCompany = await getCompanyById(action.company_id);
         if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive()) throw new Error('REVIEW_DISPATCH_PAUSED');
@@ -747,7 +747,8 @@ export async function executeAutonomousAction(
         provider: liveGoogleSync ? 'google_business_profile_oauth' : 'local_crm_database',
         reviewId,
         repliedAt: nowIso,
-        verified: true,
+        verified: true, // Confirms this action's stored outcome, not necessarily external publication.
+        providerPublicationConfirmed: liveGoogleSync,
         replyStatus,
         liveGoogleSync,
         googleError,
