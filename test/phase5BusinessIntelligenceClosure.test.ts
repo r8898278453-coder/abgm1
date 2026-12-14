@@ -320,6 +320,8 @@ async function runPhase5AcceptanceTests() {
       replied: true,
       replyText: 'Thank you Sameer!',
       source: 'google',
+      provenanceStatus: 'GOOGLE_VERIFIED',
+      replyStatus: 'GOOGLE_VERIFIED',
     },
   ];
 
