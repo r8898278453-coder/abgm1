@@ -123,7 +123,7 @@ async function runPhase5AcceptanceTests() {
     companyId: 'audit_regression',
     businessProfile: { connectedAccounts: { googleBusiness: true } },
     reviews: [
-      { source: 'google', rating: null, replied: true, reply_status: 'LOCAL_ONLY' },
+      { id: 'review_fixture', source: 'google', rating: null, replied: true, reply_status: 'LOCAL_ONLY' },
     ],
   });
   assert.ok(auditEvidence.some(item => item.id === 'aud_gmb_unlinked_audit_regression' && !item.resolved));
@@ -132,7 +132,7 @@ async function runPhase5AcceptanceTests() {
   const verifiedAudit = generateEvidenceBasedAudit({
     companyId: 'audit_regression',
     googlePlacesVerified: true,
-    reviews: [{ source: 'google', rating: 4, replied: true, reply_status: 'GOOGLE_VERIFIED' }],
+    reviews: [{ id: 'review_fixture', source: 'google', rating: 4, replied: true, reply_status: 'GOOGLE_VERIFIED' }],
   });
   assert.ok(verifiedAudit.some(item => item.id === 'aud_gmb_verified_audit_regression' && item.resolved));
   assert.ok(!verifiedAudit.some(item => item.id === 'aud_reviews_unreplied_audit_regression'));
@@ -147,7 +147,7 @@ async function runPhase5AcceptanceTests() {
   const reviewIssueId = 'aud_reviews_unreplied_' + auditTenant;
   const currentAudit = generateEvidenceBasedAudit({
     companyId: auditTenant,
-    reviews: [{ source: 'google', rating: 4, replied: false }],
+    reviews: [{ id: 'review_fixture', source: 'google', rating: 4, replied: false }],
     overrideTimestamp: firstAuditTime,
   });
   const requestedAudit = mergeAuditLifecycle(auditTenant, currentAudit, [], firstAuditTime,
@@ -281,6 +281,52 @@ async function runPhase5AcceptanceTests() {
   });
   assert.ok(foreignSchedule.some(i => i.id === 'aud_content_no_scheduled_' + auditTenant));
   console.log('  ✅ Audit tenant and observation time boundary checks passed.');
+
+  // Ambiguous records cannot establish completion; source-aware reply rules match growth metrics.
+  const duplicateInput = { ...closureInput,
+    reviews: [closureInput.reviews[0], { ...closureInput.reviews[0], replied: false }],
+    leads: [closureInput.leads[0], { ...closureInput.leads[0], stage: 'new' }],
+  };
+  const duplicateResolution = collectAuditResolutionEvidence(duplicateInput);
+  assert.deepEqual(duplicateResolution.confirmedReviewIds, []);
+  assert.deepEqual(duplicateResolution.progressedLeadIds, []);
+  const duplicateAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(duplicateInput), trackedAudit,
+    nextAuditTime, undefined, duplicateResolution);
+  assert.equal(duplicateAudit.find(i => i.id === reviewIssueId)?.status, 'REVERIFYING');
+  assert.equal(duplicateAudit.find(i => i.id === 'aud_leads_uncontacted_' + auditTenant)?.status, 'REVERIFYING');
+  const sourceInput = { companyId: auditTenant, overrideTimestamp: nextAuditTime,
+    reviews: [
+      { id: 'manual', source: 'manual', replied: true, reply_status: 'LOCAL_ONLY' },
+      { id: 'unknown', source: 'unknown', replied: true },
+      { id: 'googleAlias', source: 'manual', provenanceStatus: 'GOOGLE_VERIFIED', replied: true, replyStatus: 'LOCAL_ONLY' },
+      { id: 'facebook', source: 'facebook', replied: true },
+      { id: 'googleConfirmed', source: 'google', replied: true, reply_status: 'GOOGLE_PUBLISHED' },
+      null,
+    ],
+    leads: [{ id: 'proposal', stage: 'proposal' }],
+  };
+  assert.deepEqual(collectAuditResolutionEvidence(sourceInput).confirmedReviewIds, ['manual','googleConfirmed']);
+  assert.deepEqual(collectAuditResolutionEvidence(sourceInput).progressedLeadIds, ['proposal']);
+  assert.deepEqual(generateEvidenceBasedAudit(sourceInput).find(i => i.id === reviewIssueId)?.subjectIds,
+    ['unknown','googleAlias','facebook']);
+  const cutoffInput = { companyId: auditTenant, overrideTimestamp: nextAuditTime,
+    rankObservations: [{ ...rankBaseline, timestamp: finalAuditTime }, null],
+    reviews: [{ ...improvedRating, retrieved_at: finalAuditTime }],
+  };
+  assert.ok(!generateEvidenceBasedAudit(cutoffInput).some(i => i.category === 'seo'));
+  assert.deepEqual(collectAuditResolutionEvidence(cutoffInput).improvedRatingObservations, []);
+  assert.deepEqual(collectAuditResolutionEvidence(cutoffInput).topThreeObservations, []);
+  for (const website of ['', 'javascript:alert(1)', 'not a URL', null, 42]) {
+    assert.ok(generateEvidenceBasedAudit({ companyId: auditTenant, businessProfile: { website } })
+      .some(i => i.id === 'aud_website_missing_' + auditTenant));
+  }
+  assert.ok(!generateEvidenceBasedAudit({ companyId: auditTenant, businessProfile: { website: 'https://example.com' } })
+    .some(i => i.id === 'aud_website_missing_' + auditTenant));
+  assert.ok(!generateEvidenceBasedAudit({ companyId: auditTenant, customDomainVerified: true })
+    .some(i => i.id === 'aud_website_missing_' + auditTenant));
+  assert.equal(generateEvidenceBasedAudit({ companyId: auditTenant, googlePlacesVerified: true })
+    .find(i => i.id === 'aud_gmb_verified_' + auditTenant)?.title, 'Google Places Verification Recorded');
+
 
 
 
