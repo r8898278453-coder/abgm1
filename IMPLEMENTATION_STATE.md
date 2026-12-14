@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Autonomous recommendation evidence (acceptance pending)
+
+- Autonomous recommendation cycle now uses shared provider-rank evidence filtering and excludes foreign review records. Observation count is described as eligible recorded observations, not universally verified provider telemetry. Invalid or absent review ratings are explicitly unavailable, review wording distinguishes recorded from provider-verified records, and unknown provenance or unavailable/low ratings require human approval. Neutral SEO promotional copy avoids unsupported superiority claims (e867a38).
+- Existing non-rejected review, keyword and ad subject actions suppress repeated recommendations; normalized keyword identity also suppresses multiple grid-node recommendations within a cycle. Existing lead deduplication remains in place.
+- Permanent regression coverage in phase8SourceTruthAndFailClosed (3c9cde6). Executed 22/22 assertions from extracted committed source with TypeScript annotations removed and mocked repositories, rank filtering and other dependencies. No full imported suite or actual provider dispatch executed.
+- Deduplication uses a read snapshot, not a transactional uniqueness constraint; concurrent cycles may still duplicate actions. Prior non-rejected actions, including completed or blocked ones, conservatively suppress repeat recommendations without an automatic cooldown. External review execution path and other recommendation confidence/metric rules remain unchanged. Full TypeScript build, imported suites, real DB, browser and provider acceptance pending.
+- Existing GAP-AUTONOMOUS-GOV and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Confirmed content activity evidence (acceptance pending)
 
 - Added tenant-scoped publishing ledger repository read with parameterized query, strict query failure propagation, and production fallback guard (8b53b80).
