@@ -123,6 +123,24 @@ export async function fetchConfirmedGrowthScore(companyId: string, request: (url
   return { ...freshBlankGrowthScore, insufficientDataReason: 'Current server score could not be confirmed. Reopen the workspace or run an audit to refresh.', telemetry: [], timestamp: undefined };
 }
 
+// Every confirmed mutation shares one latest-request-wins score refresh.
+export async function refreshWorkspaceGrowthScore(
+  companyId: string, workspaceGeneration: number,
+  activeCompanyIdRef: { current: string | null }, workspaceLoadGeneration: { current: number },
+  scoreRefreshGeneration: { current: number }, request: (url: string) => Promise<any>,
+  setGrowthScore: (score: GrowthScore) => void
+): Promise<boolean> {
+  const isCurrent = () => activeCompanyIdRef.current === companyId && workspaceLoadGeneration.current === workspaceGeneration;
+  if (!companyId || !isCurrent()) return false;
+  const refresh = ++scoreRefreshGeneration.current;
+  setGrowthScore({ ...freshBlankGrowthScore, telemetry: [], timestamp: undefined,
+    insufficientDataReason: 'Refreshing score from current server evidence.' });
+  const score = await fetchConfirmedGrowthScore(companyId, request);
+  if (!isCurrent() || scoreRefreshGeneration.current !== refresh) return false;
+  setGrowthScore(score);
+  return true;
+}
+
 // Serialize settings writes per company so a slow earlier request cannot overwrite a newer edit.
 export function queueCompanySettingsSave(
   pending: Map<string, Promise<void>>,
@@ -659,16 +677,16 @@ export default function App() {
 
   // Handlers for state updates
   const auditCallbackGeneration = workspaceLoadGeneration.current;
+  const refreshGrowthScore = () => {
+    if (!activeCompanyId) return;
+    void refreshWorkspaceGrowthScore(activeCompanyId, auditCallbackGeneration, activeCompanyIdRef,
+      workspaceLoadGeneration, scoreRefreshGeneration, apiRequest, setGrowthScore);
+  };
   const handleRescanAudit = (items: AuditItem[]) => {
     if (!activeCompanyId || activeCompanyIdRef.current !== activeCompanyId ||
         workspaceLoadGeneration.current !== auditCallbackGeneration || !validateAuditSnapshot(items, activeCompanyId)) return;
     setAuditItems(items);
-    const companyId = activeCompanyId;
-    const refresh = ++scoreRefreshGeneration.current;
-    void fetchConfirmedGrowthScore(companyId, apiRequest).then(score => {
-      if (activeCompanyIdRef.current === companyId && workspaceLoadGeneration.current === auditCallbackGeneration &&
-          scoreRefreshGeneration.current === refresh) setGrowthScore(score);
-    });
+    refreshGrowthScore();
   };
 
   // Review and post creation callbacks receive records already confirmed by the server.
@@ -682,6 +700,7 @@ export default function App() {
     setReviews(prev => prev.map(r => r.id === reviewId
       ? { ...r, replied: true, replyText, replyDate: 'Just now' }
       : r));
+    refreshGrowthScore();
   };
 
   const handleQuickApproveReviews = async () => {
@@ -717,16 +736,19 @@ export default function App() {
   const handleAddNewReview = (review: Partial<ReviewItem>) => {
     if (!isCurrentReviewWorkspace() || !review.id) return;
     setReviews(prev => [review as ReviewItem, ...prev.filter(r => r.id !== review.id)]);
+    refreshGrowthScore();
   };
 
   const handleDeleteReview = (reviewId: string) => {
     if (!isCurrentReviewWorkspace()) return;
     setReviews(prev => prev.filter(r => r.id !== reviewId));
+    refreshGrowthScore();
   };
 
   const handleAddNewPost = (post: ContentPost) => {
     if (!isCurrentReviewWorkspace() || !post.id || (post.companyId || post.company_id) !== activeCompanyId) return;
     setContentPosts(prev => [post, ...prev.filter(p => p.id !== post.id)]);
+    refreshGrowthScore();
   };
 
   // Child views already execute provider operations. Their callbacks only synchronize
@@ -739,11 +761,13 @@ export default function App() {
   const handleConfirmedPostPublished = (postId: string, status: ContentPost['status'] = 'published') => {
     if (!isCurrentPostWorkspace()) return;
     setContentPosts(prev => prev.map(p => p.id === postId ? { ...p, status } : p));
+    refreshGrowthScore();
   };
 
   const handleConfirmedPostDeleted = (postId: string) => {
     if (!isCurrentPostWorkspace()) return;
     setContentPosts(prev => prev.filter(p => p.id !== postId));
+    refreshGrowthScore();
   };
 
   // Dashboard and campaign verification share one authoritative request path.
@@ -796,6 +820,7 @@ export default function App() {
       if (!isCurrentPostWorkspace() || generation !== postRefreshGeneration.current ||
           revision !== contentPostsRevision.current) return false;
       setContentPosts(confirmed);
+      refreshGrowthScore();
       return true;
     } catch {
       return false;
@@ -813,9 +838,10 @@ export default function App() {
       throw new Error('Select a lead in the current workspace first.');
     }
     const res = await updateLeadStageApi(leadId, stage, companyId);
-    if (res.lead?.company_id !== companyId) throw new Error('Lead update belongs to another workspace.');
+    if (res.lead?.id !== leadId || res.lead?.stage !== stage || res.lead?.company_id !== companyId) throw new Error('Lead update belongs to another workspace.');
     if (!isCurrentLeadWorkspace()) throw new Error('Workspace changed during lead update.');
     setLeads(prev => prev.map(l => l.id === leadId ? { ...l, stage } : l));
+    refreshGrowthScore();
   };
 
   const handleAddKeyword = async (newKwText: string): Promise<string> => {
@@ -824,12 +850,13 @@ export default function App() {
     if (!companyId || !targetKw) throw new Error('Select a company and enter a keyword.');
     const res = await scanKeywordRankApi(companyId, targetKw, business.city);
     if (!res.success || !res.keyword) throw new Error(res.error || 'Rank scan was not saved.');
-    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during scan.');
+    if (activeCompanyIdRef.current !== companyId || workspaceLoadGeneration.current !== auditCallbackGeneration) throw new Error('Workspace changed during scan.');
     if (Array.isArray(res.keywords)) setKeywords(res.keywords);
     else setKeywords((prev) => {
       const index = prev.findIndex((k) => k.keyword.trim().toLowerCase() === targetKw.toLowerCase());
       return index < 0 ? [res.keyword, ...prev] : prev.map((k, i) => i === index ? res.keyword : k);
     });
+    refreshGrowthScore();
     return res.recommendation || `Scan recorded for "${targetKw}" (${res.keyword.dataClassification || 'UNAVAILABLE'}).`;
   };
 
@@ -838,8 +865,9 @@ export default function App() {
     if (!companyId) throw new Error('Select a company first.');
     const res = await refreshAllKeywordRanksApi(companyId);
     if (!res.success || !Array.isArray(res.keywords)) throw new Error(res.error || 'Rank refresh was not saved.');
-    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during refresh.');
+    if (activeCompanyIdRef.current !== companyId || workspaceLoadGeneration.current !== auditCallbackGeneration) throw new Error('Workspace changed during refresh.');
     setKeywords(res.keywords);
+    refreshGrowthScore();
     return res.message || 'Refresh response received; inspect individual scan statuses.';
   };
 
@@ -869,8 +897,9 @@ export default function App() {
       { method: 'DELETE' }
     );
     if (!res.success || !Array.isArray(res.keywords)) throw new Error(res.error || 'Keyword deletion was not confirmed.');
-    if (activeCompanyIdRef.current !== companyId) throw new Error('Workspace changed during deletion.');
+    if (activeCompanyIdRef.current !== companyId || workspaceLoadGeneration.current !== auditCallbackGeneration) throw new Error('Workspace changed during deletion.');
     setKeywords(res.keywords);
+    refreshGrowthScore();
   };
 
   // Execution is authoritative on the server. Never infer a review or post outcome
@@ -903,6 +932,8 @@ export default function App() {
       if (isCurrentAutonomousWorkspace()) {
         setPostActionError('Execution was reported by the server, but related records could not be refreshed. Reload the workspace to verify.');
       }
+    } finally {
+      if (isCurrentAutonomousWorkspace()) refreshGrowthScore();
     }
   };
 
@@ -1255,7 +1286,10 @@ export default function App() {
                   leads={leads}
                   companyId={activeCompanyId || undefined}
                   onLeadAdded={(newLead) => {
-                    if (isCurrentLeadWorkspace()) setLeads(prev => [newLead, ...prev.filter(l => l.id !== newLead.id)]);
+                    if (isCurrentLeadWorkspace()) {
+                      setLeads(prev => [newLead, ...prev.filter(l => l.id !== newLead.id)]);
+                      refreshGrowthScore();
+                    }
                   }}
                   onUpdateLeadStage={handleUpdateLeadStage}
                 />
