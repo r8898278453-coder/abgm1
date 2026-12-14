@@ -11,10 +11,10 @@ import {
   getLatestCompetitorObservations,
   createAutonomousRecommendationPair,
   getAutonomousRecommendationsByCompany,
-  updateAutonomousRecommendationStatus,
   getAutonomousActionsByCompany,
   getAutonomousActionById,
   updateAutonomousAction,
+  finalizeAutonomousExecution,
   claimAutonomousWhatsAppDispatch,
   hasWhatsAppServiceEligibility,
   recordAutonomousAuditLog,
@@ -661,6 +661,20 @@ export async function executeAutonomousAction(
   }
 
   const nowIso = new Date().toISOString();
+  let finalizationStarted = false;
+  const finalizeOutcome = async (outcome: Parameters<typeof finalizeAutonomousExecution>[1]) => {
+    finalizationStarted = true;
+    const saved = await finalizeAutonomousExecution(action, outcome, context?.actor || context?.userId || 'autonomous-engine');
+    if (!saved || saved.execution_state !== outcome.state || saved.verification_state !== outcome.verification) {
+      throw new Error('AUTONOMOUS_FINALIZATION_UNCONFIRMED');
+    }
+    return saved;
+  };
+  const unconfirmedFinalization = (): ExecutionResult => ({
+    actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+    status: 'BLOCKED', verificationState: 'unavailable', code: 'ACTION_FINALIZATION_UNCONFIRMED',
+    message: 'Execution outcome persistence could not be confirmed. Refresh the action and reconcile provider evidence; do not replay.',
+  });
 
   // Gate 7: Provider Availability & Real Outbound Execution
   try {
@@ -731,32 +745,7 @@ export async function executeAutonomousAction(
           : 'Review reply committed to CRM database as LOCAL_ONLY (GBP OAuth not configured or unverified).',
       };
 
-      const saved = await updateAutonomousAction(actionId, {
-        execution_state: 'executed',
-        verification_state: 'verified',
-        provider_response: providerResp,
-        executed_at: nowIso,
-        error: null,
-      }, { ...action, execution_state: 'executing' });
-      if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
-        throw new Error('REVIEW_ACTION_STATE_NOT_CONFIRMED');
-      }
-
-      if (action.recommendation_id) {
-        await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-      }
-
-      // Gate 8: Immutable Audit Logging
-      await recordAutonomousAuditLog({
-        company_id: action.company_id,
-        action_id: actionId,
-        actor: context?.actor || context?.userId || 'autonomous-engine',
-        event_type: 'ACTION_EXECUTED_VERIFIED',
-        details: {
-          actionType: action.action_type,
-          providerResponse: providerResp,
-        },
-      });
+      await finalizeOutcome({ state: 'executed', verification: 'verified', providerResponse: providerResp });
 
       return {
         actionId,
@@ -771,34 +760,18 @@ export async function executeAutonomousAction(
       };
     } else if (action.action_type === 'send_whatsapp') {
       const result = await dispatchApprovedLeadFollowup(action);
-      const expected = { ...action, execution_state: 'executing' as const };
       if (result.status === 'BLOCKED') {
-        const saved = await updateAutonomousAction(actionId, {
-          execution_state: 'blocked', verification_state: 'unavailable', error: result.message,
-        }, expected);
-        if (!saved) throw new Error('WHATSAPP_ACTION_STATE_NOT_CONFIRMED');
+        await finalizeOutcome({ state: 'blocked', verification: 'unavailable', error: result.message });
         return {
           actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
           status: 'BLOCKED', verificationState: 'unavailable', code: result.code, message: result.message,
         };
       }
       let providerResp = result.providerResponse;
-      const saved = await updateAutonomousAction(actionId, {
-        execution_state: 'executed', verification_state: 'verified',
-        provider_response: providerResp, executed_at: new Date().toISOString(), error: null,
-      }, expected);
-      if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
-        throw new Error('WHATSAPP_ACTION_STATE_NOT_CONFIRMED');
-      }
-      // The confirmed readback may already contain an early signed delivery receipt.
+      const saved = await finalizeOutcome({ state: 'executed', verification: 'verified', providerResponse: providerResp });
+      // A signed delivery receipt may arrive before or after finalization. A readback failure cannot undo the committed result.
       providerResp = saved.provider_response || providerResp;
-      if (action.recommendation_id) await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-      await recordAutonomousAuditLog({
-        company_id: action.company_id, action_id: actionId,
-        actor: context?.actor || context?.userId || 'autonomous-engine',
-        event_type: 'ACTION_EXECUTED_VERIFIED',
-        details: { actionType: action.action_type, providerResponse: providerResp },
-      });
+      try { providerResp = (await getAutonomousActionById(actionId))?.provider_response || providerResp; } catch {}
       return {
         actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
         status: 'EXECUTED', verificationState: 'verified', code: 'EXECUTION_SUCCESS',
@@ -863,31 +836,7 @@ export async function executeAutonomousAction(
           verified: true,
         };
 
-        const saved = await updateAutonomousAction(actionId, {
-          execution_state: 'executed',
-          verification_state: 'verified',
-          provider_response: providerResp,
-          executed_at: nowIso,
-          error: null,
-        }, { ...action, execution_state: 'executing' });
-        if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
-          throw new Error('PUBLISHING_ACTION_STATE_NOT_CONFIRMED');
-        }
-
-        if (action.recommendation_id) {
-          await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-        }
-
-        await recordAutonomousAuditLog({
-          company_id: action.company_id,
-          action_id: actionId,
-          actor: context?.actor || context?.userId || 'autonomous-engine',
-          event_type: 'ACTION_EXECUTED_VERIFIED',
-          details: {
-            actionType: action.action_type,
-            providerResponse: providerResp,
-          },
-        });
+        await finalizeOutcome({ state: 'executed', verification: 'verified', providerResponse: providerResp });
 
         return {
           actionId,
@@ -903,25 +852,10 @@ export async function executeAutonomousAction(
         };
       } else {
         const errorDetails = pubResult.message || 'All target platforms failed or unconfigured.';
-        const saved = await updateAutonomousAction(actionId, {
-          execution_state: 'failed',
-          verification_state: pubResult.overallStatus === 'FAILED' ? 'failed' : 'unavailable',
+        const saved = await finalizeOutcome({
+          state: 'failed', verification: pubResult.overallStatus === 'FAILED' ? 'failed' : 'unavailable',
           error: errorDetails,
-          provider_response: { postId: targetPost.id, platformResults: pubResult.platformResults, status: pubResult.overallStatus },
-        }, { ...action, execution_state: 'executing' });
-        if (!saved || saved.execution_state !== 'failed') {
-          throw new Error('PUBLISHING_ACTION_STATE_NOT_CONFIRMED');
-        }
-
-        await recordAutonomousAuditLog({
-          company_id: action.company_id,
-          action_id: actionId,
-          actor: context?.actor || context?.userId || 'autonomous-engine',
-          event_type: 'ACTION_EXECUTION_FAILED',
-          details: {
-            actionType: action.action_type,
-            error: errorDetails,
-          },
+          providerResponse: { postId: targetPost.id, platformResults: pubResult.platformResults, status: pubResult.overallStatus },
         });
 
         return {
@@ -937,32 +871,15 @@ export async function executeAutonomousAction(
       }
     } else if (action.action_type === 'adjust_campaign') {
       const result = await executeVerifiedMetaCampaignStatusChange(action);
-      const expected = { ...action, execution_state: 'executing' as const };
       if (result.status === 'BLOCKED') {
-        const saved = await updateAutonomousAction(actionId, {
-          execution_state: 'blocked', verification_state: 'unavailable', error: result.message,
-        }, expected);
-        if (!saved) throw new Error('CAMPAIGN_ACTION_STATE_NOT_CONFIRMED');
+        await finalizeOutcome({ state: 'blocked', verification: 'unavailable', error: result.message });
         return {
           actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
           status: 'BLOCKED', verificationState: 'unavailable', code: result.code, message: result.message,
         };
       }
       const providerResp = result.providerResponse;
-      const saved = await updateAutonomousAction(actionId, {
-        execution_state: 'executed', verification_state: 'verified',
-        provider_response: providerResp, executed_at: new Date().toISOString(), error: null,
-      }, expected);
-      if (!saved || saved.execution_state !== 'executed' || saved.verification_state !== 'verified') {
-        throw new Error('CAMPAIGN_ACTION_STATE_NOT_CONFIRMED');
-      }
-      if (action.recommendation_id) await updateAutonomousRecommendationStatus(action.recommendation_id, 'executed');
-      await recordAutonomousAuditLog({
-        company_id: action.company_id, action_id: actionId,
-        actor: context?.actor || context?.userId || 'autonomous-engine',
-        event_type: 'ACTION_EXECUTED_VERIFIED',
-        details: { actionType: action.action_type, providerResponse: providerResp },
-      });
+      await finalizeOutcome({ state: 'executed', verification: 'verified', providerResponse: providerResp });
       return {
         actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
         status: 'EXECUTED', verificationState: 'verified', code: 'EXECUTION_SUCCESS',
@@ -971,11 +888,8 @@ export async function executeAutonomousAction(
       };
     } else {
       // Unknown or unsupported action type -> Strictly BLOCKED with no fake execution
-      await updateAutonomousAction(actionId, {
-        execution_state: 'blocked',
-        verification_state: 'unavailable',
-        error: `Action type "${action.action_type}" has no registered outbound provider execution adapter.`,
-      });
+      await finalizeOutcome({ state: 'blocked', verification: 'unavailable',
+        error: `Action type "${action.action_type}" has no registered outbound provider execution adapter.` });
 
       return {
         actionId,
@@ -988,32 +902,19 @@ export async function executeAutonomousAction(
       };
     }
   } catch (err: any) {
-    const errorMsg = err?.message || 'Execution failed';
-    await updateAutonomousAction(actionId, {
-      execution_state: 'failed',
-      verification_state: 'failed',
-      error: errorMsg,
-    }, { ...action, execution_state: 'executing' });
-
-    await recordAutonomousAuditLog({
-      company_id: action.company_id,
-      action_id: actionId,
-      actor: context?.actor || context?.userId || 'autonomous-engine',
-      event_type: 'ACTION_EXECUTION_FAILED',
-      details: {
-        actionType: action.action_type,
-        error: errorMsg,
-      },
-    });
-
+    // Never convert a failed/uncertain finalization into another state write.
+    if (finalizationStarted) return unconfirmedFinalization();
+    // An exception during dispatch does not establish that the provider did nothing.
+    const errorMsg = err?.message || 'Execution outcome could not be confirmed';
+    try {
+      await finalizeOutcome({ state: 'failed', verification: 'unavailable', error: errorMsg });
+    } catch {
+      return unconfirmedFinalization();
+    }
     return {
-      actionId,
-      companyId: action.company_id,
-      lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
-      status: 'FAILED',
-      verificationState: 'failed',
-      code: 'PROVIDER_EXECUTION_FAILED',
-      message: `Execution failed: ${errorMsg}`,
+      actionId, companyId: action.company_id, lifecycleStage: 'APPROVE_EXECUTE_VERIFY_MEASURE',
+      status: 'FAILED', verificationState: 'unavailable', code: 'PROVIDER_EXECUTION_FAILED',
+      message: 'Execution outcome could not be confirmed. Reconcile before attempting another dispatch.',
     };
   }
 }
