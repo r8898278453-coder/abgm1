@@ -42,9 +42,10 @@ import {
 
 interface WebsiteBuilderViewProps {
   business: BusinessProfile;
+  onEvidenceChanged?: () => void;
 }
 
-export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business }) => {
+export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business, onEvidenceChanged }) => {
   const companyId = business.id;
   const [activeTab, setActiveTab] = useState<'preview' | 'domains' | 'seo_branding' | 'export'>('preview');
   const [activePageId, setActivePageId] = useState('main');
@@ -144,6 +145,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
     try {
       const added = await addCompanyDomainApi(companyId, newDomainInput.trim());
       setDomains(prev => [added, ...prev.filter(d => d.id !== added.id)]);
+      onEvidenceChanged?.();
       setNewDomainInput('');
       setActionSuccess('Custom domain added successfully.');
       setTimeout(() => setActionSuccess(null), 3000);
@@ -163,6 +165,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
         [domainId]: result.verification?.diagnostics || 'Verification check completed.',
       }));
       setDomains(prev => prev.map(d => d.id === domainId ? result.domain : d));
+      onEvidenceChanged?.();
     } catch (err: any) {
       setVerificationFeedback((prev) => ({
         ...prev,
@@ -184,6 +187,7 @@ export const WebsiteBuilderView: React.FC<WebsiteBuilderViewProps> = ({ business
     try {
       await deleteCompanyDomainApi(companyId, domainId);
       setDomains(prev => prev.filter(d => d.id !== domainId));
+      onEvidenceChanged?.();
       setActionSuccess('Domain binding removed successfully.');
       setTimeout(() => setActionSuccess(null), 3000);
     } catch (err: any) {
