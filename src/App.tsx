@@ -192,7 +192,13 @@ export default function App() {
   const [business, setBusiness] = useState<BusinessProfile>(freshBlankBusiness);
   const [growthScore, setGrowthScore] = useState<GrowthScore>(freshBlankGrowthScore);
   const [auditItems, setAuditItems] = useState<AuditItem[]>([]);
-  const [reviews, setReviews] = useState<ReviewItem[]>([]);
+  const [reviews, setReviewsState] = useState<ReviewItem[]>([]);
+  const reviewsRevision = useRef(0);
+  const reviewRefreshGeneration = useRef(0);
+  const setReviews = useCallback((update: React.SetStateAction<ReviewItem[]>) => {
+    reviewsRevision.current++;
+    setReviewsState(update);
+  }, []);
   const [keywords, setKeywords] = useState<KeywordRank[]>([]);
   const [competitors, setCompetitors] = useState<CompetitorData[]>([]);
   const [contentPosts, setContentPostsState] = useState<ContentPost[]>([]);
@@ -697,6 +703,26 @@ export default function App() {
     !!activeCompanyId && activeCompanyIdRef.current === activeCompanyId &&
     workspaceLoadGeneration.current === reviewCallbackGeneration;
 
+  // A fresh Places fetch can ingest reviews even when it was initiated by GET.
+  const handleGoogleEvidenceChanged = async (): Promise<boolean> => {
+    const companyId = activeCompanyId;
+    if (!companyId || !isCurrentReviewWorkspace()) return false;
+    const requestGeneration = ++reviewRefreshGeneration.current;
+    const revision = reviewsRevision.current;
+    refreshGrowthScore();
+    try {
+      const confirmed = await fetchCompanyReviews(companyId);
+      if (!isCurrentReviewWorkspace() || reviewRefreshGeneration.current !== requestGeneration ||
+          reviewsRevision.current !== revision) return false;
+      setReviews(confirmed);
+      return true;
+    } catch {
+      if (isCurrentReviewWorkspace() && reviewRefreshGeneration.current === requestGeneration)
+        setPostActionError('Google Places changed, but current workspace reviews could not be reloaded. Reopen the workspace to retry.');
+      return false;
+    }
+  };
+
   const handleAddReviewReply = (reviewId: string, replyText: string) => {
     if (!isCurrentReviewWorkspace()) return;
     setReviews(prev => prev.map(r => r.id === reviewId
@@ -1195,6 +1221,8 @@ export default function App() {
 
                   {(renderedTab === 'google_profile' || renderedTab === 'google') && (
                     <GoogleProfileView
+                      key={'google:' + JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
+                      onEvidenceChanged={handleGoogleEvidenceChanged}
                       business={business}
                       companyId={activeCompanyId || undefined}
                       onUpdateBusiness={setBusiness}

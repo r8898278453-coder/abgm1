@@ -981,14 +981,16 @@ export interface GoogleProfileData {
 
 export interface GoogleProfileResponse {
   success: boolean;
+  companyId?: string;
+  reviewSyncStatus?: 'CONFIRMED' | 'FAILED';
   configured: boolean;
   cached?: boolean;
   cachedAt?: string;
   warning?: string;
   error?: string;
   message?: string;
-  newReviewsSynced?: number;
-  syncedReviewsCount?: number;
+  newReviewsSynced?: number | null;
+  syncedReviewsCount?: number | null;
   data?: GoogleProfileData;
 }
 

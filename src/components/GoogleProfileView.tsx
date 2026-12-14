@@ -31,6 +31,7 @@ interface GoogleProfileViewProps {
   business: BusinessProfile;
   companyId?: string;
   onUpdateBusiness: (updated: BusinessProfile) => void;
+  onEvidenceChanged?: () => Promise<boolean>;
   onNavigate?: (tab: string) => void;
 }
 
@@ -38,6 +39,7 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
   business,
   companyId,
   onUpdateBusiness,
+  onEvidenceChanged,
   onNavigate,
 }) => {
   const [isSaving, setIsSaving] = useState(false);
@@ -96,7 +98,10 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
 
     try {
       const res = refresh ? await syncGoogleProfileApi(companyId) : await getGoogleProfileApi(companyId, false);
-      if (res.success && res.configured !== false && res.data) {
+      if (res.success !== true || res.companyId !== companyId) {
+        throw new Error(res.error || 'Google Places response could not be confirmed for this workspace.');
+      }
+      if (res.configured === true && res.data) {
         setIsConfigured(true);
         setGoogleData(res.data);
         setIsCached(Boolean(res.cached));
@@ -104,13 +109,17 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
         if (res.warning) {
           setWarningNotice(res.warning);
         }
-        if (refresh && (res.syncedReviewsCount || res.newReviewsSynced)) {
-          const count = res.syncedReviewsCount ?? res.newReviewsSynced ?? 0;
-          setSuccessNotice(
-            count > 0
-              ? `Live Google sync complete! ${count} new reviews ingested into Reviews manager.`
-              : 'Google profile refreshed and synchronized with Google Places API.'
-          );
+        if (res.cached === false) {
+          const reviewsReloaded = await onEvidenceChanged?.();
+          const count = res.syncedReviewsCount ?? res.newReviewsSynced;
+          if (res.reviewSyncStatus !== 'CONFIRMED' || typeof count !== 'number' ||
+              !Number.isInteger(count) || count < 0) {
+            setWarningNotice('Places profile fetched, but review ingestion could not be confirmed.');
+          } else if (reviewsReloaded === false) {
+            setWarningNotice('Places profile fetched; current workspace reviews could not be reloaded.');
+          } else if (refresh) {
+            setSuccessNotice(`Google Places profile refreshed. ${count} new reviews ingested.`);
+          }
         }
       } else if (res.configured === false) {
         setIsConfigured(false);
@@ -209,7 +218,7 @@ export const GoogleProfileView: React.FC<GoogleProfileViewProps> = ({
             className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{isSaving ? 'Syncing...' : 'Save & Push to Google'}</span>
+            <span>{isSaving ? 'Saving...' : 'Save local settings'}</span>
           </button>
         </div>
       </div>

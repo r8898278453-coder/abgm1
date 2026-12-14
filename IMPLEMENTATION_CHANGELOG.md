@@ -1,5 +1,9 @@
 # Implementation Changelog & Hardening Summary
 
+## 2026-12-15 IST — Google Places ingestion and workspace synchronization (acceptance pending)
+
+Google Places ingestion now uses exactly one storage backend; SQL errors propagate without memory mirroring or duplicate counts. GET/POST profile responses identify the tenant and distinguish unconfirmed review ingestion from a successful profile fetch. Fresh profile fetches trigger generation/revision-guarded canonical review reload and Growth Score refresh; cache-only responses do not. Local settings button no longer claims to push to Google. 18/18 isolated mocked and source assertions passed; permanent Phase 3 regression added. Full imported suites, build, real MySQL, browser and provider acceptance not run (local Git DNS failure). Review dedup remains nontransactional and uses author/content/date/rating rather than a durable provider ID; partial inserts can precede a failure. Original tracker remains 69/93 validated, 24 remaining; no original task closed.
+
 All notable changes, architectural implementations, anti-fabrication enforcements, and security gates are documented herein.
 
 ---

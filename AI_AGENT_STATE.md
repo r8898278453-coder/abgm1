@@ -1,5 +1,9 @@
 # AI Agent State
 
+## 2026-12-15 IST — Google Places ingestion and workspace synchronization (acceptance pending)
+
+Google Places ingestion now uses exactly one storage backend; SQL errors propagate without memory mirroring or duplicate counts. GET/POST profile responses identify the tenant and distinguish unconfirmed review ingestion from a successful profile fetch. Fresh profile fetches trigger generation/revision-guarded canonical review reload and Growth Score refresh; cache-only responses do not. Local settings button no longer claims to push to Google. 18/18 isolated mocked and source assertions passed; permanent Phase 3 regression added. Full imported suites, build, real MySQL, browser and provider acceptance not run (local Git DNS failure). Review dedup remains nontransactional and uses author/content/date/rating rather than a durable provider ID; partial inserts can precede a failure. Original tracker remains 69/93 validated, 24 remaining; no original task closed.
+
 ## Active continuation checkpoint — Settings/domain/provider score refresh — 2026-12-15 IST
 
 Application commits 5c3f421, b5ca33a, c7ac4e9, 4c3e9ba, 5ed3b28 and 2966d52; regression commit 091e4bb. Existing settings save, domain add/verify/delete, integration save/disconnect and confirmed external ad sync callbacks now trigger canonical Growth Score refresh. Domain and provider mutation responses validated for tenant/target. 44/44 isolated assertions passed (extracted TS logic, mocked requests and source checks). Full build, imported suites, MySQL, browser and provider acceptance pending. No polling/formula changes; original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.

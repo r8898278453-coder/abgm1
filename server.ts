@@ -1412,6 +1412,7 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
     if (!placeId || !apiKey) {
       res.json({
         success: true,
+        companyId: id,
         configured: false,
         status: 'PROVIDER_NOT_CONFIGURED',
         hasPlaceId: Boolean(placeId),
@@ -1430,6 +1431,7 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
       if (cacheAge < CACHE_TTL_MS) {
         res.json({
           success: true,
+          companyId: id,
           configured: true,
           cached: true,
           cachedAt: cached.cached_at,
@@ -1452,7 +1454,7 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
       const gRes = await fetch(gUrl.toString(), { signal: AbortSignal.timeout(9000) });
       const gData = await gRes.json();
 
-      if (gData.status === 'OK' && gData.result) {
+      if (gRes.ok && gData.status === 'OK' && gData.result) {
         const result = gData.result;
         const profileData = {
           place_id: placeId,
@@ -1495,21 +1497,25 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
         await saveGoogleProfileCache(id, placeId, profileData);
 
         // Ingest any real reviews into tenant's reviews table
-        let newReviewsSynced = 0;
+        let newReviewsSynced: number | null = 0;
         if (profileData.reviews && profileData.reviews.length > 0) {
           try {
             newReviewsSynced = await syncGoogleReviewsToDatabase(id, profileData.reviews);
           } catch (syncErr: any) {
             console.warn('[google-profile] Failed to sync reviews to database:', syncErr?.message);
+            newReviewsSynced = null;
           }
         }
 
         res.json({
           success: true,
+          companyId: id,
           configured: true,
           cached: false,
           cachedAt: new Date().toISOString(),
           newReviewsSynced,
+          reviewSyncStatus: newReviewsSynced === null ? 'FAILED' : 'CONFIRMED',
+          ...(newReviewsSynced === null ? { warning: 'Places profile fetched, but review ingestion could not be confirmed.' } : {}),
           data: profileData,
         });
         return;
@@ -1519,6 +1525,7 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
       if (cached && cached.place_id === placeId) {
         res.json({
           success: true,
+          companyId: id,
           configured: true,
           cached: true,
           cachedAt: cached.cached_at,
@@ -1537,6 +1544,7 @@ app.get('/api/companies/:id/google-profile', async (req, res) => {
       if (cached && cached.place_id === placeId) {
         res.json({
           success: true,
+          companyId: id,
           configured: true,
           cached: true,
           cachedAt: cached.cached_at,
@@ -1602,7 +1610,7 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
     const gRes = await fetch(gUrl.toString(), { signal: AbortSignal.timeout(10000) });
     const gData = await gRes.json();
 
-    if (gData.status !== 'OK' || !gData.result) {
+    if (!gRes.ok || gData.status !== 'OK' || !gData.result) {
       res.status(400).json({
         success: false,
         error: `Google Places API returned ${gData.status}: ${gData.error_message || 'Verification failed'}`,
@@ -1651,18 +1659,25 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
 
     await saveGoogleProfileCache(id, placeId, profileData);
 
-    let syncedReviewsCount = 0;
+    let syncedReviewsCount: number | null = 0;
     if (profileData.reviews && profileData.reviews.length > 0) {
       try {
         syncedReviewsCount = await syncGoogleReviewsToDatabase(id, profileData.reviews);
       } catch (err: any) {
         console.warn('[google-profile-sync] review sync notice:', err?.message);
+        syncedReviewsCount = null;
       }
     }
 
     res.json({
       success: true,
-      message: `Google Business Profile synced successfully! (${syncedReviewsCount} new reviews ingested)`,
+      companyId: id,
+      configured: true,
+      cached: false,
+      cachedAt: new Date().toISOString(),
+      message: syncedReviewsCount === null ? 'Places profile fetched; review ingestion not confirmed.' : 'Google Places profile refreshed.',
+      reviewSyncStatus: syncedReviewsCount === null ? 'FAILED' : 'CONFIRMED',
+      ...(syncedReviewsCount === null ? { warning: 'Places profile fetched, but review ingestion could not be confirmed.' } : {}),
       syncedReviewsCount,
       data: profileData,
     });

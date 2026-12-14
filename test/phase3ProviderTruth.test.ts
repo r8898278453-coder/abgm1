@@ -98,7 +98,7 @@ async function runProviderTruthTests() {
   console.log('Test 4: Google Review Sync preserves NULL rating & NULL date without defaults');
 
   const testCompId = `comp_test_${Date.now()}`;
-  await syncGoogleReviewsToDatabase(testCompId, [
+  const insertedGoogleReviews = await syncGoogleReviewsToDatabase(testCompId, [
     {
       author_name: 'Anonymous Reviewer 1',
       rating: null,
@@ -113,6 +113,10 @@ async function runProviderTruthTests() {
     },
   ]);
 
+  assert.strictEqual(insertedGoogleReviews, 2, 'Each new review must be counted once');
+  assert.strictEqual(await syncGoogleReviewsToDatabase(testCompId, [{
+    author_name: 'Specific Reviewer 2', rating: 4, text: 'Very satisfied with prompt support', time: 1700000000,
+  }]), 0, 'Repeated Google observations must not be counted twice');
   const reviews = await getCompanyReviews(testCompId);
   const nullRatingReview = reviews.find((r) => r.author === 'Anonymous Reviewer 1');
   assert(nullRatingReview, 'Null rating review must be persisted');
