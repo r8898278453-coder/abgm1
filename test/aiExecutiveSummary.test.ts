@@ -1,4 +1,5 @@
 import assert from 'assert';
+import { calculateGrowthIntelligenceScore } from '../server/growthScoreEngine';
 import {
   buildStructuredEvidence,
   buildEvidenceGroundedPrompt,
@@ -328,4 +329,49 @@ assert.strictEqual(conflictingReviewCount?.status, 'USER_ENTERED', 'Disconnected
 
 console.log('  ✅ Test 5 Passed: Conflicting and irregular data resolved safely.\n');
 
-console.log('🎉 ALL 5 AI EXECUTIVE SUMMARY EVIDENCE TESTS PASSED PERFECTLY!\n');
+// Shared intelligence evidence regression: missing ratings, reply provenance and rank truth.
+const cutoff = '2026-12-15T00:00:00Z';
+const rank = { companyId: 'c1', provider: 'dataforseo', status: 'VERIFIED', position: 3, timestamp: '2026-12-14T00:00:00Z' };
+const reviews = [
+  { rating: 5, source: 'google', provenanceStatus: 'GOOGLE_VERIFIED', replied: true, replyStatus: 'LOCAL_ONLY' },
+  { rating: null, source: 'google', replied: true, replyStatus: 'GOOGLE_PUBLISHED' },
+  { rating: 3, source: 'manual', replied: true },
+  { rating: 0, source: 'google', replied: false, replyText: 'draft' },
+  { rating: 6, source: 'manual', replied: false },
+  { rating: '5', source: 'manual', replied: false },
+];
+const mixed = { businessProfile: { id: 'c1' }, reviews, rankObservations: [rank,
+  { ...rank, position: 1, status: 'FAILED' },
+  { ...rank, position: 1, provider: 'mock' },
+  { ...rank, position: 1, companyId: 'foreign' },
+  { ...rank, position: 1, timestamp: '2027-01-01' },
+], overrideTimestamp: cutoff };
+const evidence = buildStructuredEvidence(mixed);
+const metric = (id: string) => evidence.find(e => e.evidenceId === id);
+assert.equal(metric('ev_reviews_count')?.value, 6);
+assert.equal(metric('ev_reviews_count')?.status, 'USER_ENTERED');
+assert.equal(metric('ev_reviews_avg_rating')?.value, 4);
+assert.equal(metric('ev_reviews_positive_sentiment')?.value, '50%');
+assert.equal(metric('ev_reviews_unanswered')?.value, 4);
+assert.equal(metric('ev_seo_local_rank')?.value, '#3');
+assert.equal(metric('ev_seo_grid_nodes')?.value, 1);
+assert.ok(generateDeterministicSummary('Tenant', '', evidence).summary.includes('6 recorded reviews'));
+const score = calculateGrowthIntelligenceScore(mixed);
+const telemetry = (key: string) => score.telemetry.find(t => t.pillarKey === key);
+assert.equal(telemetry('reviews')?.inputValues.averageRating, 4);
+assert.equal(telemetry('reviews')?.inputValues.ratedReviewCount, 2);
+assert.equal(telemetry('customerEngagement')?.inputValues.repliedReviewsCount, 2);
+assert.equal(telemetry('localSeo')?.inputValues.calculatedAverageRank, 3);
+assert.equal(telemetry('localSeo')?.status, 'VERIFIED');
+const missing = { reviews: [{ rating: null, source: 'manual', replied: false }], rankObservations: [],
+  keywordRanks: [{ rank: 1 }], rankPosition: 1, overrideTimestamp: cutoff };
+const missingScore = calculateGrowthIntelligenceScore(missing);
+assert.equal(missingScore.breakdown.reviews, null);
+assert.equal(missingScore.breakdown.localSeo, null);
+const missingRatings = buildStructuredEvidence(missing);
+assert.equal(missingRatings.find(e => e.evidenceId === 'ev_reviews_avg_rating')?.value, null);
+assert.equal(missingRatings.find(e => e.evidenceId === 'ev_reviews_positive_sentiment')?.value, null);
+assert.equal(calculateGrowthIntelligenceScore({ businessProfile: { address: 'Recorded address' } }).telemetry[0].inputValues.hasPlaceId, false);
+console.log('Shared intelligence evidence regression passed.');
+
+console.log('🎉 ALL AI EXECUTIVE SUMMARY EVIDENCE TESTS PASSED PERFECTLY!\n');
