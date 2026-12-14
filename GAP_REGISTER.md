@@ -1,5 +1,14 @@
 # Gap Register
 
+## Shared CRM stage metrics — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | c1ace7f: shared eligible CRM stage counts, opportunity/proposal qualification and excluded-record telemetry | 97/97 combined isolated shared-engine assertions passed; full acceptance pending |
+| GAP-P0-TRUTH | 7cc11e6, 191b938: CRM stage counts distinguished from verified customer/payment evidence and permanent regression | Full imported suites, build, DB and browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Tenant-less records are accepted only on the existing assumption of scoped repository inputs; explicit foreign/conflicting aliases rejected. No original task closure claimed.
+
 ## Safe configuration-block retry — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
