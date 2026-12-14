@@ -2767,6 +2767,74 @@ async function main() {
     assert.ok(app.includes('!validateAuditSnapshot(items, activeCompanyId)'));
   });
 
+  await runTest('Workspace growth score uses confirmed live composite and rejects cached or malformed data', async () => {
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const start = app.indexOf('export function readConfirmedGrowthScore');
+    const end = app.indexOf('// Serialize settings writes', start);
+    assert.ok(start >= 0 && end > start);
+    const code = app.slice(start,end).replace('export function','function').replace('export async function','async function')
+      .replace('response: any','response').replaceAll('companyId: string','companyId')
+      .replace('): GrowthScore | null',')').replace('(value: any)','(value)').replace('(row: any)','(row)')
+      .replace('request: (url: string) => Promise<any>','request').replace(': Promise<GrowthScore>','');
+    const blank = { overall:null, status:'UNAVAILABLE', breakdown:{}, telemetry:[] };
+    const { read, fetchScore } = new Function('freshBlankGrowthScore',code+'\nreturn {read:readConfirmedGrowthScore,fetchScore:fetchConfirmedGrowthScore};')(blank);
+    const keys = ['googleProfile','localSeo','reviews','customerEngagement','website','content'];
+    const stamp = '2026-12-14T00:00:00Z';
+    const fixture = (values: (number|null)[]) => {
+      const breakdown = Object.fromEntries(keys.map((key,i)=>[key,values[i]]));
+      Object.assign(breakdown,{socialMedia:breakdown.content,leadConversion:49,campaignPerformance:null});
+      const available = values.filter((v): v is number => v !== null);
+      const status = !available.length ? 'UNAVAILABLE' : available.length < 3 ? 'INCOMPLETE_DATA' : 'CALCULATED';
+      const score = { overall:available.length ? Math.round(available.reduce((a,b)=>a+b,0)/available.length) : null,
+        status,statusLabel:status,insufficientDataReason:status==='CALCULATED'?null:'Partial evidence',timestamp:stamp,breakdown,
+        telemetry:[...keys,'leadConversion','campaignPerformance'].map(key=>({pillarKey:key,score:breakdown[key],
+          timestamp:stamp,status:breakdown[key]===null?'UNAVAILABLE':'CALCULATED',metricName:key,formula:'fixture',inputValues:{}})) };
+      return { success:true,companyId:'c1',growthScore:score,timestamp:stamp,status,statusLabel:status,totalPillarsCount:6,availablePillarsCount:available.length };
+    };
+    for (const values of [[null,null,null,null,null,null],[0,null,null,null,null,null],[20,40,null,null,null,null],[90,80,70,60,50,40]]) {
+      const response = fixture(values);
+      assert.deepEqual(read(response,'c1'),response.growthScore);
+    }
+    const valid = fixture([90,80,70,60,50,40]);
+    for (const patch of [{companyId:'foreign'},{success:false},{totalPillarsCount:7},{availablePillarsCount:5},{timestamp:'invalid'},{status:'VERIFIED'}]) {
+      assert.equal(read({...valid,...patch},'c1'),null);
+    }
+    for (const patch of [{overall:99},{overall:NaN},{status:'LIVE'},{timestamp:'invalid'},
+      {breakdown:{...valid.growthScore.breakdown,socialMedia:99}},
+      {breakdown:{...valid.growthScore.breakdown,website:101}},
+      {breakdown:{...valid.growthScore.breakdown,leadConversion:undefined}},
+      {telemetry:[]},{telemetry:[...valid.growthScore.telemetry.slice(1),valid.growthScore.telemetry[1]]},
+      {telemetry:valid.growthScore.telemetry.map(t=>({...t,score:1}))},
+      {telemetry:valid.growthScore.telemetry.map(t=>({...t,status:'UNAVAILABLE'}))}]) {
+      assert.equal(read({...valid,growthScore:{...valid.growthScore,...patch}},'c1'),null);
+    }
+    assert.equal(read(null,'c1'),null);
+    let path = '';
+    const confirmed = await fetchScore('c1',async (url: string)=>{path=url;return valid;});
+    assert.equal(path,'/api/companies/c1/growth-score');
+    assert.deepEqual(confirmed,valid.growthScore);
+    for (const request of [async()=>({...valid,companyId:'foreign'}),async()=>{throw new Error('offline');}]) {
+      const unavailable = await fetchScore('c1',request);
+      assert.equal(unavailable.overall,null);
+      assert.equal(unavailable.status,'UNAVAILABLE');
+      assert.deepEqual(unavailable.telemetry,[]);
+      assert.equal(unavailable.timestamp,undefined);
+    }
+    assert.ok(app.includes('fetchConfirmedGrowthScore(comp.id, apiRequest)'));
+    assert.ok(!app.includes('payload?.growth_score || freshBlankGrowthScore'));
+    assert.ok(app.includes('scoreRefreshGeneration.current === refresh'));
+    const api = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    for (const route of ["app.get('/api/companies/:id/growth-score',","app.post('/api/companies/:id/growth-score/recalculate',"]) {
+      const i = api.indexOf(route), j = api.indexOf('\n});',i);
+      assert.ok(api.slice(i,j).includes('companyId: id,\n      growthScore: growthPayload'));
+    }
+    const ui = readFileSync(new URL('../src/components/AuditView.tsx', import.meta.url), 'utf8');
+    assert.ok(ui.includes('Six Core Metrics & Additional Diagnostics'));
+    assert.ok(!ui.includes("label: 'Social Media Activity'"));
+    assert.ok(ui.includes('Lead Conversion (diagnostic)'));
+    assert.ok(ui.includes('Campaign Performance (diagnostic)'));
+  });
+
   await runTest('Intelligence routes share confirmed repository evidence and fail closed', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const start = source.indexOf('function deriveCompanyVerificationEvidence');
