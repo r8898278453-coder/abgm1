@@ -48,10 +48,16 @@ export function getAutonomousActionControls(action: AutonomousAction, companyId:
   const owned = Boolean(companyId && action.company_id === companyId);
   const ready = action.execution_state === 'idle' || action.execution_state === 'queued';
   const canDecide = owned && confirmed && !busy && !uncertain && ready && action.approval_status === 'pending_approval';
-  const canExecute = owned && confirmed && !busy && !uncertain && !paused && ready &&
+  const retryConfiguration = action.execution_state === 'blocked' && action.verification_state === 'unavailable' &&
+    action.approval_status === 'approved' &&
+    ['send_whatsapp', 'adjust_campaign'].includes(action.action_type || '') &&
+    action.provider_response?.dispatchStatus === 'NOT_ATTEMPTED' &&
+    action.provider_response?.blockCode === 'BLOCKED_PROVIDER_NOT_CONFIGURED' &&
+    action.provider_response?.retryEligible === true;
+  const canExecute = owned && confirmed && !busy && !uncertain && !paused && (ready || retryConfiguration) &&
     (action.approval_status === 'approved' || action.approval_status === 'auto_approved');
-  return { canDecide, canExecute, reconciliation: uncertain || action.execution_state === 'executing' || action.execution_state === 'failed' ||
-    (action.execution_state === 'blocked' && action.approval_status !== 'rejected') };
+  return { canDecide, canExecute, retryConfiguration, reconciliation: uncertain || action.execution_state === 'executing' || action.execution_state === 'failed' ||
+    (action.execution_state === 'blocked' && action.approval_status !== 'rejected' && !retryConfiguration) };
 }
 
 const DEFAULT_SETTINGS: ApprovalRules = {
@@ -666,7 +672,8 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                       )}
 
                       {controls.reconciliation && <p className="text-amber-800 bg-amber-50 rounded-lg p-2">Reconciliation required or execution in progress. Refresh records; do not replay an uncertain dispatch.</p>}
-                      {controls.canExecute && <button onClick={() => void handleExecuteAction(act.id)} className="bg-indigo-600 text-white rounded-xl px-4 py-2 font-bold">Execute approved action</button>}
+                      {controls.retryConfiguration && <p className="text-amber-800 bg-amber-50 rounded-lg p-2">Provider configuration was missing; dispatch was not attempted. Configure the integration and refresh before retrying.</p>}
+                      {controls.canExecute && <button onClick={() => void handleExecuteAction(act.id)} className="bg-indigo-600 text-white rounded-xl px-4 py-2 font-bold">{controls.retryConfiguration ? 'Retry after configuration' : 'Execute approved action'}</button>}
                       {controls.canDecide && (
                         <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                           <button
