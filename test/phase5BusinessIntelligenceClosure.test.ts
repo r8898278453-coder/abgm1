@@ -442,11 +442,11 @@ async function runPhase5AcceptanceTests() {
   };
 
   const fullReviews: ReviewItem[] = [
-    { id: 'rev_1', author: 'Vikram', rating: 5, date: '2026-09-10', relativeTime: '10d', content: 'Top tier!', sentiment: 'positive', topic: 'IT', replied: true, replyText: 'Thanks Vikram!', source: 'google' },
-    { id: 'rev_2', author: 'Anita', rating: 5, date: '2026-09-12', relativeTime: '8d', content: 'Great app', sentiment: 'positive', topic: 'App', replied: true, replyText: 'Appreciated!', source: 'google' },
-    { id: 'rev_3', author: 'Rajesh', rating: 4, date: '2026-09-14', relativeTime: '6d', content: 'Solid execution', sentiment: 'positive', topic: 'Web', replied: true, replyText: 'Thank you!', source: 'google' },
-    { id: 'rev_4', author: 'Pooja', rating: 5, date: '2026-09-16', relativeTime: '4d', content: 'Very reliable', sentiment: 'positive', topic: 'Support', replied: true, replyText: 'Glad to help!', source: 'google' },
-    { id: 'rev_5', author: 'Amit', rating: 4, date: '2026-09-18', relativeTime: '2d', content: 'Good service', sentiment: 'positive', topic: 'SEO', replied: false, source: 'google' },
+    { id: 'rev_1', author: 'Vikram', rating: 5, date: '2026-09-10', relativeTime: '10d', content: 'Top tier!', sentiment: 'positive', topic: 'IT', replied: true, replyStatus: 'GOOGLE_VERIFIED', replyText: 'Thanks Vikram!', source: 'google', provenanceStatus: 'GOOGLE_VERIFIED' },
+    { id: 'rev_2', author: 'Anita', rating: 5, date: '2026-09-12', relativeTime: '8d', content: 'Great app', sentiment: 'positive', topic: 'App', replied: true, replyStatus: 'GOOGLE_VERIFIED', replyText: 'Appreciated!', source: 'google', provenanceStatus: 'GOOGLE_VERIFIED' },
+    { id: 'rev_3', author: 'Rajesh', rating: 4, date: '2026-09-14', relativeTime: '6d', content: 'Solid execution', sentiment: 'positive', topic: 'Web', replied: true, replyStatus: 'GOOGLE_VERIFIED', replyText: 'Thank you!', source: 'google', provenanceStatus: 'GOOGLE_VERIFIED' },
+    { id: 'rev_4', author: 'Pooja', rating: 5, date: '2026-09-16', relativeTime: '4d', content: 'Very reliable', sentiment: 'positive', topic: 'Support', replied: true, replyStatus: 'GOOGLE_VERIFIED', replyText: 'Glad to help!', source: 'google', provenanceStatus: 'GOOGLE_VERIFIED' },
+    { id: 'rev_5', author: 'Amit', rating: 4, date: '2026-09-18', relativeTime: '2d', content: 'Good service', sentiment: 'positive', topic: 'SEO', replied: false, source: 'google', provenanceStatus: 'GOOGLE_VERIFIED' },
   ];
 
   const fullRankObs: RankObservation[] = [
