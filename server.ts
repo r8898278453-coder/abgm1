@@ -933,30 +933,45 @@ app.put('/api/companies/:id/data', async (req, res) => {
 // ==================== GROWTH INTELLIGENCE SCORE APIS ==================== //
 
 // Canonical intelligence evidence: read failures must not masquerade as empty records.
+// Shared interpretation of the existing tenant-scoped verification and schedule records.
+function deriveCompanyVerificationEvidence(id: string, company: DbCompany, payload: any,
+  domains: any[], integrations: any[], posts: any[], observedAt: string) {
+  const cutoff = Date.parse(observedAt);
+  if (company.id !== id || !Number.isFinite(cutoff)) throw new Error('INTELLIGENCE_SCOPE_OR_TIMESTAMP_INVALID');
+  const googlePlacesVerified = Boolean(typeof company.google_place_id === 'string' && company.google_place_id.trim() &&
+    integrations.some(i => i && i.company_id === id && ['google_business', 'google'].includes(i.provider) &&
+      i.status === 'verified' && !i.last_error && typeof i.credentials?.apiKey === 'string' &&
+      i.credentials.apiKey.trim() && (!i.last_tested_at ||
+        (Number.isFinite(Date.parse(i.last_tested_at)) && Date.parse(i.last_tested_at) <= cutoff))));
+  const isDomainVerified = domains.some(d => d && d.company_id === id && d.status === 'active' &&
+    d.ssl_status === 'active' && Number.isFinite(Date.parse(d.verified_at)) && Date.parse(d.verified_at) <= cutoff);
+  const configuredText = (primary: any, fallback: any) =>
+    typeof primary === 'string' && primary.trim() ? primary.trim() : typeof fallback === 'string' ? fallback.trim() : '';
+  const businessProfile = {
+    ...(payload.business || {}),
+    id: company.id, name: company.name, category: company.category, city: company.city,
+    phone: configuredText(company.phone, payload.business?.phone),
+    website: configuredText(company.website, payload.business?.website),
+    connectedAccounts: { ...(payload.business?.connectedAccounts || {}), googleBusiness: googlePlacesVerified },
+  };
+  const upcomingScheduledPostIds = posts.filter(post => {
+    if (!post || post.company_id !== id || post.status !== 'scheduled' ||
+        typeof post.id !== 'string' || !post.id.trim()) return false;
+    const timestamp = resolveScheduledTimestamp(post.scheduled_date, post.scheduled_time, post.time_slot);
+    return timestamp !== null && Number.isFinite(timestamp) && timestamp >= cutoff;
+  }).map(post => post.id);
+  return { businessProfile, googlePlacesVerified, isDomainVerified, upcomingScheduledPostIds };
+}
+
 async function readCompanyIntelligenceEvidence(id: string, company: DbCompany) {
   const [rawPayload, activeReviews, activePosts, activeLeads, domains, latestObs, integrations, externalAdCampaigns, publishingRecords] = await Promise.all([
     getCompanyDataPayload(id), getCompanyReviews(id), getCompanyPosts(id), getAllLeads(id),
     getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id), getExternalAdCampaigns(id), getCompanyPublishingRecords(id),
   ]);
   const payload: any = rawPayload || {};
-  const googlePlacesVerified = Boolean(company.google_place_id && integrations.some(i =>
-    i.company_id === id && ['google_business', 'google'].includes(i.provider) &&
-    i.status === 'verified' && i.credentials?.apiKey));
-  const isDomainVerified = domains.some(d => d.company_id === id && d.status === 'active' &&
-    d.ssl_status === 'active' && Boolean(d.verified_at) && Number.isFinite(Date.parse(d.verified_at!)));
-  const businessProfile = {
-    ...(payload.business || {}),
-    id: company.id, name: company.name, category: company.category, city: company.city,
-    phone: company.phone || payload.business?.phone || '',
-    website: company.website || payload.business?.website || '',
-    connectedAccounts: { ...(payload.business?.connectedAccounts || {}), googleBusiness: googlePlacesVerified },
-  };
   const observedAt = new Date().toISOString();
-  const upcomingScheduledPostIds = activePosts.filter(post => {
-    if (post.company_id !== id || post.status !== 'scheduled') return false;
-    const timestamp = resolveScheduledTimestamp(post.scheduled_date, post.scheduled_time, post.time_slot);
-    return timestamp !== null && timestamp >= Date.parse(observedAt);
-  }).map(post => post.id);
+  const { businessProfile, isDomainVerified, upcomingScheduledPostIds } =
+    deriveCompanyVerificationEvidence(id, company, payload, domains, integrations, activePosts, observedAt);
   return { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified,
     externalAdCampaigns, publishingRecords, upcomingScheduledPostIds, observedAt };
 }
@@ -2367,7 +2382,7 @@ app.delete('/api/companies/:id/competitors/:competitorId', async (req, res) => {
 // ---------------- EVIDENCE-BASED AUDIT ENGINE & ACTION REMEDIATION ---------------- //
 
 // All audit routes share the same evidence read. Failed reads are not empty datasets.
-async function readCurrentCompanyAudit(id: string) {
+async function readCurrentCompanyAudit(id: string, observedAt: string) {
   const company = await getCompanyById(id);
   if (!company) throw new Error('AUDIT_COMPANY_NOT_FOUND');
   const payload: any = (await getCompanyDataPayload(id)) || {};
@@ -2375,18 +2390,12 @@ async function readCurrentCompanyAudit(id: string) {
     getCompanyReviews(id), getCompanyPosts(id), getAllLeads(id),
     getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id),
   ]);
-  const googlePlacesVerified = Boolean(company.google_place_id && integrations.some(i =>
-    ['google_business', 'google'].includes(i.provider) && i.status === 'verified' && i.credentials?.apiKey));
-  const now = Date.now();
-  const upcomingScheduledPostIds = contentPosts.filter(post => {
-    if (post.company_id !== id || post.status !== 'scheduled') return false;
-    const timestamp = resolveScheduledTimestamp(post.scheduled_date, post.scheduled_time, post.time_slot);
-    return timestamp !== null && timestamp >= now;
-  }).map(post => post.id);
+  const { businessProfile, googlePlacesVerified, isDomainVerified, upcomingScheduledPostIds } =
+    deriveCompanyVerificationEvidence(id, company, payload, domains, integrations, contentPosts, observedAt);
   const inputs: AuditEngineInputs = {
-    companyId: id, businessProfile: payload.business, reviews, contentPosts, leads,
+    companyId: id, businessProfile, reviews, contentPosts, leads,
     rankObservations: rankObservations as any, googlePlacesVerified, upcomingScheduledPostIds,
-    customDomainVerified: domains.some(d => d.status === 'active' && d.ssl_status === 'active' && Boolean(d.verified_at)),
+    customDomainVerified: isDomainVerified, overrideTimestamp: observedAt,
   };
   return { items: generateEvidenceBasedAudit(inputs), resolution: collectAuditResolutionEvidence(inputs) };
 }
@@ -2405,7 +2414,7 @@ app.get('/api/companies/:id/audit', async (req, res) => {
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
     const observedAt = new Date().toISOString();
-    const { items: fresh, resolution } = await readCurrentCompanyAudit(id);
+    const { items: fresh, resolution } = await readCurrentCompanyAudit(id, observedAt);
     const payload = await getCompanyDataPayload(id);
     const previous = Array.isArray(payload?.audit_items) ? payload.audit_items : [];
     if (previous.some(item => Date.parse(item?.timestamp) > Date.parse(observedAt))) {
@@ -2424,7 +2433,7 @@ app.post('/api/companies/:id/audit/scan', async (req, res) => {
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
     const observedAt = new Date().toISOString();
-    const { items, resolution } = await readCurrentCompanyAudit(id);
+    const { items, resolution } = await readCurrentCompanyAudit(id, observedAt);
     const saved = await mutateCompanyDataPayload(id, current => {
       const previous = Array.isArray(current.audit_items) ? current.audit_items : [];
       if (previous.some(item => Date.parse(item?.timestamp) > Date.parse(observedAt))) return null;
@@ -2444,7 +2453,7 @@ app.post('/api/companies/:id/audit/:auditId/resolve', async (req, res) => {
     const access = await verifyCompanyWorkspaceAccess(user, id);
     if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
     const observedAt = new Date().toISOString();
-    const { items, resolution } = await readCurrentCompanyAudit(id);
+    const { items, resolution } = await readCurrentCompanyAudit(id, observedAt);
     const issue = items.find(item => item.id === auditId && !item.resolved);
     if (!issue) { res.status(409).json({ success: false, error: 'Issue is no longer current. Run a fresh audit.' }); return; }
     const saved = await mutateCompanyDataPayload(id, current => {
