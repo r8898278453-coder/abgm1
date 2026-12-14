@@ -79,6 +79,50 @@ import {
   Campaign,
 } from './types';
 
+// The composite uses six independent core metrics; socialMedia is a content alias.
+export function readConfirmedGrowthScore(response: any, companyId: string): GrowthScore | null {
+  const score = response?.growthScore;
+  if (!companyId || response?.success !== true || response.companyId !== companyId ||
+      !score || !score.breakdown || typeof score.timestamp !== 'string' ||
+      !Number.isFinite(Date.parse(score.timestamp)) || response.timestamp !== score.timestamp) return null;
+  const validScore = (value: any) => value === null ||
+    (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100);
+  const core = ['googleProfile', 'localSeo', 'reviews', 'customerEngagement', 'website', 'content'];
+  const values = core.map(key => score.breakdown[key]);
+  if (![...values, score.breakdown.socialMedia, score.breakdown.leadConversion,
+      score.breakdown.campaignPerformance, score.overall].every(validScore) ||
+      score.breakdown.socialMedia !== score.breakdown.content) return null;
+  const available = values.filter(value => value !== null);
+  const expectedStatus = available.length === 0 ? 'UNAVAILABLE' : available.length < 3 ? 'INCOMPLETE_DATA' : 'CALCULATED';
+  const expectedOverall = available.length ? Math.round(available.reduce((sum, value) => sum + value, 0) / available.length) : null;
+  if (score.overall !== expectedOverall || score.status !== expectedStatus || response.status !== expectedStatus ||
+      response.totalPillarsCount !== core.length || response.availablePillarsCount !== available.length ||
+      typeof score.statusLabel !== 'string' || score.statusLabel !== response.statusLabel ||
+      (score.insufficientDataReason !== null && typeof score.insufficientDataReason !== 'string')) return null;
+  if (!Array.isArray(score.telemetry) || score.telemetry.length !== 8) return null;
+  const keys = [...core, 'leadConversion', 'campaignPerformance'];
+  for (const key of keys) {
+    const rows = score.telemetry.filter((row: any) => row?.pillarKey === key);
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    if (row.score !== score.breakdown[key] || row.timestamp !== score.timestamp ||
+        !['LIVE', 'VERIFIED', 'CALCULATED', 'INCOMPLETE_DATA', 'UNAVAILABLE', 'USER_ENTERED'].includes(row.status) ||
+        (row.score === null) !== (row.status === 'UNAVAILABLE') ||
+        typeof row.metricName !== 'string' || typeof row.formula !== 'string' ||
+        !row.inputValues || typeof row.inputValues !== 'object' || Array.isArray(row.inputValues)) return null;
+  }
+  return score;
+}
+
+export async function fetchConfirmedGrowthScore(companyId: string, request: (url: string) => Promise<any>): Promise<GrowthScore> {
+  try {
+    const response = await request(`/api/companies/${encodeURIComponent(companyId)}/growth-score`);
+    const score = readConfirmedGrowthScore(response, companyId);
+    if (score) return score;
+  } catch { /* Failure is unavailable, never a cached score presented as fresh. */ }
+  return { ...freshBlankGrowthScore, insufficientDataReason: 'Current server score could not be confirmed. Reopen the workspace or run an audit to refresh.', telemetry: [], timestamp: undefined };
+}
+
 // Serialize settings writes per company so a slow earlier request cannot overwrite a newer edit.
 export function queueCompanySettingsSave(
   pending: Map<string, Promise<void>>,
@@ -166,6 +210,7 @@ export default function App() {
   const [isWorkspaceTransitioning, setIsWorkspaceTransitioning] = useState(false);
   const activeCompanyIdRef = useRef<string | null>(activeCompanyId);
   const workspaceLoadGeneration = useRef(0);
+  const scoreRefreshGeneration = useRef(0);
   const dashboardPublishInFlight = useRef(new Set<string>());
   const postRefreshGeneration = useRef(0);
   const quickReviewInFlight = useRef(new Set<string>());
@@ -297,17 +342,17 @@ export default function App() {
       await pendingCompanySaves.current.get(comp.id)?.catch(() => {});
       if (!isCurrent()) return;
       // Prioritize live network request
-      const [payload, companyReviews, companyPosts, companyLeads, companyActions, autonomousStatus] = await Promise.all([
+      const [payload, companyReviews, companyPosts, companyLeads, companyActions, autonomousStatus, loadedGrowthScore] = await Promise.all([
         fetchCompanyData(comp.id),
         fetchCompanyReviews(comp.id),
         fetchCompanyPosts(comp.id),
         fetchCompanyLeads(comp.id),
         apiRequest<{ success: boolean; actions: AutonomousAction[] }>(`/api/autonomous/actions?companyId=${encodeURIComponent(comp.id)}`),
         apiRequest<{ success: boolean; autopilotEnabled: boolean; globalEmergencyStop: boolean }>(`/api/autonomous/status?companyId=${encodeURIComponent(comp.id)}`),
+        fetchConfirmedGrowthScore(comp.id, apiRequest),
       ]);
 
       if (!isCurrent()) return;
-      const loadedGrowthScore = payload?.growth_score || freshBlankGrowthScore;
       const loadedAuditItems = validateAuditSnapshot(payload?.audit_items, comp.id) ? payload.audit_items : [];
       const loadedKeywords = Array.isArray(payload?.keywords) ? payload.keywords : [];
       const loadedCompetitors = Array.isArray(payload?.competitors) ? payload.competitors : [];
@@ -618,6 +663,12 @@ export default function App() {
     if (!activeCompanyId || activeCompanyIdRef.current !== activeCompanyId ||
         workspaceLoadGeneration.current !== auditCallbackGeneration || !validateAuditSnapshot(items, activeCompanyId)) return;
     setAuditItems(items);
+    const companyId = activeCompanyId;
+    const refresh = ++scoreRefreshGeneration.current;
+    void fetchConfirmedGrowthScore(companyId, apiRequest).then(score => {
+      if (activeCompanyIdRef.current === companyId && workspaceLoadGeneration.current === auditCallbackGeneration &&
+          scoreRefreshGeneration.current === refresh) setGrowthScore(score);
+    });
   };
 
   // Review and post creation callbacks receive records already confirmed by the server.
