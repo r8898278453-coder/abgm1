@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Website configuration remediation — 2026-12-15 IST
+
+Application commit 078d28a; regression commit 759b4a0. A valid configured website now resolves the missing-configuration audit finding without claiming verified ownership/SSL/uptime; removed configuration reopens it. Foreign/unknown current finding IDs excluded and duplicate current findings rejected. 90/90 isolated assertions passed (69 existing, 21 new; extracted TypeScript logic and fixture URL parser). Full build, imported suites, DB, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Audit subject integrity — 2026-12-15 IST
 
 Application commit ba59db3; regression commit 33ef4e0. Audit generation and resolution use unique tenant-compatible subjects, source-aware review replies, valid website URLs and cutoff-bounded rank/rating improvement evidence. 69/69 combined isolated assertions passed (fixture URL parser; extracted TypeScript logic). Full build, imported suites, DB, browser and provider acceptance pending. No automatic historical repair or fresh provider verification. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
