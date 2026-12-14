@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Website and campaign metric evidence (acceptance pending)
+
+- Website scoring requires a valid HTTP(S) URL or stored verified custom domain. Configured URL alone scores 50 and is USER_ENTERED; verified domain scores 80; the additional 20 points require a single matching, nonfuture, explicitly resolved website audit. No recorded audit yields null unresolved-issue count, not a clean audit. Score describes presence/configuration, not measured uptime, performance or conversion (da783bb).
+- Campaign performance uses eligible external ad snapshots rather than internal planned campaigns or legacy click/lead fields. Recognized provider, tenant identity, campaign ID, valid nonfuture fetch time, active conversion tracking, positive finite clicks and finite nonnegative conversions required. Ambiguous duplicate/invalid timestamp identities are excluded conservatively; newer unavailable snapshots do not fall back to older values. No eligible measurement yields null/UNAVAILABLE. Conversions are not necessarily leads/sales. Existing weighting retained with conversions replacing leads; score is not part of core composite.
+- Canonical intelligence reader retrieves external campaigns for Growth Score GET/recalculate and Executive Summary GET; rejected read remains fail-closed (4377e46).
+- Regression and fixture commits da7fad8, 2b60a7d, bfc4c3a, a766a2b. Executed 88/88 existing and new Growth Score assertions against extracted committed code with TS annotations removed and a fixture-only URL shim (URL absent in execution isolate); 158/158 shared-reader assertions with mocked repositories, including repeated identity checks. Total 246/246 isolated assertions, not independent E2E tests. Phase 5 fixtures updated but full Phase 5 suite not executed.
+- Git clone/ls-remote attempted in local environment; GitHub DNS resolution failed. Full TypeScript build, imported suites, MySQL, browser and live ad provider acceptance pending. No fresh provider retrieval or comparable reporting-period guarantee; campaign results describe eligible stored snapshots only. Other formulas unchanged. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked). No original task closure claimed.
+
 ## 2026-12-15 IST — Executive Summary output authority (acceptance pending)
 
 - AI output is restricted to a JSON evidenceIds selection of two to four distinct, available, known evidence IDs. Invalid shape, extra keys, duplicate/unknown IDs, ambiguous evidence, nonfinite values and oversized output are rejected. All factual takeaways are rendered from server evidence with source and status; headline and summary remain deterministic (eeb8350).
