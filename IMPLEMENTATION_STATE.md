@@ -1,5 +1,12 @@
 # Implementation State
 
+## 2026-12-15 IST — Audit frontend snapshot integrity (acceptance pending)
+
+- Added validateAuditSnapshot in AuditView.tsx (06b718e). Validates known tenant-specific finding IDs, uniqueness, consistent resolution/status, timestamps, category/severity, display fields and optional lifecycle history. Scan/remediation responses reject the entire invalid snapshot and retain previous state; remediation requires the requested finding to remain MANUAL_ACTION_REQUIRED. Unmounted and foreign remediation calls are blocked. Resolved label no longer implies external verification.
+- App.tsx (510c029) validates initial stored audit snapshots and guarded audit state callbacks. Invalid initial snapshots are discarded rather than partially rendered; AuditView displays its existing no-results state. Legacy findings without the current required schema are not migrated automatically and require a fresh scan.
+- Permanent regression commit c6372f3; executed 85/85 combined isolated assertions against extracted committed validator/handler code with TypeScript annotations removed and mocked API/state dependencies, including 40 additional assertions relative to the previous 45-assertion audit navigation check. Not an imported suite or real browser test.
+- Full TypeScript build, imported test suites, MySQL, browser and live provider acceptance remain pending. Existing GAP-AUDIT-REMEDIATION, GAP-P2-E2E-SYNC and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Website configuration remediation lifecycle (acceptance pending)
 
 - Fixed website audit lifecycle mismatch in server/auditEngine.ts (078d28a). The same HTTP(S) URL validation is used by issue generation and positive resolution evidence collection. A valid configured website closes only the missing-configuration issue, not ownership, SSL, uptime or conversion verification. Credential-bearing URLs are excluded. Verified custom domain remains a distinct stronger resolution path; removal of website configuration reopens the finding on a subsequent scan.
