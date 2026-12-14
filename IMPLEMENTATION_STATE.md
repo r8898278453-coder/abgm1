@@ -1,5 +1,14 @@
 # Implementation State
 
+## 2026-12-15 IST — Autonomous frontend execution and safety controls (acceptance pending)
+
+- AutonomousEngineView separates approval/rejection from execution. Approved and auto-approved idle/queued actions can be explicitly executed only with confirmed tenant action and safety reads, no in-flight action/switch and enabled autopilot. Legacy status aliases no longer authorize decisions or verified success. Failed, executing and non-rejected blocked actions display reconciliation guidance instead of a replay control (707258d).
+- Refresh generations reject older responses; action IDs and tenant ownership are checked, uncertain dispatches are held in a view-local set until a subsequent authoritative read establishes a non-ready state. Emergency stop can still be engaged when status is unconfirmed; resume requires confirmed state. Safety mutations invalidate prior confirmation (6c0ccd6).
+- Status endpoint fails on missing company rather than defaulting to enabled autopilot. Execution endpoint exposes server outcome message in error responses and returns HTTP 503 for unconfirmed finalization (cc42464).
+- Permanent regression commits 49cd548 and 4010928. Executed 38/38 isolated action-handler and 22/22 refresh/API-source assertions using extracted committed code with TypeScript annotations removed and mocked API/state dependencies. Total 60/60 assertions; not browser or end-to-end tests.
+- Scope: existing autonomous UI and API. Deliberately no blocked-action retry button, including known pre-dispatch blocks; reconciliation/retry workflow is not implemented. View-local uncertain flags do not survive remount; backend state/claim remains authoritative. Full TypeScript build, imported suites, real MySQL, browser and provider acceptance remain pending.
+- Existing GAP-AUTONOMOUS-GOV, GAP-AUTONOMOUS-SYNC and GAP-P2-E2E-SYNC updated. Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Atomic autonomous execution finalization (acceptance pending)
 
 - Added finalizeAutonomousExecution in server/db.ts (a1a6e53). Locks tenant-scoped claimed action, validates approval/execution and recommendation identity, and commits action outcome, successful recommendation completion and audit event together. Requires confirmed affected-row counts and rolls back on error. Blocked/failed outcomes retain recommendation status.
