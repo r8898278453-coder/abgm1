@@ -2686,13 +2686,14 @@ async function main() {
 
   await runTest('Audit remediation navigation opens only known local tools and ignores unmounted responses', async () => {
     const source = readFileSync(new URL('../src/components/AuditView.tsx', import.meta.url), 'utf8');
-    const start = source.indexOf('export function getAuditActionDestination');
+    const start = source.indexOf('export function validateAuditSnapshot');
     const end = source.indexOf('interface AuditViewProps', start);
     assert.ok(start >= 0 && end > start);
-    const code = source.slice(start, end).replace('export function', 'function')
+    const code = source.slice(start, end).replaceAll('export function', 'function')
+      .replace('items: unknown', 'items').replace('): items is AuditItem[]', ')').replace('new Set<string>()', 'new Set()').replace('(event: any)', '(event)')
       .replaceAll(': string', '').replace(': NavigationTab | null', '')
       .replace(': [string, NavigationTab][]', '');
-    const destination = new Function(code + '\nreturn getAuditActionDestination;')();
+    const { destination, validateAuditSnapshot } = new Function(code + '\nreturn {destination:getAuditActionDestination,validateAuditSnapshot};')();
     for (const [issue, tab] of [
       ['gmb_unlinked', 'integrations'], ['reviews_unreplied', 'reviews'],
       ['reviews_low_rating', 'reviews'], ['seo_outside_3pack', 'local_seo'],
@@ -2711,24 +2712,42 @@ async function main() {
       .replaceAll(': AuditItem', '').replaceAll('useState<string | null>', 'useState')
       .replaceAll(/apiRequest<\{[^}]+\}>/g, 'apiRequest');
     const make = new Function('env',
-      'const {auditMounted,companyId,onNavigate,auditRequestInFlight,getAuditActionDestination,useState,setFixingItemId,setIsScanning,apiRequest,onRescanAudit}=env;\n' +
+      'const {auditMounted,companyId,onNavigate,auditRequestInFlight,getAuditActionDestination,validateAuditSnapshot,useState,setFixingItemId,setIsScanning,apiRequest,onRescanAudit}=env;\n' +
       handlers + '\nreturn {openRemediationWorkspace,handleFix,handleRescan};');
-    for (const mode of ['navigate', 'resolved', 'busy', 'unmounted', 'foreign', 'scan unmounted', 'fix unmounted', 'scan confirmed', 'fix confirmed']) {
+    const valid = { id: 'aud_reviews_unreplied_c1', resolved: false, status: 'MANUAL_ACTION_REQUIRED',
+      timestamp: '2026-12-14T00:00:00Z', title: 'Review', evidence: 'Recorded review', impact: 'Reply needed',
+      actionText: 'Reply', severity: 'important', category: 'reviews' };
+    assert.equal(validateAuditSnapshot([valid], 'c1'), true);
+    assert.equal(validateAuditSnapshot([], 'c1'), true);
+    for (const patch of [
+      { id: 'aud_reviews_unreplied_c2' }, { id: 'aud_unknown_c1' }, { resolved: true },
+      { status: 'UNKNOWN' }, { timestamp: 'invalid' }, { severity: 'unknown' }, { category: 'unknown' },
+      { title: {} }, { evidence: null }, { actionText: {} }, { impact: null }, { recommendation: {} },
+      { lifecycleHistory: [null] }, { lifecycleHistory: [{status:'OPEN', timestamp:'invalid', evidence:'x'}] },
+      { lifecycleHistory: {} }, { id: 'aud_gmb_verified_c1' },
+    ]) assert.equal(validateAuditSnapshot([{...valid,...patch}], 'c1'), false);
+    assert.equal(validateAuditSnapshot([valid,valid], 'c1'), false);
+    assert.equal(validateAuditSnapshot([null], 'c1'), false);
+    assert.equal(validateAuditSnapshot(null, 'c1'), false);
+    assert.equal(validateAuditSnapshot([{ ...valid, id: 'aud_gmb_verified_c1', status:'RESOLVED', resolved:true }], 'c1'), true);
+    assert.equal(validateAuditSnapshot([valid], ''), false);
+    for (const mode of ['navigate', 'resolved', 'busy', 'unmounted', 'foreign', 'scan unmounted', 'fix unmounted', 'scan confirmed', 'fix confirmed', 'scan foreign', 'scan duplicate', 'fix wrong status', 'fix foreign', 'fix invalid snapshot']) {
       const navigated: string[] = [];
       let updates = 0;
       let calls = 0;
       const auditMounted = { current: mode !== 'unmounted' };
-      const item = { id: 'aud_reviews_unreplied_' + (mode === 'foreign' ? 'c2' : 'c1'), resolved: mode === 'resolved' };
+      const item = { ...valid, id: 'aud_reviews_unreplied_' + (['foreign','fix foreign'].includes(mode) ? 'c2' : 'c1'), resolved: mode === 'resolved' };
       const h = make({
         auditMounted, companyId: 'c1', onNavigate: (tab: string) => navigated.push(tab),
         auditRequestInFlight: { current: mode === 'busy' },
-        getAuditActionDestination: destination, useState: () => [null, () => {}],
+        getAuditActionDestination: destination, validateAuditSnapshot, useState: () => [null, () => {}],
         setFixingItemId: () => {}, setIsScanning: () => {},
         apiRequest: async () => {
           calls++;
           if (mode.endsWith('unmounted')) auditMounted.current = false;
           return { success: true, companyId: 'c1', auditId: item.id, status: 'MANUAL_ACTION_REQUIRED',
-            auditItems: [{ ...item, resolved: false }], message: 'Action requested.' };
+            auditItems: mode === 'scan foreign' ? [{...valid,id:'aud_reviews_unreplied_c2'}] : mode === 'scan duplicate' ? [valid,valid] :
+              mode === 'fix wrong status' ? [{...valid,status:'OPEN'}] : mode === 'fix invalid snapshot' ? [{...valid,evidence:null}] : [{ ...item, resolved: false }], message: 'Action requested.' };
         },
         onRescanAudit: () => { updates++; },
       });
@@ -2736,13 +2755,16 @@ async function main() {
       else if (mode.startsWith('fix')) await h.handleFix(item);
       else h.openRemediationWorkspace(item);
       assert.deepEqual(navigated, mode === 'navigate' ? ['reviews'] : []);
-      assert.equal(calls, mode.startsWith('scan') || mode.startsWith('fix') ? 1 : 0);
+      assert.equal(calls, (mode.startsWith('scan') || mode.startsWith('fix')) && mode !== 'fix foreign' ? 1 : 0);
       assert.equal(updates, mode.endsWith('confirmed') ? 1 : 0);
     }
     assert.ok(source.includes('onClick={() => openRemediationWorkspace(item)}'));
     assert.ok(source.includes('Record action request'));
     assert.ok(source.includes('item.recommendation'));
     assert.ok(source.includes('No audit results recorded here yet'));
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    assert.ok(app.includes('validateAuditSnapshot(payload?.audit_items, comp.id)'));
+    assert.ok(app.includes('!validateAuditSnapshot(items, activeCompanyId)'));
   });
 
   await runTest('Intelligence routes share confirmed repository evidence and fail closed', async () => {
