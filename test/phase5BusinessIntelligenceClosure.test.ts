@@ -536,7 +536,7 @@ async function runPhase5AcceptanceTests() {
   assert.ok(fullGrowthResult.availablePillarsCount >= 5, 'Must have at least 5 available verified pillars');
   assert.ok(typeof fullGrowthResult.overall === 'number' && fullGrowthResult.overall >= 70, 'Score reflects strong telemetry');
   assert.strictEqual(fullGrowthResult.breakdown.googleProfile, 100, 'Google profile 100/100');
-  assert.strictEqual(fullGrowthResult.breakdown.website, 100, 'Website & custom domain verified 100/100');
+  assert.strictEqual(fullGrowthResult.breakdown.website, 80, 'Verified domain without an explicit audit resolution scores 80');
   console.log(`  ✅ 3.1 Growth Score: Composite score ${fullGrowthResult.overall}/100 calculated across ${fullGrowthResult.availablePillarsCount} verified pillars.`);
 
   // 3.2 AI Executive Summary with Full Evidence
