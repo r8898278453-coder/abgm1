@@ -2747,12 +2747,12 @@ async function main() {
 
   await runTest('Intelligence routes share confirmed repository evidence and fail closed', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
-    const start = source.indexOf('async function readCompanyIntelligenceEvidence');
+    const start = source.indexOf('function deriveCompanyVerificationEvidence');
     const end = source.indexOf('// Retrieve centralized calculated growth score', start);
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end)
-      .replace('id: string, company: DbCompany', 'id, company')
-      .replace('payload: any', 'payload').replace('d.verified_at!', 'd.verified_at');
+      .replaceAll('id: string, company: DbCompany', 'id, company')
+      .replaceAll(': any[]', '').replaceAll(': any', '').replace('observedAt: string', 'observedAt');
     const dependencies = ['getCompanyDataPayload', 'getCompanyReviews', 'getCompanyPosts', 'getAllLeads',
       'getCustomDomainsByCompany', 'getLatestKeywordObservations', 'getCompanyIntegrations', 'getExternalAdCampaigns', 'getCompanyPublishingRecords'];
     const make = new Function('env', 'const {' + dependencies.join(',') + ',resolveScheduledTimestamp}=env;\n' + code + '\nreturn readCompanyIntelligenceEvidence;');
@@ -2785,18 +2785,53 @@ async function main() {
     assert.equal(confirmed.businessProfile.address, undefined);
     for (const invalid of [
       { ...integration, status: 'unverified' }, { ...integration, company_id: 'foreign' },
-      { ...integration, credentials: {} },
+      { ...integration, credentials: {} }, { ...integration, credentials: { apiKey: ' ' } },
+      { ...integration, last_error: 'verification failed' }, { ...integration, last_tested_at: '9999-01-01' },
+      { ...integration, last_tested_at: 'invalid' },
     ]) {
       const result = await make({ ...env, getCompanyIntegrations: async () => [invalid] })('c1', company);
       assert.equal(result.businessProfile.connectedAccounts.googleBusiness, false);
     }
     for (const invalid of [
       { ...domain, status: 'pending_verification' }, { ...domain, ssl_status: 'expired' },
-      { ...domain, verified_at: null }, { ...domain, verified_at: 'invalid' }, { ...domain, company_id: 'foreign' },
+      { ...domain, verified_at: '9999-01-01' }, { ...domain, verified_at: null }, { ...domain, verified_at: 'invalid' }, { ...domain, company_id: 'foreign' },
     ]) {
       const result = await make({ ...env, getCustomDomainsByCompany: async () => [invalid] })('c1', company);
       assert.equal(result.isDomainVerified, false);
     }
+    await assert.rejects(make(env)('c1', { ...company, id: 'foreign' }), /SCOPE_OR_TIMESTAMP_INVALID/);
+    const auditStart = source.indexOf('async function readCurrentCompanyAudit');
+    const auditEnd = source.indexOf('\nfunction auditResponse', auditStart);
+    const auditCode = source.slice(auditStart,auditEnd).replace('id: string, observedAt: string','id, observedAt')
+      .replace('payload: any','payload').replace('inputs: AuditEngineInputs','inputs').replace(' as any','');
+    const derivation = code.slice(0, code.indexOf('async function readCompanyIntelligenceEvidence'));
+    const names = ['getCompanyById','getCompanyDataPayload','getCompanyReviews','getCompanyPosts','getAllLeads',
+      'getCustomDomainsByCompany','getLatestKeywordObservations','getCompanyIntegrations','resolveScheduledTimestamp',
+      'generateEvidenceBasedAudit','collectAuditResolutionEvidence'];
+    const auditMake = new Function('env', 'const {' + names.join(',') + '}=env;\n' + derivation + auditCode + '\nreturn readCurrentCompanyAudit;');
+    const cutoff = '2026-12-15T00:00:00.000Z';
+    const auditEnv = {
+      ...env, getCompanyById: async () => ({...company, website:'https://tenant.example'}),
+      getCompanyDataPayload: async () => ({business:{id:'old', website:'https://stale.example', connectedAccounts:{googleBusiness:true}}}),
+      getCompanyIntegrations: async () => [{...integration,company_id:'foreign'}],
+      getCustomDomainsByCompany: async () => [{...domain,verified_at:'2026-12-16'}],
+      getCompanyPosts: async () => [{id:'future',company_id:'c1',status:'scheduled',scheduled_date:'future'},
+        {id:'expired',company_id:'c1',status:'scheduled',scheduled_date:'expired'}],
+      resolveScheduledTimestamp: (date: string) => Date.parse(cutoff) + (date === 'future' ? 1000 : -1000),
+      generateEvidenceBasedAudit: (inputs: any) => inputs, collectAuditResolutionEvidence: (inputs: any) => inputs,
+    };
+    const audit = await auditMake(auditEnv)('c1',cutoff);
+    assert.equal(audit.items.businessProfile.id,'c1');
+    assert.equal(audit.items.businessProfile.website,'https://tenant.example');
+    assert.equal(audit.items.googlePlacesVerified,false);
+    assert.equal(audit.items.customDomainVerified,false);
+    assert.deepEqual(audit.items.upcomingScheduledPostIds,['future']);
+    assert.equal(audit.items.overrideTimestamp,cutoff);
+    assert.deepEqual(audit.items,audit.resolution);
+    await assert.rejects(auditMake(auditEnv)('c1','invalid'), /SCOPE_OR_TIMESTAMP_INVALID/);
+    await assert.rejects(auditMake({...auditEnv,getCompanyById:async()=>null})('c1',cutoff), /AUDIT_COMPANY_NOT_FOUND/);
+    await assert.rejects(auditMake({...auditEnv,getCompanyIntegrations:async()=>{throw new Error('read failed')}})('c1',cutoff), /read failed/);
+    assert.equal((source.match(/await readCurrentCompanyAudit\(id, observedAt\)/g)||[]).length,3);
     for (const dependency of dependencies) {
       await assert.rejects(make({ ...env, [dependency]: async () => { throw new Error('read failed'); } })('c1', company), /read failed/);
     }
