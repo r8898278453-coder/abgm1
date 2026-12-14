@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Atomic autonomous execution finalization (acceptance pending)
+
+- Added finalizeAutonomousExecution in server/db.ts (a1a6e53). Locks tenant-scoped claimed action, validates approval/execution and recommendation identity, and commits action outcome, successful recommendation completion and audit event together. Requires confirmed affected-row counts and rolls back on error. Blocked/failed outcomes retain recommendation status.
+- All four execution adapters and unsupported-action handling use canonical finalization (0a54962). A failed or uncertain finalization no longer triggers a second state write; the response explicitly requires reconciliation. Dispatch exceptions are recorded as failed execution with unavailable verification, rather than claiming provider rejection. WhatsApp optional delivery readback cannot undo a committed execution.
+- Permanent regression commits a362cec and dd4de95. Executed 99/99 isolated finalization assertions (63 persistence/static checks plus 36 dynamic engine checks) and 19/19 existing review adapter assertions, using extracted committed source with TypeScript annotations removed and mocked SQL, provider and in-memory dependencies. Total 118/118 assertions; not real end-to-end tests.
+- External provider calls and review/post side effects are not part of the database finalization transaction. An uncertain commit or rollback can leave a claimed action executing and requiring manual reconciliation; no automatic replay or reconciliation worker introduced. Legacy pending/approved recommendation states accepted for successful finalization; rejected/foreign records fail closed. Full imported suites, TypeScript build, real MySQL concurrency, browser and live provider acceptance remain pending.
+- Existing GAP-AUTONOMOUS-GOV, GAP-PHASE3-REAL-EXEC and GAP-AUTONOMOUS-SYNC updated. Original baseline remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Atomic autonomous approval and rejection (acceptance pending)
 
 - Added decideAutonomousAction in server/db.ts (aaf9756). Locks the tenant-scoped action and linked recommendation, verifies the expected pending approval/execution state and matching recommendation identity/type/status, then commits action decision, recommendation status and audit event together. Each write requires exactly one affected row; failure rolls back and releases the connection. In-memory decision performs validation and all writes without an intervening await.
