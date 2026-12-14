@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Growth Score refresh after confirmed mutations (acceptance pending)
+
+- Centralized refreshWorkspaceGrowthScore in App.tsx (210cf97). It checks company and workspace generation before dispatch, invalidates the displayed score while refreshing, reads the canonical score endpoint, and applies only the latest response for the same workspace generation.
+- Wired existing audit, review reply/create/delete, content create/publish/delete/refresh, lead stage/create, keyword scan/refresh/delete and autonomous execution callbacks to refresh server-calculated score. Lead update response additionally checks ID/stage/tenant; keyword callbacks reject a reopened workspace generation.
+- Permanent regression commit 04fbd36. Executed 44/44 isolated assertions using extracted committed TypeScript helper with annotations removed and mocked asynchronous score requests, covering latest-response ordering, workspace change/reopen, unavailable state and mutation-hook source checks. Existing extracted-handler fixtures updated to accept the refresh dependency; full imported suites not run.
+- Scope: no polling, formula changes or new provider operations. Multiple confirmed mutations can issue multiple score reads, with stale results ignored. Settings/domain/integration changes outside these callbacks are not automatically refreshed until a supported trigger or workspace reload. Full TypeScript build, real MySQL, imported test suites, browser and live provider acceptance remain pending.
+- Existing GAP-GROWTH-SCORE, GAP-P2-E2E-SYNC and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Live workspace Growth Score integration (acceptance pending)
 
 - Both existing Growth Score endpoints return canonical companyId (6b0db27). Workspace load now requests the live score rather than displaying persisted payload.growth_score as current; failed or malformed responses return an unavailable score without cached telemetry. The validator checks tenant identity, timestamp agreement, numeric range, six independent core metric count, composite mean/status, legacy content alias and eight diagnostic rows (2ca6b88).
