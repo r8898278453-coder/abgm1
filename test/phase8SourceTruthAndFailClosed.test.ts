@@ -2654,6 +2654,65 @@ async function main() {
     assert.ok(source.includes('No audit results recorded here yet'));
   });
 
+  await runTest('Intelligence routes share confirmed repository evidence and fail closed', async () => {
+    const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('async function readCompanyIntelligenceEvidence');
+    const end = source.indexOf('// Retrieve centralized calculated growth score', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace('id: string, company: DbCompany', 'id, company')
+      .replace('payload: any', 'payload').replace('d.verified_at!', 'd.verified_at');
+    const dependencies = ['getCompanyDataPayload', 'getCompanyReviews', 'getCompanyPosts', 'getAllLeads',
+      'getCustomDomainsByCompany', 'getLatestKeywordObservations', 'getCompanyIntegrations'];
+    const make = new Function('env', 'const {' + dependencies.join(',') + '}=env;\n' + code + '\nreturn readCompanyIntelligenceEvidence;');
+    const company = { id: 'c1', name: 'Tenant', category: 'Services', city: 'Mumbai', phone: '', website: '', google_place_id: 'place1' };
+    const integration = { company_id: 'c1', provider: 'google', status: 'verified', credentials: { apiKey: 'test' } };
+    const domain = { company_id: 'c1', status: 'active', ssl_status: 'active', verified_at: '2026-12-14T00:00:00Z' };
+    const env = Object.fromEntries(dependencies.map(name => [name, async (id: string) => {
+      assert.equal(id, 'c1');
+      if (name === 'getCompanyDataPayload') return { business: { id: 'old', connectedAccounts: { googleBusiness: true } } };
+      if (name === 'getCustomDomainsByCompany') return [domain];
+      if (name === 'getCompanyIntegrations') return [integration];
+      return [];
+    }]));
+    const confirmed = await make(env)('c1', company);
+    assert.equal(confirmed.businessProfile.id, 'c1');
+    assert.equal(confirmed.businessProfile.connectedAccounts.googleBusiness, true);
+    assert.equal(confirmed.isDomainVerified, true);
+    assert.deepEqual(confirmed.activeReviews, []);
+    assert.equal(confirmed.businessProfile.address, undefined);
+    for (const invalid of [
+      { ...integration, status: 'unverified' }, { ...integration, company_id: 'foreign' },
+      { ...integration, credentials: {} },
+    ]) {
+      const result = await make({ ...env, getCompanyIntegrations: async () => [invalid] })('c1', company);
+      assert.equal(result.businessProfile.connectedAccounts.googleBusiness, false);
+    }
+    for (const invalid of [
+      { ...domain, status: 'pending_verification' }, { ...domain, ssl_status: 'expired' },
+      { ...domain, verified_at: null }, { ...domain, verified_at: 'invalid' }, { ...domain, company_id: 'foreign' },
+    ]) {
+      const result = await make({ ...env, getCustomDomainsByCompany: async () => [invalid] })('c1', company);
+      assert.equal(result.isDomainVerified, false);
+    }
+    for (const dependency of dependencies) {
+      await assert.rejects(make({ ...env, [dependency]: async () => { throw new Error('read failed'); } })('c1', company), /read failed/);
+    }
+    for (const route of [
+      "app.get('/api/companies/:id/growth-score',",
+      "app.post('/api/companies/:id/growth-score/recalculate',",
+      "app.get('/api/companies/:id/ai/executive-summary',",
+    ]) {
+      const routeStart = source.indexOf(route);
+      const routeEnd = source.indexOf('\n});', routeStart);
+      assert.ok(routeStart >= 0 && routeEnd > routeStart);
+      const handler = source.slice(routeStart, routeEnd);
+      assert.ok(handler.includes('await readCompanyIntelligenceEvidence(id, company)'));
+      assert.ok(!handler.includes('.catch(() => [])'));
+      assert.ok(handler.includes('res.status(503)'));
+    }
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
