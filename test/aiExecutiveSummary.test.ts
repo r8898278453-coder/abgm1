@@ -66,7 +66,9 @@ const realReviews: ReviewItem[] = [
     sentiment: 'positive',
     topic: 'Quality',
     replied: true,
+    replyStatus: 'GOOGLE_VERIFIED',
     source: 'google',
+    provenanceStatus: 'GOOGLE_VERIFIED',
   },
   {
     id: 'rev-2',
@@ -79,6 +81,7 @@ const realReviews: ReviewItem[] = [
     topic: 'Support',
     replied: false,
     source: 'google',
+    provenanceStatus: 'GOOGLE_VERIFIED',
   },
 ];
 
@@ -123,7 +126,7 @@ const realRankObs: RankObservation[] = [
     longitude: 72.9781,
     gridIndex: 0,
     position: 2,
-    provider: 'places_text_search',
+    provider: 'dataforseo',
     status: 'VERIFIED',
     timestamp: '2026-09-19T00:00:00.000Z',
   },
@@ -155,7 +158,7 @@ const realEvidence = buildStructuredEvidence({
 
 // Check evidence items
 assert.ok(realEvidence.length >= 6, 'Should generate comprehensive structured evidence');
-const revEvidence = realEvidence.find((e) => e.metric === 'Google reviews count');
+const revEvidence = realEvidence.find((e) => e.metric === 'Recorded customer reviews count');
 assert.strictEqual(revEvidence?.value, 2, 'Should capture exact verified reviews count (2)');
 assert.strictEqual(revEvidence?.status, 'VERIFIED', 'Status should be VERIFIED for linked account');
 
@@ -164,7 +167,7 @@ assert.strictEqual(leadEvidence?.value, 1, 'Should capture exact CRM leads count
 assert.strictEqual(leadEvidence?.status, 'VERIFIED');
 
 const prompt = buildEvidenceGroundedPrompt('Aaditech Solution', 'Thane', 'IT Services', realEvidence);
-assert.ok(prompt.includes('"metric": "Google reviews count"'), 'Prompt must contain structured JSON evidence');
+assert.ok(prompt.includes('"metric": "Recorded customer reviews count"'), 'Prompt must contain structured JSON evidence');
 assert.ok(prompt.includes('You must NOT invent'), 'Prompt must contain anti-hallucination guardrails');
 
 const deterministicSummary = generateDeterministicSummary('Aaditech Solution', 'Thane', realEvidence);
@@ -200,7 +203,7 @@ const rankItem = missingEvidence.find((e) => e.metric === 'Local Map Pack rank')
 assert.strictEqual(rankItem?.value, null, 'Rank value must be null when missing');
 assert.strictEqual(rankItem?.status, 'UNAVAILABLE', 'Rank status must be UNAVAILABLE');
 
-const revItem = missingEvidence.find((e) => e.metric === 'Google reviews count');
+const revItem = missingEvidence.find((e) => e.metric === 'Recorded customer reviews count');
 assert.strictEqual(revItem?.value, null, 'Reviews count must be null when missing');
 assert.strictEqual(revItem?.status, 'UNAVAILABLE', 'Reviews status must be UNAVAILABLE');
 
@@ -319,7 +322,7 @@ const conflictingRank = conflictingEvidence.find((e) => e.metric === 'Local Map 
 // Rank with invalid position 0 should be treated as UNAVAILABLE rather than rank #0
 assert.strictEqual(conflictingRank?.status, 'UNAVAILABLE', 'Invalid rank 0 must be treated as UNAVAILABLE');
 
-const conflictingReviewCount = conflictingEvidence.find((e) => e.metric === 'Google reviews count');
+const conflictingReviewCount = conflictingEvidence.find((e) => e.metric === 'Recorded customer reviews count');
 assert.strictEqual(conflictingReviewCount?.value, 2);
 assert.strictEqual(conflictingReviewCount?.status, 'USER_ENTERED', 'Disconnected provider must be USER_ENTERED');
 
