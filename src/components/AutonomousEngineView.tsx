@@ -75,7 +75,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   companyId,
 }) => {
   const [localSettings, setLocalSettings] = useState<ApprovalRules>(propSettings || DEFAULT_SETTINGS);
-  const [actions, setActions] = useState<AutonomousAction[]>(initialActions);
+  const [actions, setActions] = useState<AutonomousAction[]>(initialActions.filter(a => a.company_id === companyId));
   const [recommendations, setRecommendations] = useState<AutonomousRecommendation[]>([]);
   const [auditLogs, setAuditLogs] = useState<AutonomousAuditLog[]>([]);
   const [isRunningCycle, setIsRunningCycle] = useState(false);
@@ -84,6 +84,8 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   const isMounted = useRef(true);
   const refreshGeneration = useRef(0);
   const confirmedRef = useRef(false);
+  const safetyRef = useRef({ paused: true });
+  const switchInFlight = useRef(false);
   const [dataConfirmed, setDataConfirmed] = useState(false);
   const uncertainActions = useRef(new Set<string>());
   const [uncertainIds, setUncertainIds] = useState<string[]>([]);
@@ -133,6 +135,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
       const statusConfirmed = statusData?.success === true && statusData.companyId === companyId &&
         typeof statusData.autopilotEnabled === 'boolean' && typeof statusData.globalEmergencyStop === 'boolean';
       if (statusConfirmed && statusData) {
+        safetyRef.current.paused = statusData.globalEmergencyStop || !statusData.autopilotEnabled;
         if (typeof statusData.autopilotEnabled === 'boolean') {
           setIsAutopilotOn(statusData.autopilotEnabled);
         }
@@ -140,7 +143,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
           setIsEmergencyPaused(statusData.globalEmergencyStop);
         }
       }
-      confirmedRef.current = Boolean(actionReadConfirmed && statusConfirmed);
+      confirmedRef.current = Boolean(actionReadConfirmed && statusConfirmed && !switchInFlight.current);
       setDataConfirmed(confirmedRef.current);
     } catch {
       // Keep existing state on error; execution controls remain disabled.
@@ -154,7 +157,8 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   }, [companyId]);
 
   const handleToggleAutopilot = async () => {
-    if (!companyId || !isMounted.current) return;
+    if (!companyId || !isMounted.current || !confirmedRef.current || switchInFlight.current || actionInFlight.current.size) return;
+    switchInFlight.current = true;
     invalidateConfirmation();
     setIsTogglingAutopilot(true);
     const targetState = !isAutopilotOn;
@@ -185,16 +189,18 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         message: err?.message || 'Network error updating Autopilot state.',
       });
     } finally {
+      switchInFlight.current = false;
       if (isMounted.current) { setIsTogglingAutopilot(false); await fetchAutonomousData(); }
       setTimeout(() => setStatusNotice(null), 5000);
     }
   };
 
   const handleToggleEmergencyStop = async () => {
-    if (!companyId || !isMounted.current) return;
+    if (!companyId || !isMounted.current || switchInFlight.current) return;
+    const targetState = !confirmedRef.current || !isEmergencyPaused;
+    switchInFlight.current = true;
     invalidateConfirmation();
     setIsTogglingEmergency(true);
-    const targetState = !isEmergencyPaused;
     try {
       const data = await apiRequest<{ success: boolean; globalEmergencyStop?: boolean; error?: string }>('/api/autonomous/kill-switch', {
         method: 'POST',
@@ -224,6 +230,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         message: err?.message || 'Network error updating Emergency Stop.',
       });
     } finally {
+      switchInFlight.current = false;
       if (isMounted.current) { setIsTogglingEmergency(false); await fetchAutonomousData(); }
       setTimeout(() => setStatusNotice(null), 5000);
     }
@@ -239,7 +246,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   };
 
   const handleRunCycle = async () => {
-    if (!companyId || !isMounted.current) return;
+    if (!companyId || !isMounted.current || !confirmedRef.current || safetyRef.current.paused || switchInFlight.current || actionInFlight.current.size) return;
     invalidateConfirmation();
     setIsRunningCycle(true);
     try {
@@ -256,7 +263,6 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
           type: 'success',
           message: data.result.message || 'Observation cycle completed successfully.',
         });
-        await fetchAutonomousData();
       } else {
         setStatusNotice({
           type: 'error',
@@ -272,11 +278,11 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   };
 
   const beginAction = (actionId: string, mode: 'decision' | 'execute') => {
-    if (!companyId || !isMounted.current || actionInFlight.current.size > 0) return false;
+    if (!companyId || !isMounted.current || switchInFlight.current || actionInFlight.current.size > 0) return false;
     const action = actions.find(a => a.id === actionId);
     if (!action) return false;
     const controls = getAutonomousActionControls(action, companyId, confirmedRef.current,
-      isEmergencyPaused || !isAutopilotOn, false, uncertainActions.current.has(actionId));
+      safetyRef.current.paused || isEmergencyPaused || !isAutopilotOn, false, uncertainActions.current.has(actionId));
     if (mode === 'decision' ? !controls.canDecide : !controls.canExecute) return false;
     actionInFlight.current.add(actionId);
     invalidateConfirmation();
@@ -383,7 +389,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
 
           <button
             onClick={handleToggleEmergencyStop}
-            disabled={!companyId || !dataConfirmed || isTogglingEmergency || isTogglingAutopilot}
+            disabled={!companyId || isTogglingEmergency || isTogglingAutopilot}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isEmergencyPaused
                 ? 'bg-rose-600 text-white border-rose-600'
@@ -391,13 +397,13 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
             }`}
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            {isEmergencyPaused ? 'Emergency Stop Engaged' : 'Emergency Stop'}
+            {!dataConfirmed ? 'Engage Emergency Stop' : isEmergencyPaused ? 'Emergency Stop Engaged' : 'Emergency Stop'}
           </button>
         </div>
       </div>
 
       <div className="flex items-center justify-between gap-3 text-xs text-slate-600">
-        <span>{dataConfirmed ? 'Action records and safety state confirmed.' : 'Action records or safety state unconfirmed. Controls are disabled.'}</span>
+        <span>{dataConfirmed ? 'Action records and safety state confirmed.' : 'Action records or safety state unconfirmed. Dispatch is disabled; emergency stop remains available.'}</span>
         <button onClick={() => void fetchAutonomousData()} disabled={!companyId || busyActionIds.length > 0 || isTogglingAutopilot || isTogglingEmergency || isRunningCycle}
           className="border rounded-xl px-3 py-2 font-bold">Refresh records</button>
       </div>
