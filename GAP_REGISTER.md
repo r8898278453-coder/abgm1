@@ -1,5 +1,14 @@
 # Gap Register
 
+## Canonical intelligence evidence reads — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | b0bb03d: shared score and summary evidence reader, consistent business profile and active domain criteria | 130/130 isolated assertions passed including repeated identity checks; full build and DB acceptance pending |
+| GAP-P0-TRUTH | b0bb03d, d99fadd: failed reads no longer become empty records; stored Google connection verification and seven read failure regressions | Mocked checks passed; live provider/browser acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Formula internals and legacy rank/competitor evidence selection unchanged. No original task closure claimed.
+
 ## Audit remediation workspace navigation — 2026-12-14 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
