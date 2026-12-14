@@ -464,9 +464,15 @@ async function runPhase5AcceptanceTests() {
   ];
 
   const fullPosts: ContentPost[] = [
-    { id: 'p1', title: 'Case Study', type: 'service', platforms: ['google', 'instagram'], caption: 'AI Architecture', headline: 'AI Case Study', cta: 'Read', hashtags: [], imageUrl: '', status: 'published', scheduledDate: '2026-09-10', timeSlot: '10:00' },
-    { id: 'p2', title: 'Security Brief', type: 'educational', platforms: ['google'], caption: 'Zero Trust', headline: 'Security', cta: 'Learn', hashtags: [], imageUrl: '', status: 'published', scheduledDate: '2026-09-15', timeSlot: '11:00' },
-    { id: 'p3', title: 'Weekly Tip', type: 'educational', platforms: ['google'], caption: 'Tips', headline: 'Weekly', cta: 'Visit', hashtags: [], imageUrl: '', status: 'scheduled', scheduledDate: '2026-10-02', timeSlot: '10:00' },
+    { companyId: 'comp_full_03', id: 'p1', title: 'Case Study', type: 'service', platforms: ['google', 'instagram'], caption: 'AI Architecture', headline: 'AI Case Study', cta: 'Read', hashtags: [], imageUrl: '', status: 'published', scheduledDate: '2026-09-10', timeSlot: '10:00' },
+    { companyId: 'comp_full_03', id: 'p2', title: 'Security Brief', type: 'educational', platforms: ['google'], caption: 'Zero Trust', headline: 'Security', cta: 'Learn', hashtags: [], imageUrl: '', status: 'published', scheduledDate: '2026-09-15', timeSlot: '11:00' },
+    { companyId: 'comp_full_03', id: 'p3', title: 'Weekly Tip', type: 'educational', platforms: ['google'], caption: 'Tips', headline: 'Weekly', cta: 'Visit', hashtags: [], imageUrl: '', status: 'scheduled', scheduledDate: '2026-10-02', timeSlot: '10:00' },
+  ];
+
+  const fullPublishingRecords = [
+    { company_id: 'comp_full_03', post_id: 'p1', platform: 'google', status: 'PUBLISHED', provider_post_id: 'g1', published_at: '2026-09-10T00:00:00Z' },
+    { company_id: 'comp_full_03', post_id: 'p1', platform: 'instagram', status: 'PUBLISHED', provider_post_id: 'i1', published_at: '2026-09-10T00:00:00Z' },
+    { company_id: 'comp_full_03', post_id: 'p2', platform: 'google', status: 'PUBLISHED', provider_post_id: 'g2', published_at: '2026-09-15T00:00:00Z' },
   ];
 
   const fullLeads: any[] = [
@@ -530,6 +536,7 @@ async function runPhase5AcceptanceTests() {
     reviews: fullReviews,
     rankObservations: fullRankObs,
     contentPosts: fullPosts,
+    publishingRecords: fullPublishingRecords, upcomingScheduledPostIds: [],
     leads: fullLeads,
     customDomainVerified: true,
   });
@@ -546,6 +553,7 @@ async function runPhase5AcceptanceTests() {
     businessProfile: fullBusinessProfile,
     reviews: fullReviews,
     posts: fullPosts,
+    publishingRecords: fullPublishingRecords, upcomingScheduledPostIds: [],
     leads: fullLeads,
     rankObservations: fullRankObs,
     customDomainVerified: true,
