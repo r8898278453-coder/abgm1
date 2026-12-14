@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Confirmed content activity — 2026-12-15 IST
+
+Application commits 8b53b80, 50a13cc, 337918a, f9f4d2a; regression/fixture commits d4e432a, 140e4c0, 89fc465, eb14da1, 4d0dcec. Content metrics now require tenant-scoped provider receipts for all destinations of a published post; upcoming schedules use the canonical schedule resolver. 290/290 isolated assertions passed (81 engine, 198 mocked reader, 11 mocked ledger; includes existing and repeated assertions). Full TypeScript build, imported suites, real DB, browser and provider acceptance pending. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Website and campaign metrics — 2026-12-15 IST
 
 Application commits da783bb, 4377e46; test/fixture commits da7fad8, 2b60a7d, bfc4c3a, a766a2b. Website scoring distinguishes configured URL, verified domain and explicit audit resolution. Ad performance uses eligible stored external provider conversions/clicks rather than internal plans. 246/246 isolated assertions passed (88 engine with fixture URL shim, 158 mocked reader); full imported suites, TypeScript build, DB, browser and live provider acceptance pending. GitHub clone failed due to DNS; connector commits succeeded. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
