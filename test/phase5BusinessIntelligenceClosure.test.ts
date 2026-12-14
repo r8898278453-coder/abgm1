@@ -333,6 +333,43 @@ async function runPhase5AcceptanceTests() {
 
 
 
+  // Website configuration and verified domain ownership are distinct resolution evidence.
+  const websiteIssueId = 'aud_website_missing_' + auditTenant;
+  const websiteBaseline = { companyId: auditTenant, overrideTimestamp: firstAuditTime };
+  const websiteTracked = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(websiteBaseline), [], firstAuditTime);
+  const websiteConfigured = { ...websiteBaseline, overrideTimestamp: nextAuditTime,
+    businessProfile: { website: 'https://example.com' } };
+  const websiteEvidence = collectAuditResolutionEvidence(websiteConfigured);
+  assert.equal(websiteEvidence.configuredWebsite, true);
+  assert.equal(websiteEvidence.verifiedDomain, false);
+  const websiteClosed = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(websiteConfigured),
+    websiteTracked, nextAuditTime, undefined, websiteEvidence);
+  const websiteResolved = websiteClosed.find(i => i.id === websiteIssueId);
+  assert.equal(websiteResolved?.status, 'RESOLVED');
+  assert.equal(websiteResolved?.resolved, true);
+  assert.equal(websiteResolved?.resolvedAt, nextAuditTime);
+  assert.ok(websiteResolved?.evidence.includes('not verified'));
+  for (const website of ['javascript:alert(1)', 'https://user:password@example.com', '', 123, null]) {
+    const invalid = { ...websiteConfigured, businessProfile: { website } };
+    const evidence = collectAuditResolutionEvidence(invalid);
+    assert.equal(evidence.configuredWebsite, false);
+    const result = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(invalid), websiteTracked,
+      nextAuditTime, undefined, evidence);
+    assert.equal(result.find(i => i.id === websiteIssueId)?.resolved, false);
+  }
+  const reopenedWebsite = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(websiteBaseline),
+    websiteClosed, finalAuditTime, undefined, collectAuditResolutionEvidence(websiteBaseline));
+  assert.equal(reopenedWebsite.find(i => i.id === websiteIssueId)?.resolved, false);
+  assert.equal(reopenedWebsite.find(i => i.id === websiteIssueId)?.resolvedAt, null);
+  const domainInput = { ...websiteBaseline, customDomainVerified: true };
+  const verifiedDomainAudit = mergeAuditLifecycle(auditTenant, generateEvidenceBasedAudit(domainInput),
+    websiteTracked, nextAuditTime, undefined, collectAuditResolutionEvidence(domainInput));
+  assert.ok(verifiedDomainAudit.find(i => i.id === websiteIssueId)?.evidence.includes('active SSL'));
+  const localFinding = generateEvidenceBasedAudit(websiteBaseline).find(i => i.id === websiteIssueId)!;
+  const foreignFinding = { ...localFinding, id: 'aud_website_missing_other_company' };
+  assert.ok(!mergeAuditLifecycle(auditTenant, [foreignFinding], [], nextAuditTime).length);
+  assert.throws(() => mergeAuditLifecycle(auditTenant, [localFinding, localFinding], [], nextAuditTime), /AUDIT_DUPLICATE_CURRENT_FINDING/);
+
   // 1.4 Revenue Attribution & ROI
   const emptyAttribution = calculateRevenueAttribution({
     companyId: 'comp_empty_01',
