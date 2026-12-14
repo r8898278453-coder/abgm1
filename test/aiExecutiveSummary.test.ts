@@ -166,14 +166,14 @@ assert.strictEqual(revEvidence?.status, 'VERIFIED', 'Status should be VERIFIED f
 
 const leadEvidence = realEvidence.find((e) => e.metric === 'Total CRM leads');
 assert.strictEqual(leadEvidence?.value, 1, 'Should capture exact CRM leads count (1)');
-assert.strictEqual(leadEvidence?.status, 'VERIFIED');
+assert.strictEqual(leadEvidence?.status, 'CALCULATED');
 
 const prompt = buildEvidenceGroundedPrompt('Aaditech Solution', 'Thane', 'IT Services', realEvidence);
 assert.ok(prompt.includes('"metric": "Recorded customer reviews count"'), 'Prompt must contain structured JSON evidence');
 assert.ok(prompt.includes('You must NOT invent'), 'Prompt must contain anti-hallucination guardrails');
 
 const deterministicSummary = generateDeterministicSummary('Aaditech Solution', 'Thane', realEvidence);
-assert.ok(deterministicSummary.headline.includes('1 recorded CRM leads'), 'Headline must strictly use verified leads');
+assert.ok(deterministicSummary.headline.includes('1 recorded CRM leads'), 'Headline must use recorded CRM lead counts');
 assert.ok(deterministicSummary.summary.includes('2 verified reviews'), 'Summary must strictly cite verified reviews');
 assert.ok(deterministicSummary.summary.includes('#2'), 'Summary must cite verified rank #2');
 console.log('  ✅ Test 1 Passed: Real verified evidence correctly grounded without hallucination.\n');
@@ -448,3 +448,46 @@ assert.equal(calculateGrowthIntelligenceScore({ ...contentInput, contentPosts, p
 assert.equal(buildStructuredEvidence({ ...contentInput, posts: contentPosts, publishingRecords: undefined })
   .find(e => e.evidenceId === 'ev_content_published_posts')?.status, 'UNAVAILABLE');
 console.log('Shared publishing evidence regression passed.');
+
+
+// Stage metrics use distinct eligible CRM records, not payment verification.
+const stageProfile = { id: 'crm-c1' };
+const stageRecords = [
+  { id: 'new', company_id: 'crm-c1', stage: 'new' },
+  { id: 'contacted', company_id: 'crm-c1', stage: 'contacted' },
+  { id: 'qualified', company_id: 'crm-c1', stage: 'qualified' },
+  { id: 'opportunity', company_id: 'crm-c1', stage: 'opportunity' },
+  { id: 'quote', company_id: 'crm-c1', stage: 'quotation' },
+  { id: 'proposal', companyId: 'crm-c1', stage: 'proposal' },
+  { id: 'won', company_id: 'crm-c1', stage: 'won' },
+  { id: 'lost', company_id: 'crm-c1', stage: 'lost' },
+  { id: 'foreign', company_id: 'foreign', stage: 'won' },
+  { id: 'conflict', company_id: 'crm-c1', companyId: 'foreign', stage: 'won' },
+  { id: 'duplicate', company_id: 'crm-c1', stage: 'won' },
+  { id: 'duplicate', company_id: 'crm-c1', stage: 'new' },
+  { id: 'invalid', company_id: 'crm-c1', stage: 'paid' },
+  { id: '', company_id: 'crm-c1', stage: 'won' },
+  null,
+];
+const stageInput = { businessProfile: stageProfile, leads: stageRecords, overrideTimestamp: cutoff };
+const stageScore = calculateGrowthIntelligenceScore(stageInput);
+const stageTelemetry = stageScore.telemetry.find(t => t.pillarKey === 'leadConversion');
+assert.equal(stageTelemetry?.inputValues.totalLeads, 8);
+assert.equal(stageTelemetry?.inputValues.qualifiedLeads, 5);
+assert.equal(stageTelemetry?.inputValues.wonLeads, 1);
+assert.equal(stageTelemetry?.inputValues.excludedCount, 7);
+assert.equal(stageTelemetry?.inputValues.qualificationRatePercent, 63);
+assert.equal(stageTelemetry?.inputValues.winRatePercent, 20);
+assert.equal(stageScore.breakdown.leadConversion, 49);
+assert.ok(stageTelemetry?.notes?.includes('does not establish payment'));
+const stageEvidence = buildStructuredEvidence(stageInput);
+assert.equal(stageEvidence.find(e => e.evidenceId === 'ev_leads_total')?.value, 8);
+assert.equal(stageEvidence.find(e => e.evidenceId === 'ev_leads_total')?.status, 'CALCULATED');
+assert.equal(stageEvidence.find(e => e.evidenceId === 'ev_leads_new_inquiries')?.value, 1);
+assert.equal(stageEvidence.find(e => e.evidenceId === 'ev_leads_won_clients')?.value, 1);
+assert.equal(stageEvidence.find(e => e.evidenceId === 'ev_leads_won_clients')?.metric, 'CRM leads marked won');
+const excludedInput = { ...stageInput, leads: stageRecords.slice(8) };
+assert.equal(calculateGrowthIntelligenceScore(excludedInput).breakdown.leadConversion, null);
+assert.equal(buildStructuredEvidence(excludedInput).find(e => e.evidenceId === 'ev_leads_total')?.status, 'UNAVAILABLE');
+assert.equal(buildStructuredEvidence({ ...stageInput, isDemoMode: true }).find(e => e.evidenceId === 'ev_leads_total')?.status, 'DEMO');
+console.log('Shared CRM stage evidence regression passed.');
