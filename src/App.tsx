@@ -494,6 +494,8 @@ export default function App() {
       }
       dirtySettingsRef.current = null;
       setSaveStatus('saved');
+      void refreshWorkspaceGrowthScore(snapshot.companyId, snapshot.generation, activeCompanyIdRef,
+        workspaceLoadGeneration, scoreRefreshGeneration, apiRequest, setGrowthScore);
     }
     return true;
   };
@@ -1273,6 +1275,7 @@ export default function App() {
                       posts={contentPosts}
                       companyId={activeCompanyId || undefined}
                       onUpdateCampaigns={setCampaigns}
+                      onEvidenceChanged={refreshGrowthScore}
                       onAddNewPost={handleAddNewPost}
                       onRefreshPosts={handleRefreshContentPosts}
                       onVerifyPost={(postId) => handlePublishPost(postId, true)}
@@ -1297,8 +1300,9 @@ export default function App() {
 
               {renderedTab === 'website' && (
                 <WebsiteBuilderView
-                  key={activeCompanyId || business.id}
+                  key={`website:${activeCompanyId}:${workspaceLoadGeneration.current}`}
                   business={business}
+                  onEvidenceChanged={refreshGrowthScore}
                 />
               )}
 
@@ -1346,6 +1350,8 @@ export default function App() {
 
               {renderedTab === 'integrations' && (
                 <IntegrationsView
+                  key={`integrations:${activeCompanyId}:${workspaceLoadGeneration.current}`}
+                  onEvidenceChanged={refreshGrowthScore}
                   business={business}
                   companyId={activeCompanyId || undefined}
                   onUpdateBusiness={setBusiness}
