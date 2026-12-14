@@ -2808,7 +2808,7 @@ async function main() {
     const names = ['getCompanyById', 'isGlobalEmergencyStopActive', 'getLatestKeywordObservations',
       'getLatestCompetitorObservations', 'getCompanyReviews', 'getAllLeads',
       'getCompanyExternalAdCampaigns', 'getAutonomousActionsByCompany', 'readRankMetricEvidence',
-      'createAutonomousRecommendation', 'createAutonomousAction', 'normalizeAutonomousRecipient',
+      'createAutonomousRecommendationPair', 'normalizeAutonomousRecipient',
       'isFreshAdEvidence', 'recordAutonomousAuditLog'];
     const make = new Function('env', 'const {' + names.join(',') + '}=env;\n' + code +
       '\nreturn {runAutonomousCycle,hasExistingAutonomousSubject,buildReviewRecommendationEvidence};');
@@ -2824,8 +2824,13 @@ async function main() {
       getAllLeads: async () => [], getCompanyExternalAdCampaigns: async () => [],
       getAutonomousActionsByCompany: async () => actions,
       readRankMetricEvidence: (rows: any[]) => rows.filter(r => r.status === 'VERIFIED'),
-      createAutonomousRecommendation: async (r: any) => ({ ...r, id: 'rec' + r.evidence_ids[0] }),
-      createAutonomousAction: async (a: any) => { actions.push(a); return a; },
+      createAutonomousRecommendationPair: async (r: any) => {
+        const recommendation = { ...r, id: 'rec' + r.evidence_ids[0] };
+        const action = { company_id: r.company_id, action_type: r.action_type, payload: r.action_payload,
+          approval_status: r.approval_requirement === 'auto' ? 'auto_approved' : 'pending_approval' };
+        actions.push(action);
+        return { recommendation, action };
+      },
       normalizeAutonomousRecipient: () => null, isFreshAdEvidence: () => false,
       recordAutonomousAuditLog: async () => {},
     };
@@ -2854,6 +2859,94 @@ async function main() {
     const empty = await make({ ...env, getCompanyReviews: async () => [{ ...review, company_id: 'foreign' }],
       getLatestKeywordObservations: async () => [{ ...rank, status: 'FAILED' }] }).runAutonomousCycle('c1');
     assert.equal(empty.status, 'INSUFFICIENT_EVIDENCE');
+  });
+
+  await runTest('Autonomous recommendation pairs serialize duplicate checks and roll back both writes', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function autonomousRecommendationSubject');
+    const end = source.indexOf('export async function createAutonomousRecommendation(', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('export function ', 'function ')
+      .replace('export async function ', 'async function ')
+      .replaceAll(': string', '').replaceAll(': any[]', '').replaceAll(': any', '')
+      .replace(' | null {', ' {')
+      .replace("input: Omit<DbAutonomousRecommendation, 'id' | 'created_at'>", 'input')
+      .replace(': Promise<{ recommendation: DbAutonomousRecommendation; action: DbAutonomousAction } | null>', '')
+      .replace(': DbAutonomousRecommendation', '').replace(': DbAutonomousAction', '')
+      .replaceAll('<mysql.ResultSetHeader>', '');
+    const names = ['getDbPool', 'crypto', 'assertNotProductionFallback', 'inMemoryCompanies',
+      'inMemoryAutonomousActions', 'inMemoryAutonomousRecommendations'];
+    const make = new Function('env', 'const {' + names.join(',') + '}=env;\n' + code +
+      '\nreturn {createAutonomousRecommendationPair,autonomousRecommendationSubject};');
+    let uuid = 0;
+    const memoryActions: any[] = [];
+    const memoryRecs: any[] = [];
+    const input = { company_id: 'c1', observation: 'Rank observed', evidence_ids: ['r1'],
+      source: 'local_seo', timestamp: '2026-12-14T00:00:00Z', recommended_action: 'Review post',
+      action_type: 'publish_post', action_payload: { keyword: ' Web Design ' },
+      affected_metric: 'rank', confidence: 88, risk: 'low', approval_requirement: 'auto', status: 'pending' };
+    const env = { getDbPool: async () => null, crypto: { randomUUID: () => String(++uuid) },
+      assertNotProductionFallback: () => {}, inMemoryCompanies: [{ id: 'c1', autopilot_enabled: true }, { id: 'c2', autopilot_enabled: true }],
+      inMemoryAutonomousActions: memoryActions, inMemoryAutonomousRecommendations: memoryRecs };
+    const { createAutonomousRecommendationPair: pair, autonomousRecommendationSubject: subject } = make(env);
+    assert.equal(subject('publish_post', { keyword: ' WEB design ' }), 'web design');
+    assert.equal(subject('review_reply', { reviewId: 'R1' }), 'R1');
+    assert.equal(subject('send_whatsapp', { leadId: 'L1' }), 'L1');
+    assert.equal(subject('adjust_campaign', { adCampaignId: 'A1' }), 'A1');
+    assert.equal(subject('unknown', {}), null);
+    const both = await Promise.all([pair(input), pair({ ...input, action_payload: { keyword: 'web design' } })]);
+    assert.equal(both.filter(Boolean).length, 1);
+    assert.equal(memoryActions.length, 1);
+    assert.equal(memoryRecs.length, 1);
+    assert.equal(memoryActions[0].recommendation_id, memoryRecs[0].id);
+    assert.equal(memoryActions[0].approval_status, 'auto_approved');
+    assert.deepEqual(memoryActions[0].source_evidence.evidence_ids, ['r1']);
+    assert.ok(await pair({ ...input, company_id: 'c2' }));
+    assert.equal(await pair({ ...input, company_id: 'missing' }), null);
+    memoryActions[0].approval_status = 'rejected';
+    // The c1 action is the second row after inserting c2.
+    memoryActions.find(a => a.company_id === 'c1').approval_status = 'rejected';
+    assert.ok(await pair(input));
+    await assert.rejects(pair({ ...input, risk: 'high' }), /AUTONOMOUS_APPROVAL_REQUIRED/);
+    for (const mode of ['success', 'old duplicate', 'disabled', 'second write fails', 'first write unconfirmed']) {
+      const events: string[] = [];
+      const connection = {
+        beginTransaction: async () => { events.push('begin'); },
+        query: async (sql: string, params: any[]) => {
+          if (sql.startsWith('SELECT id, autopilot_enabled')) {
+            assert.ok(sql.includes('FOR UPDATE')); assert.deepEqual(params, ['c1']);
+            events.push('tenant lock'); return [[{ id: 'c1', autopilot_enabled: mode !== 'disabled' }]];
+          }
+          if (sql.startsWith('SELECT company_id, action_type')) {
+            assert.ok(sql.includes('FOR UPDATE')); assert.ok(!sql.includes('LIMIT'));
+            assert.deepEqual(params, ['c1', 'publish_post']); events.push('duplicate check');
+            return [mode === 'old duplicate' ? [{ company_id: 'c1', action_type: 'publish_post',
+              approval_status: 'approved', payload: '{"keyword":"WEB DESIGN"}' }] : []];
+          }
+          if (sql.startsWith('INSERT INTO autonomous_recommendations')) {
+            events.push('recommendation insert'); return [{ affectedRows: mode === 'first write unconfirmed' ? 0 : 1 }];
+          }
+          if (sql.startsWith('INSERT INTO autonomous_actions')) {
+            events.push('action insert');
+            if (mode === 'second write fails') throw new Error('insert failed');
+            return [{ affectedRows: 1 }];
+          }
+          throw new Error('Unexpected SQL');
+        },
+        commit: async () => { events.push('commit'); }, rollback: async () => { events.push('rollback'); },
+        release: () => { events.push('release'); },
+      };
+      const dbPair = make({ ...env, getDbPool: async () => ({ getConnection: async () => connection }) }).createAutonomousRecommendationPair;
+      if (mode === 'second write fails') await assert.rejects(dbPair(input), /insert failed/);
+      else if (mode === 'first write unconfirmed') await assert.rejects(dbPair(input), /WRITE_UNCONFIRMED/);
+      else assert.equal(Boolean(await dbPair(input)), mode === 'success');
+      const expected = ['begin', 'tenant lock'];
+      if (mode !== 'disabled') expected.push('duplicate check');
+      if (!['disabled', 'old duplicate'].includes(mode)) expected.push('recommendation insert');
+      if (['success', 'second write fails'].includes(mode)) expected.push('action insert');
+      expected.push(mode === 'success' ? 'commit' : 'rollback', 'release');
+      assert.deepEqual(events, expected);
+    }
   });
 
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
