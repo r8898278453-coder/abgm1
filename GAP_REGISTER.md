@@ -1,5 +1,14 @@
 # Gap Register
 
+## Autonomous recommendation evidence — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUTONOMOUS-GOV | e867a38: review approval provenance, normalized keyword deduplication and existing subject guards | 22/22 isolated mocked assertions passed; concurrency, full suite and provider acceptance pending |
+| GAP-P0-TRUTH | e867a38, 3c9cde6: truthful review/rank evidence wording, invalid rating handling and permanent regression | Isolated checks passed; full application acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Subject guards are snapshot-based, not transactional, and do not implement a repeat cooldown. No original task closure claimed.
+
 ## Confirmed content activity evidence — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
