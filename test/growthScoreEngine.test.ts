@@ -163,7 +163,7 @@ function runTests() {
     assert(res.availablePillarsCount === 6, 'All 6 core pillars must be available');
     assert(res.breakdown.googleProfile === 100, 'Complete Google Profile with all NAP details must score 100');
     assert(res.breakdown.localSeo !== null && res.breakdown.localSeo >= 95, 'Top 1-2 rank grid must score >= 95');
-    assert(res.breakdown.website === 100, 'Connected site with verified domain & clean audit must score 100');
+    assert(res.breakdown.website === 80, 'Verified domain without an explicit audit resolution must score 80');
     assert(res.breakdown.reviews !== null, 'Reviews score must exist');
     assert(res.breakdown.customerEngagement !== null, 'Customer engagement (67% response rate) must exist');
     assert(res.breakdown.content !== null, 'Content score must exist');
@@ -199,6 +199,46 @@ function runTests() {
     assert(leadTelemetry?.inputValues.qualifiedLeads === 2, 'Qualified leads must be recorded in telemetry');
 
     console.log(`  ✅ Test 4 Passed: Lead conversion score computed: ${res.breakdown.leadConversion}/100.\n`);
+  }
+
+  // Website and campaign evidence cannot be fabricated from configuration.
+  {
+    const profile = { id: 'c1', website: 'https://example.com', connectedAccounts: { website: true } };
+    const cutoff = '2026-12-15T00:00:00Z';
+    const base = { businessProfile: profile, overrideTimestamp: cutoff };
+    const siteAudit = { id: 'aud_website_missing_c1', category: 'website', status: 'RESOLVED',
+      resolved: true, timestamp: '2026-12-14T00:00:00Z' };
+    const website = (extra: any) => calculateGrowthIntelligenceScore({ ...base, ...extra });
+    assert.equal(website({}).breakdown.website, 50);
+    assert.equal(website({}).telemetry.find(t => t.pillarKey === 'website')?.status, 'USER_ENTERED');
+    assert.equal(website({}).telemetry.find(t => t.pillarKey === 'website')?.inputValues.unresolvedAuditIssues, null);
+    assert.equal(website({ customDomainVerified: true }).breakdown.website, 80);
+    assert.equal(website({ customDomainVerified: true, auditItems: [siteAudit] }).breakdown.website, 100);
+    for (const invalid of [{ ...siteAudit, status: 'REVERIFYING' }, { ...siteAudit, resolved: false },
+      { ...siteAudit, id: 'aud_website_missing_foreign' }, { ...siteAudit, timestamp: '2027-01-01' }]) {
+      assert.equal(website({ customDomainVerified: true, auditItems: [invalid] }).breakdown.website, 80);
+    }
+    assert.equal(website({ businessProfile: { ...profile, website: 'javascript:alert(1)' } }).breakdown.website, null);
+    assert.equal(website({ businessProfile: { id: 'c1' }, customDomainVerified: true }).breakdown.website, 80);
+    const ad = { company_id: 'c1', provider: 'meta_ads', external_campaign_id: 'a1',
+      status: 'ACTIVE', fetched_at: '2026-12-14T00:00:00Z', conversion_tracking_status: 'ACTIVE',
+      clicks: 100, conversions: 5 };
+    const campaign = (rows: any[]) => calculateGrowthIntelligenceScore({ ...base,
+      campaigns: [{ status: 'active', clicks: 100, leads: 99 }], externalAdCampaigns: rows });
+    assert.equal(campaign([]).breakdown.campaignPerformance, null);
+    assert.equal(campaign([]).telemetry.find(t => t.pillarKey === 'campaignPerformance')?.inputValues.totalClicks, null);
+    assert.equal(campaign([ad]).breakdown.campaignPerformance, 70);
+    assert.equal(campaign([{ ...ad, conversions: 0 }]).breakdown.campaignPerformance, 40);
+    for (const invalid of [{ ...ad, company_id: 'foreign' }, { ...ad, provider: 'mock' }, { ...ad, clicks: 0 },
+      { ...ad, clicks: null }, { ...ad, conversions: null }, { ...ad, conversions: -1 }, { ...ad, status: 'UNKNOWN' },
+      { ...ad, conversion_tracking_status: 'UNAVAILABLE' }, { ...ad, fetched_at: '2027-01-01' }]) {
+      assert.equal(campaign([invalid]).breakdown.campaignPerformance, null);
+    }
+    assert.equal(campaign([ad, ad]).breakdown.campaignPerformance, null);
+    assert.equal(campaign([ad, { ...ad, fetched_at: '2026-12-14T01:00:00Z', conversions: null }]).breakdown.campaignPerformance, null);
+    assert.equal(campaign([ad, { ...ad, fetched_at: '2026-12-14T01:00:00Z', conversions: 10 }]).breakdown.campaignPerformance, 100);
+    assert.equal(campaign([ad, { ...ad, provider: 'google_ads', clicks: 100, conversions: 0 }]).breakdown.campaignPerformance, 55);
+    console.log('  Website and ad evidence regression passed.');
   }
 
   console.log('🎉 ALL UNIT TESTS PASSED SUCCESSFULLY!\n');
