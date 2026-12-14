@@ -1,5 +1,13 @@
 # Implementation State
 
+## 2026-12-15 IST — Shared rank, rating and reply metric evidence (acceptance pending)
+
+- Growth Score now excludes absent, non-numeric and out-of-range ratings from the average, reports rated-review coverage, and leaves the reputation score unavailable when no valid ratings exist. Volume still uses recorded review count. Provider verification is no longer inferred from a connected account; explicit review provenance is required for verified classification. Google reply drafts and local-only statuses no longer count as confirmed replies; manual recorded replies are counted locally (30aa252).
+- Both engines consume shared rank filtering: positive integer position, recognized DataForSEO/SerpApi provider, LIVE/VERIFIED status, valid nonfuture timestamp and matching tenant identity when supplied. Legacy keyword and primary-rank fallback removed from the score; stored rank results are not classified as live retrieval. Address alone no longer earns place-ID points (30aa252, 78f1e72).
+- Executive Summary labels mixed review counts as recorded customer reviews, computes average and high-rating share only over valid ratings, and uses confirmed-reply counts. Deterministic summary distinguishes recorded and verified review counts. Existing verified fixtures corrected (ff0a208, 203af48); permanent cross-engine regression added (3833090).
+- Executed 18/18 isolated assertions against committed engine functions and regression code with TypeScript annotations removed. Full imported suites, TypeScript build, MySQL and browser/live-provider acceptance were not executed. Rank filtering does not establish fresh provider retrieval or complete grid coverage; non-Google provider replies without confirmed status are conservatively excluded. Other growth formulas and AI-generated narrative validation remain unchanged.
+- Existing GAP-GROWTH-SCORE and GAP-P0-TRUTH updated. Original tracker remains 69/93 validated, 24 remaining (10 in progress, 13 planned, 1 blocked); no original task closure claimed.
+
 ## 2026-12-15 IST — Canonical intelligence evidence reads (acceptance pending)
 
 - Growth Score GET, recalculation POST and AI Executive Summary GET now use one repository evidence reader. Rejected reads propagate rather than being replaced with empty lists. Route failures return HTTP 503; score recalculation retains its atomic score-only persistence (b0bb03d).
