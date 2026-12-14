@@ -3125,6 +3125,45 @@ async function main() {
     assert.ok(!execution.includes('recordAutonomousAuditLog('));
     assert.ok(execution.includes('if (finalizationStarted) return unconfirmedFinalization();'));
     assert.ok(execution.includes("code: 'ACTION_FINALIZATION_UNCONFIRMED'"));
+
+    const executable = execution.replace('export async function', 'async function')
+      .replace('actionId: string', 'actionId').replace(/context\?: \{[\s\S]*?\}/, 'context')
+      .replace(': Promise<ExecutionResult>', '').replace('outcome: Parameters<typeof finalizeAutonomousExecution>[1]', 'outcome')
+      .replace('(): ExecutionResult', '()').replace("let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED'", 'let replyStatus')
+      .replace('let googleError: string | null', 'let googleError').replaceAll('err: any', 'err').replace('apiErr: any', 'apiErr');
+    const runEngine = new Function('env', 'const {getAutonomousActionById,getCompanyById,isGlobalEmergencyStopActive,checkActionRateLimit,updateAutonomousAction,dispatchApprovedLeadFollowup,finalizeAutonomousExecution}=env;\n' + executable + '\nreturn executeAutonomousAction;');
+    for (const mode of ['success', 'finalization throws', 'finalization stale', 'provider throws', 'provider blocked', 'readback throws']) {
+      let writes = 0, dispatches = 0, finalizations = 0, reads = 0;
+      let observedOutcome: any;
+      const base = { ...action, action_type: 'send_whatsapp', execution_state: 'idle' };
+      const execute = runEngine({
+        getAutonomousActionById: async () => { if (++reads > 1 && mode === 'readback throws') throw new Error('readback'); return base; },
+        getCompanyById: async () => ({ autopilot_enabled: true }),
+        isGlobalEmergencyStopActive: () => false, checkActionRateLimit: () => true,
+        updateAutonomousAction: async () => { writes++; return { ...base, execution_state: 'executing' }; },
+        dispatchApprovedLeadFollowup: async () => {
+          dispatches++;
+          if (mode === 'provider throws') throw new Error('timeout');
+          if (mode === 'provider blocked') return { status: 'BLOCKED', code: 'NO_PROVIDER', message: 'Not configured' };
+          return { status: 'EXECUTED', providerResponse: { verified: true, messageId: 'p1' } };
+        },
+        finalizeAutonomousExecution: async (_action: any, outcome: any) => {
+          finalizations++; observedOutcome = outcome;
+          if (mode === 'finalization throws') throw new Error('audit write failed');
+          if (mode === 'finalization stale') return null;
+          return { execution_state: outcome.state, verification_state: outcome.verification, provider_response: outcome.providerResponse };
+        },
+      });
+      const result = await execute('a1', { companyId: 'c1', userId: 'u1' });
+      assert.equal(writes, 1);
+      assert.equal(dispatches, 1);
+      assert.equal(finalizations, 1);
+      assert.equal(result.code, mode.startsWith('finalization') ? 'ACTION_FINALIZATION_UNCONFIRMED' :
+        mode === 'provider throws' ? 'PROVIDER_EXECUTION_FAILED' : mode === 'provider blocked' ? 'NO_PROVIDER' : 'EXECUTION_SUCCESS');
+      assert.equal(observedOutcome.state, mode === 'provider throws' ? 'failed' : mode === 'provider blocked' ? 'blocked' : 'executed');
+      assert.equal(result.verificationState, ['success','readback throws'].includes(mode) ? 'verified' : 'unavailable');
+    }
+
   });
 
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
