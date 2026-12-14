@@ -1,5 +1,14 @@
 # Gap Register
 
+## Executive Summary output authority — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-P0-TRUTH | eeb8350, 05da100: server-rendered factual narrative; AI restricted to available evidence-ID selection with deterministic fallback | 65/65 engine and 49/49 mocked route assertions passed; full acceptance pending |
+| GAP-GROWTH-SCORE | 57cc941, ea6e0be: regression coverage for summary evidence presentation and AI failure paths | Isolated checks passed; upstream formula coverage unchanged |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Full imported suites, build, database, browser and live provider acceptance pending. No original task closure claimed.
+
 ## Shared rank, rating and reply metric evidence — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
