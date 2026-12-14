@@ -1,5 +1,15 @@
 # Gap Register
 
+## Audit frontend snapshot integrity — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUDIT-REMEDIATION | 06b718e: strict tenant-scoped audit response and requested-finding status validation | 85/85 combined isolated assertions passed; browser acceptance pending |
+| GAP-P2-E2E-SYNC | 510c029: validate stored workspace snapshots and guarded state updates | Full application acceptance pending |
+| GAP-P0-TRUTH | c6372f3: permanent regression for malformed, contradictory, foreign and duplicate findings | Full imported suites, build and DB/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Malformed or legacy stored audit snapshots are discarded until a fresh scan; no historical migration. No original task closure claimed.
+
 ## Website configuration remediation lifecycle — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
