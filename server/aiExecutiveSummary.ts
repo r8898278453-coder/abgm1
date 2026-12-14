@@ -7,7 +7,7 @@ import {
   CompetitorData,
   GrowthScore,
 } from '../src/types';
-import { readReviewMetricEvidence, readRankMetricEvidence } from './growthScoreEngine';
+import { readReviewMetricEvidence, readRankMetricEvidence, readContentMetricEvidence } from './growthScoreEngine';
 
 export type EvidenceStatus =
   | 'LIVE'
@@ -32,6 +32,8 @@ export interface ExecutiveSummaryInputs {
   businessProfile?: BusinessProfile | any | null;
   reviews?: (ReviewItem | any)[] | null;
   posts?: (ContentPost | any)[] | null;
+  publishingRecords?: any[] | null;
+  upcomingScheduledPostIds?: string[] | null;
   leads?: (LeadItem | any)[] | null;
   rankObservations?: (RankObservation | any)[] | null;
   competitors?: (CompetitorData | any)[] | null;
@@ -227,42 +229,27 @@ export function buildStructuredEvidence(
     });
   }
 
-  // 5. Content Publishing Velocity
-  if (inputs.posts && inputs.posts.length > 0) {
-    const posts = inputs.posts;
-    const publishedPosts = posts.filter((p) => p.status === 'published');
-    const scheduledPosts = posts.filter((p) => p.status === 'scheduled');
-
-    evidence.push({
-      evidenceId: 'ev_content_published_posts',
-      metric: 'Published social & Google posts',
-      value: publishedPosts.length,
-      source: 'Content Studio Database',
-      timestamp,
-      status: isDemo ? 'DEMO' : 'VERIFIED',
-    });
-
-    if (scheduledPosts.length > 0) {
-      evidence.push({
-        evidenceId: 'ev_content_scheduled_posts',
-        metric: 'Scheduled posts awaiting dispatch',
-        value: scheduledPosts.length,
-        source: 'Content Studio Scheduler',
-        timestamp,
-        status: isDemo ? 'DEMO' : 'VERIFIED',
-      });
-    }
-  } else {
-    evidence.push({
-      evidenceId: 'ev_content_published_posts',
-      metric: 'Published social & Google posts',
-      value: null,
-      source: 'Content Studio Database',
-      timestamp,
-      status: 'UNAVAILABLE',
-      notes: 'No content posts initialized or recorded',
-    });
-  }
+  // 5. Confirmed content publishing and planned future schedules
+  const content = readContentMetricEvidence(inputs.posts || [], inputs.publishingRecords,
+    inputs.upcomingScheduledPostIds, profile?.id, timestamp);
+  evidence.push({
+    evidenceId: 'ev_content_published_posts',
+    metric: 'Confirmed published posts',
+    value: content.publishedCount,
+    source: 'Tenant publishing receipt ledger',
+    timestamp,
+    status: content.publishedCount === null ? 'UNAVAILABLE' : isDemo ? 'DEMO' : 'CALCULATED',
+    notes: 'Counts distinct posts with receipts for every selected destination; excludes unconfirmed publishing.',
+  });
+  evidence.push({
+    evidenceId: 'ev_content_scheduled_posts',
+    metric: 'Upcoming scheduled posts',
+    value: content.scheduledCount,
+    source: 'Content Studio Scheduler',
+    timestamp,
+    status: content.scheduledCount === null ? 'UNAVAILABLE' : isDemo ? 'DEMO' : 'CALCULATED',
+    notes: 'Planned future dispatches only; not delivered posts.',
+  });
 
   // 6. Growth Intelligence Score
   const growthScore = inputs.growthScore;
