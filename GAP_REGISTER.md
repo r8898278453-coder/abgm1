@@ -1,5 +1,14 @@
 # Gap Register
 
+## Shared rank, rating and reply metric evidence — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | 30aa252, 78f1e72: shared rank/rating/reply filtering and removal of legacy rank fallback | 18/18 isolated assertions passed; full imported suite and build pending |
+| GAP-P0-TRUTH | ff0a208, 203af48, 3833090: verified fixtures and permanent regression for null ratings, unverified rankings, reply status and review provenance | Isolated committed-engine checks passed; real DB/browser/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. Stored rank observations are not fresh provider retrieval; other formulas and AI narrative validation unchanged. No original task closure claimed.
+
 ## Canonical intelligence evidence reads — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
