@@ -52,6 +52,7 @@ import {
   updateContentDraft,
   deleteContentPost,
   getPublishingRecordsByPostId,
+  getCompanyPublishingRecords,
   getGoogleProfileCache,
   saveGoogleProfileCache,
   syncGoogleReviewsToDatabase,
@@ -934,9 +935,9 @@ app.put('/api/companies/:id/data', async (req, res) => {
 
 // Canonical intelligence evidence: read failures must not masquerade as empty records.
 async function readCompanyIntelligenceEvidence(id: string, company: DbCompany) {
-  const [rawPayload, activeReviews, activePosts, activeLeads, domains, latestObs, integrations, externalAdCampaigns] = await Promise.all([
+  const [rawPayload, activeReviews, activePosts, activeLeads, domains, latestObs, integrations, externalAdCampaigns, publishingRecords] = await Promise.all([
     getCompanyDataPayload(id), getCompanyReviews(id), getCompanyPosts(id), getAllLeads(id),
-    getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id), getExternalAdCampaigns(id),
+    getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id), getExternalAdCampaigns(id), getCompanyPublishingRecords(id),
   ]);
   const payload: any = rawPayload || {};
   const googlePlacesVerified = Boolean(company.google_place_id && integrations.some(i =>
@@ -951,7 +952,14 @@ async function readCompanyIntelligenceEvidence(id: string, company: DbCompany) {
     website: company.website || payload.business?.website || '',
     connectedAccounts: { ...(payload.business?.connectedAccounts || {}), googleBusiness: googlePlacesVerified },
   };
-  return { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns };
+  const observedAt = new Date().toISOString();
+  const upcomingScheduledPostIds = activePosts.filter(post => {
+    if (post.company_id !== id || post.status !== 'scheduled') return false;
+    const timestamp = resolveScheduledTimestamp(post.scheduled_date, post.scheduled_time, post.time_slot);
+    return timestamp !== null && timestamp >= Date.parse(observedAt);
+  }).map(post => post.id);
+  return { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified,
+    externalAdCampaigns, publishingRecords, upcomingScheduledPostIds, observedAt };
 }
 
 // Retrieve centralized calculated growth score with full formula telemetry and data classification
@@ -975,7 +983,8 @@ app.get('/api/companies/:id/growth-score', async (req, res) => {
       return;
     }
 
-    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns } =
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified,
+      externalAdCampaigns, publishingRecords, upcomingScheduledPostIds, observedAt } =
       await readCompanyIntelligenceEvidence(id, company);
 
     const result = calculateGrowthIntelligenceScore({
@@ -984,6 +993,7 @@ app.get('/api/companies/:id/growth-score', async (req, res) => {
       rankObservations: latestObs as any,
       keywordRanks: payload.keywords || [],
       contentPosts: activePosts,
+      publishingRecords, upcomingScheduledPostIds, overrideTimestamp: observedAt,
       leads: activeLeads,
       campaigns: payload.campaigns || [],
       externalAdCampaigns,
@@ -1031,7 +1041,8 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
       return;
     }
 
-    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns } =
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified,
+      externalAdCampaigns, publishingRecords, upcomingScheduledPostIds, observedAt } =
       await readCompanyIntelligenceEvidence(id, company);
 
     const result = calculateGrowthIntelligenceScore({
@@ -1040,6 +1051,7 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
       rankObservations: latestObs as any,
       keywordRanks: payload.keywords || [],
       contentPosts: activePosts,
+      publishingRecords, upcomingScheduledPostIds, overrideTimestamp: observedAt,
       leads: activeLeads,
       campaigns: payload.campaigns || [],
       externalAdCampaigns,
@@ -1091,7 +1103,8 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       return;
     }
 
-    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified, externalAdCampaigns } =
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified,
+      externalAdCampaigns, publishingRecords, upcomingScheduledPostIds, observedAt } =
       await readCompanyIntelligenceEvidence(id, company);
     const latestCompetitors = await getLatestCompetitorObservations(id);
 
@@ -1101,6 +1114,7 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       rankObservations: latestObs as any,
       keywordRanks: payload.keywords || [],
       contentPosts: activePosts,
+      publishingRecords, upcomingScheduledPostIds, overrideTimestamp: observedAt,
       leads: activeLeads,
       campaigns: payload.campaigns || [],
       externalAdCampaigns,
@@ -1115,6 +1129,7 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       businessProfile,
       reviews: activeReviews,
       posts: activePosts,
+      publishingRecords, upcomingScheduledPostIds, overrideTimestamp: observedAt,
       leads: activeLeads,
       rankObservations: latestObs,
       competitors: payload.competitors || latestCompetitors,
