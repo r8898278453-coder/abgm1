@@ -234,7 +234,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
       {auditError && <p role="alert" className="text-sm text-rose-700 bg-rose-50 rounded-xl p-3">{auditError}</p>}
       {auditNotice && <p role="status" className="text-sm text-slate-700 bg-slate-50 rounded-xl p-3">{auditNotice}</p>}
 
-      {/* Growth Score & 7-Pillar Breakdown in Bento Grid */}
+      {/* Growth Score & Core Metric Breakdown in Bento Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Dark Bento Tile for Composite Score */}
         <div className="lg:col-span-4 bg-slate-900 rounded-3xl p-6 shadow-xl text-white flex flex-col justify-between">
@@ -256,11 +256,11 @@ export const AuditView: React.FC<AuditViewProps> = ({
 
             {isUnavailable ? (
               <div className="text-xs font-semibold text-amber-400 mt-2 flex items-center gap-1.5">
-                <Info className="w-3.5 h-3.5" /> Insufficient Verified Signals
+                <Info className="w-3.5 h-3.5" /> Insufficient Recorded Signals
               </div>
             ) : isIncomplete ? (
               <div className="text-xs font-semibold text-sky-400 mt-2 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" /> Partial Verified Signals
+                <Sparkles className="w-3.5 h-3.5" /> Partial Recorded Signals
               </div>
             ) : (
               <div className="text-xs font-semibold text-emerald-400 mt-2 flex items-center gap-1.5">
@@ -272,13 +272,13 @@ export const AuditView: React.FC<AuditViewProps> = ({
               {isUnavailable
                 ? (growthScore.insufficientDataReason || 'No verified marketing signals available yet. Connect Google Business, website, or log reviews to compute score.')
                 : isIncomplete
-                ? (growthScore.insufficientDataReason || 'Score calculated from available pillars. Connect remaining channels for complete 7-pillar telemetry.')
+                ? (growthScore.insufficientDataReason || 'Score calculated from available pillars. Connect remaining channels for the remaining core metrics.')
                 : 'Score calculated from deterministic evidence across Google Business NAP consistency, 3x3 local SEO ranking, review volume, and reply engagement.'}
             </p>
           </div>
 
           <div className="pt-4 mt-6 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-            <span>Engine: Deterministic 7-Pillar</span>
+            <span>Engine: Six core metrics</span>
             {growthScore.telemetry && growthScore.telemetry.length > 0 ? (
               <button
                 onClick={() => setShowTelemetryModal(true)}
@@ -292,11 +292,11 @@ export const AuditView: React.FC<AuditViewProps> = ({
           </div>
         </div>
 
-        {/* Right: White Bento Tile for 7-Pillars */}
+        {/* Right: White Bento Tile for core metrics */}
         <div className="lg:col-span-8 bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-3">
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Performance Breakdown Across 7 Pillars
+              Six Core Metrics & Additional Diagnostics
             </h3>
             <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-full">
               Automated Diagnostics
@@ -308,10 +308,12 @@ export const AuditView: React.FC<AuditViewProps> = ({
               { label: 'Google Profile', score: growthScore.breakdown.googleProfile, color: 'bg-indigo-600' },
               { label: 'Local SEO & Map Pack', score: growthScore.breakdown.localSeo, color: 'bg-indigo-500' },
               { label: 'Reviews & Reputation', score: growthScore.breakdown.reviews, color: 'bg-emerald-600' },
-              { label: 'Social Media Activity', score: growthScore.breakdown.socialMedia, color: 'bg-purple-600' },
+              
               { label: 'Content Consistency', score: growthScore.breakdown.content, color: 'bg-amber-500' },
               { label: 'Website Experience', score: growthScore.breakdown.website, color: 'bg-cyan-600' },
               { label: 'Customer Engagement', score: growthScore.breakdown.customerEngagement, color: 'bg-teal-600' },
+              { label: 'Lead Conversion (diagnostic)', score: growthScore.breakdown.leadConversion, color: 'bg-slate-500' },
+              { label: 'Campaign Performance (diagnostic)', score: growthScore.breakdown.campaignPerformance, color: 'bg-slate-500' },
             ].map((pillar) => (
               <div key={pillar.label} className="space-y-1">
                 <div className="flex justify-between text-xs font-medium">
