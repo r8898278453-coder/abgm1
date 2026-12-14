@@ -1,5 +1,9 @@
 # AI Agent State
 
+## Active continuation checkpoint — Audit subject integrity — 2026-12-15 IST
+
+Application commit ba59db3; regression commit 33ef4e0. Audit generation and resolution use unique tenant-compatible subjects, source-aware review replies, valid website URLs and cutoff-bounded rank/rating improvement evidence. 69/69 combined isolated assertions passed (fixture URL parser; extracted TypeScript logic). Full build, imported suites, DB, browser and provider acceptance pending. No automatic historical repair or fresh provider verification. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
+
 ## Active continuation checkpoint — Shared audit and intelligence verification — 2026-12-15 IST
 
 Application commit 4461775; regression commit c20ec3e. Shared tenant profile, Places integration, domain and schedule verification now used by audit and intelligence readers; audit routes preserve their observation cutoff. 273/273 combined isolated assertions passed (mocked reads/scheduler, repeated identity assertions included). Full build, imported suites, DB, browser and provider acceptance pending. Stored verification only; legacy verified integration status without last_tested_at supported. Original baseline remains 69/93. See IMPLEMENTATION_STATE.md and GAP_REGISTER.md.
