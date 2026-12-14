@@ -6007,6 +6007,7 @@ app.get('/api/autonomous/status', async (req, res) => {
     }
     const companyId = resolved.companyId;
     const company = await getCompanyById(companyId);
+    if (!company) { res.status(404).json({ success: false, error: 'Company workspace not found' }); return; }
 
     const actions = await getAutonomousActionsByCompany(companyId);
     const recommendations = await getAutonomousRecommendationsByCompany(companyId);
@@ -6015,9 +6016,9 @@ app.get('/api/autonomous/status', async (req, res) => {
     res.json({
       success: true,
       companyId,
-      autopilotEnabled: company ? Boolean(company.autopilot_enabled) : true,
+      autopilotEnabled: Boolean(company.autopilot_enabled),
       globalEmergencyStop: isGlobalEmergencyStopActive(),
-      activeKillSwitch: isGlobalEmergencyStopActive() || (company ? !company.autopilot_enabled : false),
+      activeKillSwitch: isGlobalEmergencyStopActive() || !company.autopilot_enabled,
       totalRecommendations: recommendations.length,
       totalActions: actions.length,
       pendingApprovals,
@@ -6281,9 +6282,11 @@ app.post('/api/autonomous/actions/:id/execute', async (req, res) => {
       actor: user.email || user.full_name || user.id,
     });
 
-    const httpStatus = executionResult.status === 'EXECUTED' ? 200 : 400;
+    const httpStatus = executionResult.status === 'EXECUTED' ? 200 :
+      executionResult.code === 'ACTION_FINALIZATION_UNCONFIRMED' ? 503 : 400;
     res.status(httpStatus).json({
       success: executionResult.status === 'EXECUTED',
+      ...(executionResult.status !== 'EXECUTED' ? { error: executionResult.message } : {}),
       result: executionResult,
     });
   } catch (err: any) {
