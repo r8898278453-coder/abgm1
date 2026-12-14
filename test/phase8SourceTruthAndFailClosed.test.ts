@@ -2761,6 +2761,36 @@ async function main() {
     }
   });
 
+  await runTest('Publishing ledger reads are tenant scoped and never conceal query failures', async () => {
+    const source = readFileSync(new URL('../server/db.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export async function getCompanyPublishingRecords');
+    const end = source.indexOf('export async function getPublishingRecordsByPostId', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replace('export async function', 'async function')
+      .replace('companyId: string', 'companyId').replace(': Promise<DbPublishingRecord[]>', '')
+      .replaceAll(': any', '');
+    const make = new Function('env', 'const {getDbPool,handleDbError,assertNotProductionFallback,inMemoryPublishingRecords}=env;\n' + code + '\nreturn getCompanyPublishingRecords;');
+    const row = { company_id: 'c1', post_id: 'p1', published_at: '2026-12-14T00:00:00Z' };
+    const env = {
+      getDbPool: async () => ({ query: async (sql: string, params: string[]) => {
+        assert.ok(sql.includes('WHERE company_id = ?'));
+        assert.deepEqual(params, ['c1']);
+        return [[row]];
+      } }),
+      handleDbError: () => {}, assertNotProductionFallback: () => {},
+      inMemoryPublishingRecords: [row, { ...row, company_id: 'foreign' }],
+    };
+    const result = await make(env)('c1');
+    assert.equal(result.length, 1);
+    assert.equal(result[0].published_at, '2026-12-14T00:00:00.000Z');
+    assert.equal(result[0].created_at, null);
+    assert.deepEqual(await make({ ...env, getDbPool: async () => null })('c1'), [row]);
+    await assert.rejects(make(env)(''), /PUBLISHING_COMPANY_REQUIRED/);
+    await assert.rejects(make({ ...env, getDbPool: async () => ({ query: async () => { throw new Error('read failed'); } }) })('c1'), /read failed/);
+    await assert.rejects(make({ ...env, getDbPool: async () => ({ query: async () => [null] }) })('c1'), /INVALID_PUBLISHING_RECORD_QUERY/);
+    await assert.rejects(make({ ...env, getDbPool: async () => null, assertNotProductionFallback: () => { throw new Error('production fallback blocked'); } })('c1'), /production fallback blocked/);
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
