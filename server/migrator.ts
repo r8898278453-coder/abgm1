@@ -141,6 +141,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '013_whatsapp_delivery_receipts': crypto.createHash('sha256').update('013_whatsapp_delivery_receipts:scoped-hash:status-rank:provider-timestamp:v1').digest('hex'),
   '014_autonomous_whatsapp_dispatch_claims': crypto.createHash('sha256').update('014_autonomous_whatsapp_dispatch_claims:company-lead-primary:action:v1').digest('hex'),
   '015_whatsapp_service_windows': crypto.createHash('sha256').update('015_whatsapp_service_windows:tenant-sender-recipient:inbound-lead:sticky-opt-out:v1').digest('hex'),
+  '016_review_evidence_columns': crypto.createHash('sha256').update('016_review_evidence_columns:nullable-date:provider-id:retrieved-at:provenance:reply-status:v1').digest('hex'),
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -170,6 +171,30 @@ export const KNOWN_VALID_MIGRATION_CHECKSUMS: Record<string, string[]> = {
     '6a445a38b235253f8d638f7887ee2770a9d228b78273396264e96071e332deff',
   ],
 };
+
+// Existing rows are retained. Unknown historical provenance is not upgraded by migration.
+export function planReviewEvidenceColumns(rows: any[]): string[] {
+  const expected = { date: 64, reply_status: 32, external_review_id: 128, retrieved_at: 64, provenance_status: 32 };
+  const statements: string[] = [];
+  for (const [name, length] of Object.entries(expected)) {
+    const matches = rows.filter(row => row.COLUMN_NAME === name);
+    if (!matches.length) {
+      if (name === 'date') throw new Error('REVIEW_DATE_COLUMN_MISSING');
+      statements.push(`ALTER TABLE reviews ADD COLUMN ${name} VARCHAR(${length}) DEFAULT NULL`);
+      continue;
+    }
+    const row = matches[0];
+    if (matches.length !== 1 || row.DATA_TYPE !== 'varchar' ||
+        !Number.isFinite(Number(row.CHARACTER_MAXIMUM_LENGTH)) || Number(row.CHARACTER_MAXIMUM_LENGTH) < length) {
+      throw new Error(`REVIEW_EVIDENCE_COLUMN_INVALID:${name}`);
+    }
+    if (row.IS_NULLABLE !== 'YES') {
+      if (row.IS_NULLABLE !== 'NO') throw new Error(`REVIEW_EVIDENCE_COLUMN_INVALID:${name}`);
+      statements.push(`ALTER TABLE reviews MODIFY COLUMN ${name} VARCHAR(${Number(row.CHARACTER_MAXIMUM_LENGTH)}) DEFAULT NULL`);
+    }
+  }
+  return statements;
+}
 
 // Definition of Canonical Versioned Migrations
 export const MIGRATIONS: MigrationDefinition[] = [
@@ -885,6 +910,16 @@ export const MIGRATIONS: MigrationDefinition[] = [
       `);
     },
   },
+  {
+    name: '016_review_evidence_columns',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['016_review_evidence_columns'],
+    up: async (db) => {
+      const [rows]: any = await db.query("SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND COLUMN_NAME IN ('date', 'reply_status', 'external_review_id', 'retrieved_at', 'provenance_status')");
+      for (const statement of planReviewEvidenceColumns(rows)) await db.query(statement);
+      const [confirmed]: any = await db.query("SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND COLUMN_NAME IN ('date', 'reply_status', 'external_review_id', 'retrieved_at', 'provenance_status')");
+      if (planReviewEvidenceColumns(confirmed).length) throw new Error('REVIEW_EVIDENCE_SCHEMA_NOT_CONFIRMED');
+    },
+  },
 ];
 
 /**
@@ -1268,6 +1303,12 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
         }
       }
       if (existingTableSet.has('reviews')) {
+        const [reviewColumns]: any = await conn.query("SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND COLUMN_NAME IN ('date', 'reply_status', 'external_review_id', 'retrieved_at', 'provenance_status')");
+        try {
+          if (planReviewEvidenceColumns(reviewColumns).length) missingColumns.push('reviews.evidence_columns');
+        } catch {
+          missingColumns.push('reviews.evidence_columns');
+        }
         const [sourceIndexes]: any = await conn.query(
           "SELECT INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND INDEX_NAME IN ('idx_review_source', 'idx_rev_source')"
         );

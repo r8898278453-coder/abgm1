@@ -1,6 +1,7 @@
 import { strict as assert } from 'assert';
 import {
   MIGRATIONS,
+  planReviewEvidenceColumns,
   CANONICAL_REQUIRED_TABLES,
   CANONICAL_EXPECTED_INDEXES,
   CANONICAL_EXPECTED_CONSTRAINTS,
@@ -44,6 +45,7 @@ class MockMySqlConnection {
   public legacyDomainHost = false;
   public reviewSourceIndex: Array<{ INDEX_NAME: string; COLUMN_NAME: string; SEQ_IN_INDEX: number; SUB_PART: number | null }> = [];
   public queueIndexPrefix: number | null = null;
+  public reviewColumns = [{ COLUMN_NAME: 'date', DATA_TYPE: 'varchar', CHARACTER_MAXIMUM_LENGTH: 64, IS_NULLABLE: 'NO' }];
 
   async query(sql: string, params: any[] = []): Promise<[any[], any[]]> {
     if (this.failQueries) {
@@ -123,6 +125,14 @@ class MockMySqlConnection {
       return [tableRows, []];
     }
 
+    if (cleanSql.includes("TABLE_NAME = 'reviews'") && cleanSql.includes('INFORMATION_SCHEMA.COLUMNS')) return [this.reviewColumns, []];
+    const reviewAlter = cleanSql.match(/^ALTER TABLE reviews (ADD|MODIFY) COLUMN (\w+) VARCHAR\((\d+)\) DEFAULT NULL$/);
+    if (reviewAlter) {
+      const column = { COLUMN_NAME: reviewAlter[2], DATA_TYPE: 'varchar', CHARACTER_MAXIMUM_LENGTH: Number(reviewAlter[3]), IS_NULLABLE: 'YES' };
+      this.reviewColumns = this.reviewColumns.filter(row => row.COLUMN_NAME !== column.COLUMN_NAME);
+      this.reviewColumns.push(column);
+      return [[], []];
+    }
     if (cleanSql.includes("TABLE_NAME = 'invoices'") && cleanSql.includes("COLUMN_NAME = 'lead_id'") && cleanSql.includes('INFORMATION_SCHEMA.COLUMNS')) {
       return [this.invoiceLeadColumn ? [{ COLUMN_NAME: 'lead_id', ...this.invoiceLeadColumn }] : [], []];
     }
@@ -579,3 +589,17 @@ runAllTests().catch((err) => {
   console.error('Test run failed:', err);
   process.exit(1);
 });
+
+// Review evidence schema changes are additive or nullable-only, and idempotent.
+{
+  const col = (name: string, length: number, nullable = 'YES') => ({ COLUMN_NAME: name, DATA_TYPE: 'varchar', CHARACTER_MAXIMUM_LENGTH: length, IS_NULLABLE: nullable });
+  const legacy = [col('date', 64, 'NO')];
+  assert.strictEqual(planReviewEvidenceColumns(legacy).length, 5);
+  assert.ok(planReviewEvidenceColumns(legacy).includes('ALTER TABLE reviews MODIFY COLUMN date VARCHAR(64) DEFAULT NULL'));
+  const current = [col('date',64),col('reply_status',32),col('external_review_id',128),col('retrieved_at',64),col('provenance_status',32)];
+  assert.deepStrictEqual(planReviewEvidenceColumns(current), []);
+  assert.throws(() => planReviewEvidenceColumns([]), /DATE_COLUMN_MISSING/);
+  assert.throws(() => planReviewEvidenceColumns([col('date',32)]), /COLUMN_INVALID/);
+  assert.throws(() => planReviewEvidenceColumns([...current,col('date',64)]), /COLUMN_INVALID/);
+  assert.ok(planReviewEvidenceColumns([col('date',100,'NO')])[0].includes('VARCHAR(100)'));
+}

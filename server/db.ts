@@ -956,7 +956,7 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           company_id VARCHAR(64) DEFAULT NULL,
           author VARCHAR(255) NOT NULL,
           rating INT DEFAULT NULL,
-          date VARCHAR(64) NOT NULL,
+          date VARCHAR(64) DEFAULT NULL,
           relative_time VARCHAR(64),
           content TEXT NOT NULL,
           sentiment VARCHAR(32) DEFAULT NULL,
@@ -966,6 +966,10 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           reply_text TEXT,
           reply_date VARCHAR(64),
           source VARCHAR(64) DEFAULT 'manual',
+          reply_status VARCHAR(32) DEFAULT NULL,
+          external_review_id VARCHAR(128) DEFAULT NULL,
+          retrieved_at VARCHAR(64) DEFAULT NULL,
+          provenance_status VARCHAR(32) DEFAULT NULL,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           INDEX idx_company_review (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -2526,7 +2530,7 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
     reply_text: review.reply_text || undefined,
     reply_date: review.reply_date || undefined,
     source: review.source || 'manual',
-    provenance_status: (review as any).provenance_status || (review.source === 'google' ? 'GOOGLE_VERIFIED' : review.source === 'facebook' ? 'FACEBOOK_VERIFIED' : 'USER_ENTERED'),
+    provenance_status: review.provenance_status || 'USER_ENTERED',
     created_at: new Date().toISOString(),
   };
 
@@ -2534,8 +2538,8 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
     const db = await getDbPool();
     if (db) {
       await db.query(
-        `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, reply_text, reply_date, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, reply_text, reply_date, source, provenance_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           newReview.id,
           newReview.company_id || null,
@@ -2551,6 +2555,7 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
           newReview.reply_text || null,
           newReview.reply_date || null,
           newReview.source,
+          newReview.provenance_status,
         ]
       );
       return newReview;
@@ -2637,17 +2642,21 @@ export async function persistGoogleReviewBatch(connection: mysql.PoolConnection,
     }
     for (const review of reviews) {
       if (review.company_id !== companyId || review.source !== 'google') throw new Error('GOOGLE_REVIEW_TENANT_MISMATCH');
-      const [existing] = await connection.query(
-        'SELECT id FROM reviews WHERE company_id = ? AND source = ? AND author = ? AND content = ? AND date <=> ? AND rating <=> ? LIMIT 1 FOR UPDATE',
-        [companyId, 'google', review.author, review.content, review.date, review.rating]
-      );
+      const [existing] = review.external_review_id
+        ? await connection.query(
+          'SELECT id FROM reviews WHERE company_id = ? AND source = ? AND BINARY external_review_id = BINARY ? LIMIT 1 FOR UPDATE',
+          [companyId, 'google', review.external_review_id])
+        : await connection.query(
+          'SELECT id FROM reviews WHERE company_id = ? AND source = ? AND external_review_id IS NULL AND author = ? AND content = ? AND date <=> ? AND rating <=> ? LIMIT 1 FOR UPDATE',
+          [companyId, 'google', review.author, review.content, review.date, review.rating]);
       if (!Array.isArray(existing)) throw new Error('GOOGLE_REVIEW_LOOKUP_NOT_CONFIRMED');
       if (existing.length > 0) continue;
       const [write] = await connection.query<mysql.ResultSetHeader>(
-        `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO reviews (id, company_id, author, rating, date, relative_time, content, sentiment, topic, is_operational_issue, replied, source, external_review_id, retrieved_at, provenance_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [review.id, companyId, review.author, review.rating, review.date, review.relative_time,
-          review.content, review.sentiment, review.topic, review.is_operational_issue ? 1 : 0, 0, 'google']
+          review.content, review.sentiment, review.topic, review.is_operational_issue ? 1 : 0, 0, 'google',
+          review.external_review_id || null, review.retrieved_at || null, 'GOOGLE_VERIFIED']
       );
       if (write.affectedRows !== 1) throw new Error('GOOGLE_REVIEW_WRITE_NOT_CONFIRMED');
       insertedCount++;
@@ -2676,7 +2685,8 @@ export async function syncGoogleReviewsToDatabase(companyId: string, googleRevie
     if (!content && rating === null) continue;
     const sentiment = rating === null ? null : rating >= 4 ? 'positive' : rating === 3 ? 'neutral' : 'negative';
     const date = gr.time ? new Date(gr.time * 1000).toISOString().split('T')[0] : null;
-    const externalReviewId = gr.review_id || gr.name || (gr.time ? `gmb_${author}_${gr.time}` : null);
+    const suppliedId = gr.review_id || gr.name;
+    const externalReviewId = typeof suppliedId === 'string' && suppliedId.trim() && suppliedId.length <= 128 ? suppliedId : null;
     candidates.push({
       id: `rev_gmb_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`,
       company_id: companyId, author, rating, date, relative_time: gr.relative_time_description || null,
@@ -2700,7 +2710,8 @@ export async function syncGoogleReviewsToDatabase(companyId: string, googleRevie
   // No await inside this memory check/write loop.
   for (const review of candidates) {
     if (inMemoryReviews.some(r => r.company_id === companyId && r.source === 'google' &&
-      r.author === review.author && r.content === review.content && r.date === review.date && r.rating === review.rating)) continue;
+      (review.external_review_id ? r.external_review_id === review.external_review_id : !r.external_review_id &&
+        r.author === review.author && r.content === review.content && r.date === review.date && r.rating === review.rating))) continue;
     inMemoryReviews.unshift(review);
     insertedCount++;
   }

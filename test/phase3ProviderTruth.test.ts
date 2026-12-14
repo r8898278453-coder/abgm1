@@ -51,7 +51,8 @@ async function testGoogleReviewTransactions() {
           assert.ok(sql.endsWith('FOR UPDATE'));
           if (malformedLookup) return [null];
           return [[...rows, ...staged].filter(row => row[1] === params[0] && row[11] === params[1] &&
-            row[2] === params[2] && row[6] === params[3] && row[4] === params[4] && row[3] === params[5])];
+            (sql.includes('BINARY external_review_id') ? row[12] === params[2] :
+              row[12] === null && row[2] === params[2] && row[6] === params[3] && row[4] === params[4] && row[3] === params[5]))];
         }
         assert.ok(sql.includes('INSERT INTO reviews'));
         writes++;
@@ -100,6 +101,13 @@ async function testGoogleReviewTransactions() {
   assert.strictEqual(rows.length, 4);
   assert.strictEqual(events.filter(e => e === 'begin').length, events.filter(e => e === 'release').length);
   assert.strictEqual(events.filter(e => e === 'rollback').length, 6);
+  const identified = { ...review('id-one'), external_review_id: 'provider-id-1', retrieved_at: '2026-12-15T00:00:00Z' };
+  assert.strictEqual(await persist([identified]), 1);
+  assert.strictEqual(await persist([{ ...identified, id: 'id-two', content: 'Edited' }]), 0);
+  assert.strictEqual(await persist([{ ...identified, id: 'id-three', external_review_id: 'provider-id-2' }]), 1);
+  assert.strictEqual(rows.find(row => row[0] === 'id-one')[12], 'provider-id-1');
+  assert.strictEqual(rows.find(row => row[0] === 'id-one')[13], identified.retrieved_at);
+  assert.strictEqual(rows.find(row => row[0] === 'id-one')[14], 'GOOGLE_VERIFIED');
 }
 
 async function runProviderTruthTests() {

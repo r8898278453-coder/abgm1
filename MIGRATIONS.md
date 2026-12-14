@@ -1,5 +1,9 @@
 # Database Migration System & Versioning Guide
 
+## 2026-12-15 IST — Review evidence schema and persistence (acceptance pending)
+
+Migration 016 adds nullable review evidence columns and corrects legacy NOT NULL date without deleting rows; verifier checks live column shape. Fresh schema and runtime bootstrap aligned. Google transaction persists supplied provider identity, retrieval timestamp and verified provenance; exact provider ID takes precedence over anonymous tuple fallback. Missing provider IDs remain null (no fabricated author/time identity). Generic review creation persists USER_ENTERED by default. 70/70 isolated assertions passed (migration planner and mocked transaction fixtures, TypeScript annotations removed). Full imported suites, build, real migration/MySQL/browser/provider acceptance not run. Google Places legacy endpoint usually lacks explicit review ID, so tuple fallback remains approximate; no historical reconciliation or provider edit updates. Migration is coded, not applied to production. Original tracker remains 69/93 validated, 24 remaining; no original task closure claimed.
+
 This document explains the versioned migration lifecycle, distributed locking, and upgrade procedures for **Aaditech BGA / LocalPulse**.
 
 ---
