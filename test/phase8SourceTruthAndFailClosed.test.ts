@@ -2791,6 +2791,71 @@ async function main() {
     await assert.rejects(make({ ...env, getDbPool: async () => null, assertNotProductionFallback: () => { throw new Error('production fallback blocked'); } })('c1'), /production fallback blocked/);
   });
 
+  await runTest('Autonomous recommendations respect recorded review provenance and avoid repeated subjects', async () => {
+    const source = readFileSync(new URL('../server/autonomousEngine.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('export function hasExistingAutonomousSubject');
+    const end = source.indexOf('// A status change requires current telemetry', start);
+    assert.ok(start >= 0 && end > start);
+    const code = source.slice(start, end).replaceAll('export function ', 'function ')
+      .replace('export async function ', 'async function ')
+      .replaceAll(': any[]', '').replaceAll(': string', '').replaceAll(': any', '')
+      .replaceAll(' as const', '').replaceAll(': boolean', '')
+      .replace(/approvalPolicy: \{[\s\S]*?\} = \{\}/, 'approvalPolicy = {}')
+      .replace(': Promise<RunCycleResult>', '')
+      .replaceAll(': DbAutonomousRecommendation[]', '').replaceAll(': DbAutonomousAction[]', '')
+      .replaceAll(": 'auto' | 'required'", '').replaceAll(": 'low' | 'medium' | 'high'", '')
+      .replaceAll('new Set<string>()', 'new Set()');
+    const names = ['getCompanyById', 'isGlobalEmergencyStopActive', 'getLatestKeywordObservations',
+      'getLatestCompetitorObservations', 'getCompanyReviews', 'getAllLeads',
+      'getCompanyExternalAdCampaigns', 'getAutonomousActionsByCompany', 'readRankMetricEvidence',
+      'createAutonomousRecommendation', 'createAutonomousAction', 'normalizeAutonomousRecipient',
+      'isFreshAdEvidence', 'recordAutonomousAuditLog'];
+    const make = new Function('env', 'const {' + names.join(',') + '}=env;\n' + code +
+      '\nreturn {runAutonomousCycle,hasExistingAutonomousSubject,buildReviewRecommendationEvidence};');
+    const review = { id: 'r1', company_id: 'c1', author: 'Customer', rating: null, replied: false, source: 'manual' };
+    const verified = { ...review, id: 'r2', rating: 5, provenance_status: 'GOOGLE_VERIFIED', external_review_id: 'google1' };
+    const rank = { id: 'rank1', company_id: 'c1', keyword: 'web design', position: 5, status: 'VERIFIED' };
+    const actions: any[] = [];
+    const env = {
+      getCompanyById: async () => ({ name: 'Tenant', city: 'Mumbai', autopilot_enabled: 1 }),
+      isGlobalEmergencyStopActive: () => false,
+      getLatestKeywordObservations: async () => [rank, { ...rank, id: 'rank2', keyword: ' WEB DESIGN ' }, { ...rank, id: 'bad', status: 'FAILED' }],
+      getLatestCompetitorObservations: async () => [], getCompanyReviews: async () => [review, verified, { ...review, id: 'foreign', company_id: 'foreign' }],
+      getAllLeads: async () => [], getCompanyExternalAdCampaigns: async () => [],
+      getAutonomousActionsByCompany: async () => actions,
+      readRankMetricEvidence: (rows: any[]) => rows.filter(r => r.status === 'VERIFIED'),
+      createAutonomousRecommendation: async (r: any) => ({ ...r, id: 'rec' + r.evidence_ids[0] }),
+      createAutonomousAction: async (a: any) => { actions.push(a); return a; },
+      normalizeAutonomousRecipient: () => null, isFreshAdEvidence: () => false,
+      recordAutonomousAuditLog: async () => {},
+    };
+    const { runAutonomousCycle, hasExistingAutonomousSubject, buildReviewRecommendationEvidence } = make(env);
+    const first = await runAutonomousCycle('c1', { reviewReplies: 'auto', googlePosts: 'auto' });
+    assert.equal(first.recommendationsGenerated, 3);
+    assert.equal(first.observationsCount, 4);
+    const manual = first.recommendations.find((r: any) => r.evidence_ids.includes('r1'));
+    const provider = first.recommendations.find((r: any) => r.evidence_ids.includes('r2'));
+    assert.equal(manual.approval_requirement, 'required');
+    assert.equal(manual.action_payload.rating, null);
+    assert.ok(manual.observation.includes('rating unavailable'));
+    assert.ok(!manual.observation.includes('Verified'));
+    assert.ok(!manual.action_payload.replyText.includes('null'));
+    assert.equal(provider.approval_requirement, 'auto');
+    assert.ok(provider.observation.includes('Provider-verified'));
+    assert.equal(first.recommendations.filter((r: any) => r.action_type === 'publish_post').length, 1);
+    assert.ok(!first.recommendations.find((r: any) => r.action_type === 'publish_post').action_payload.caption.includes('top-tier'));
+    const second = await runAutonomousCycle('c1', { reviewReplies: 'auto', googlePosts: 'auto' });
+    assert.equal(second.recommendationsGenerated, 0);
+    assert.equal(hasExistingAutonomousSubject(actions, 'foreign', 'review_reply', 'r1'), false);
+    assert.equal(hasExistingAutonomousSubject([{ ...actions[0], approval_status: 'rejected' }], 'c1', 'review_reply', 'r1'), false);
+    for (const rating of [null, NaN, Infinity, 0, 6, '5']) {
+      assert.equal(buildReviewRecommendationEvidence({ ...review, rating }, 'Tenant').rating, null);
+    }
+    const empty = await make({ ...env, getCompanyReviews: async () => [{ ...review, company_id: 'foreign' }],
+      getLatestKeywordObservations: async () => [{ ...rank, status: 'FAILED' }] }).runAutonomousCycle('c1');
+    assert.equal(empty.status, 'INSUFFICIENT_EVIDENCE');
+  });
+
   await runTest('Health route is unique and production readiness checks precede database seeding', async () => {
     const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/app\.get\('\/api\/health',/g)];
