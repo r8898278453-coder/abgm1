@@ -931,6 +931,28 @@ app.put('/api/companies/:id/data', async (req, res) => {
 
 // ==================== GROWTH INTELLIGENCE SCORE APIS ==================== //
 
+// Canonical intelligence evidence: read failures must not masquerade as empty records.
+async function readCompanyIntelligenceEvidence(id: string, company: DbCompany) {
+  const [rawPayload, activeReviews, activePosts, activeLeads, domains, latestObs, integrations] = await Promise.all([
+    getCompanyDataPayload(id), getCompanyReviews(id), getCompanyPosts(id), getAllLeads(id),
+    getCustomDomainsByCompany(id), getLatestKeywordObservations(id), getCompanyIntegrations(id),
+  ]);
+  const payload: any = rawPayload || {};
+  const googlePlacesVerified = Boolean(company.google_place_id && integrations.some(i =>
+    i.company_id === id && ['google_business', 'google'].includes(i.provider) &&
+    i.status === 'verified' && i.credentials?.apiKey));
+  const isDomainVerified = domains.some(d => d.company_id === id && d.status === 'active' &&
+    d.ssl_status === 'active' && Boolean(d.verified_at) && Number.isFinite(Date.parse(d.verified_at!)));
+  const businessProfile = {
+    ...(payload.business || {}),
+    id: company.id, name: company.name, category: company.category, city: company.city,
+    phone: company.phone || payload.business?.phone || '',
+    website: company.website || payload.business?.website || '',
+    connectedAccounts: { ...(payload.business?.connectedAccounts || {}), googleBusiness: googlePlacesVerified },
+  };
+  return { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified };
+}
+
 // Retrieve centralized calculated growth score with full formula telemetry and data classification
 app.get('/api/companies/:id/growth-score', async (req, res) => {
   try {
@@ -952,58 +974,11 @@ app.get('/api/companies/:id/growth-score', async (req, res) => {
       return;
     }
 
-    const payload: any = (await getCompanyDataPayload(id)) || {};
-    const [dbReviews, dbPosts, dbLeads, dbDomains, latestObs] = await Promise.all([
-      getCompanyReviews(id).catch(() => []),
-      getCompanyPosts(id).catch(() => []),
-      getAllLeads(id).catch(() => []),
-      getCustomDomainsByCompany(id).catch(() => []),
-      getLatestKeywordObservations(id).catch(() => []),
-    ]);
-
-    const activeReviews = dbReviews;
-    const activePosts = dbPosts;
-    const activeLeads = dbLeads;
-    const isDomainVerified = dbDomains.some((d: any) => d.status === 'verified');
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified } =
+      await readCompanyIntelligenceEvidence(id, company);
 
     const result = calculateGrowthIntelligenceScore({
-      businessProfile: payload.business || {
-        id: company.id,
-        name: company.name,
-        category: company.category,
-        city: company.city,
-        phone: company.phone || '',
-        website: company.website || '',
-        address: `${company.city}, India`,
-        subCategory: company.category,
-        state: 'Maharashtra',
-        country: 'India',
-        email: '',
-        whatsapp: company.phone || '',
-        description: '',
-        services: [],
-        products: [],
-        priceRange: '',
-        openingHours: '',
-        serviceAreas: [company.city],
-        brandKit: {
-          logoUrl: '',
-          primaryColor: '#4f46e5',
-          secondaryColor: '#0f172a',
-          fontFamily: 'Plus Jakarta Sans',
-          tagline: '',
-          brandTone: '',
-          preferredLanguage: 'English',
-        },
-        connectedAccounts: {
-          googleBusiness: Boolean(company.google_place_id),
-          metaFacebook: false,
-          metaInstagram: false,
-          whatsappBusiness: false,
-          telegramBot: false,
-          website: Boolean(company.website),
-        },
-      },
+      businessProfile,
       reviews: activeReviews,
       rankObservations: latestObs as any,
       keywordRanks: payload.keywords || [],
@@ -1029,7 +1004,7 @@ app.get('/api/companies/:id/growth-score', async (req, res) => {
       timestamp: result.timestamp,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    res.status(503).json({ success: false, error: 'Intelligence evidence or calculation could not be confirmed.' });
   }
 });
 
@@ -1054,22 +1029,11 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
       return;
     }
 
-    const payload: any = (await getCompanyDataPayload(id)) || {};
-    const [dbReviews, dbPosts, dbLeads, dbDomains, latestObs] = await Promise.all([
-      getCompanyReviews(id).catch(() => []),
-      getCompanyPosts(id).catch(() => []),
-      getAllLeads(id).catch(() => []),
-      getCustomDomainsByCompany(id).catch(() => []),
-      getLatestKeywordObservations(id).catch(() => []),
-    ]);
-
-    const activeReviews = dbReviews;
-    const activePosts = dbPosts;
-    const activeLeads = dbLeads;
-    const isDomainVerified = dbDomains.some((d: any) => d.status === 'verified');
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified } =
+      await readCompanyIntelligenceEvidence(id, company);
 
     const result = calculateGrowthIntelligenceScore({
-      businessProfile: payload.business,
+      businessProfile,
       reviews: activeReviews,
       rankObservations: latestObs as any,
       keywordRanks: payload.keywords || [],
@@ -1099,7 +1063,7 @@ app.post('/api/companies/:id/growth-score/recalculate', async (req, res) => {
       timestamp: result.timestamp,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    res.status(503).json({ success: false, error: 'Intelligence evidence or calculation could not be confirmed.' });
   }
 });
 
@@ -1124,23 +1088,12 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       return;
     }
 
-    const payload: any = (await getCompanyDataPayload(id)) || {};
-    const [dbReviews, dbPosts, dbLeads, dbDomains, latestObs, latestCompetitors] = await Promise.all([
-      getCompanyReviews(id).catch(() => []),
-      getCompanyPosts(id).catch(() => []),
-      getAllLeads(id).catch(() => []),
-      getCustomDomainsByCompany(id).catch(() => []),
-      getLatestKeywordObservations(id).catch(() => []),
-      getLatestCompetitorObservations(id).catch(() => []),
-    ]);
-
-    const activeReviews = dbReviews;
-    const activePosts = dbPosts;
-    const activeLeads = dbLeads;
-    const isDomainVerified = dbDomains.some((d: any) => d.status === 'verified');
+    const { payload, businessProfile, activeReviews, activePosts, activeLeads, latestObs, isDomainVerified } =
+      await readCompanyIntelligenceEvidence(id, company);
+    const latestCompetitors = await getLatestCompetitorObservations(id);
 
     const calculatedGrowthScore = calculateGrowthIntelligenceScore({
-      businessProfile: payload.business,
+      businessProfile,
       reviews: activeReviews,
       rankObservations: latestObs as any,
       keywordRanks: payload.keywords || [],
@@ -1155,15 +1108,7 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
     const isDemoMode = Boolean(payload.isDemoMode || company.name?.includes('Demo'));
 
     const evidence = buildStructuredEvidence({
-      businessProfile: payload.business || {
-        id: company.id,
-        name: company.name,
-        category: company.category,
-        city: company.city,
-        connectedAccounts: {
-          googleBusiness: Boolean(company.google_place_id),
-        },
-      },
+      businessProfile,
       reviews: activeReviews,
       posts: activePosts,
       leads: activeLeads,
@@ -1224,7 +1169,7 @@ app.get('/api/companies/:id/ai/executive-summary', async (req, res) => {
       source: 'Deterministic Grounded Engine',
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    res.status(503).json({ success: false, error: 'Intelligence evidence or calculation could not be confirmed.' });
   }
 });
 
