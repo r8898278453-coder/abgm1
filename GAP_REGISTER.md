@@ -1,5 +1,15 @@
 # Gap Register
 
+## Growth Score refresh after confirmed mutations — 2026-12-15 IST
+
+| Existing gap | Implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-GROWTH-SCORE | 210cf97: current server score refreshed after confirmed evidence mutations; stale display invalidated | 44/44 isolated refresh and mutation-hook assertions passed; full acceptance pending |
+| GAP-P2-E2E-SYNC | 210cf97: workspace generation and latest-request guards, lead/keyword identity checks | Browser and real MySQL acceptance pending |
+| GAP-P0-TRUTH | 04fbd36: regression for response ordering, unavailable state and supported mutation hooks | Full imported suites/build/provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No polling or formula changes; settings/domain/integration changes outside supported callbacks require another trigger or reload. No original task closure claimed.
+
 ## Live workspace Growth Score integration — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
