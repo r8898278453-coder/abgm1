@@ -5671,6 +5671,82 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
   return action ? withWhatsAppDeliveryReceipt(action) : null;
 }
 
+// A user decision, its linked recommendation and its audit record must commit together.
+export async function decideAutonomousAction(
+  expected: DbAutonomousAction, decision: 'approved' | 'rejected', actor: string
+): Promise<DbAutonomousAction | null> {
+  if (!expected.id || !expected.company_id || !actor || !['approved', 'rejected'].includes(decision)) {
+    throw new Error('INVALID_AUTONOMOUS_DECISION');
+  }
+  const eligible = (row: any) => row && row.id === expected.id && row.company_id === expected.company_id &&
+    row.approval_status === 'pending_approval' && row.approval_status === expected.approval_status &&
+    row.execution_state === expected.execution_state && ['idle', 'queued', 'blocked'].includes(row.execution_state) &&
+    (row.recommendation_id || null) === (expected.recommendation_id || null) && row.action_type === expected.action_type;
+  const patch: Partial<DbAutonomousAction> = decision === 'rejected'
+    ? { approval_status: 'rejected', execution_state: 'blocked', error: 'Rejected by user' }
+    : { approval_status: 'approved' };
+  const log: DbAutonomousAuditLog = {
+    id: 'aal_' + crypto.randomUUID().replace(/-/g, ''), company_id: expected.company_id,
+    action_id: expected.id, actor, event_type: decision === 'approved' ? 'ACTION_APPROVED_BY_USER' : 'ACTION_REJECTED_BY_USER',
+    details: { actionType: expected.action_type }, timestamp: new Date().toISOString(),
+  };
+  const validRecommendation = (row: any) => row && row.id === expected.recommendation_id &&
+    row.company_id === expected.company_id && row.action_type === expected.action_type && row.status === 'pending';
+  const db = await getDbPool();
+  if (db) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows]: any = await conn.query('SELECT * FROM autonomous_actions WHERE id = ? AND company_id = ? FOR UPDATE',
+        [expected.id, expected.company_id]);
+      if (!Array.isArray(rows)) throw new Error('INVALID_AUTONOMOUS_ACTION_QUERY');
+      if (rows.length !== 1 || !eligible(rows[0])) { await conn.rollback(); return null; }
+      if (expected.recommendation_id) {
+        const [recs]: any = await conn.query('SELECT id, company_id, action_type, status FROM autonomous_recommendations WHERE id = ? AND company_id = ? FOR UPDATE',
+          [expected.recommendation_id, expected.company_id]);
+        if (!Array.isArray(recs) || recs.length !== 1 || !validRecommendation(recs[0])) {
+          throw new Error('AUTONOMOUS_RECOMMENDATION_STATE_NOT_CONFIRMED');
+        }
+      }
+      const [write] = await conn.query<mysql.ResultSetHeader>(
+        'UPDATE autonomous_actions SET approval_status = ?, execution_state = ?, error = ? WHERE id = ? AND company_id = ? AND approval_status = ? AND execution_state = ?',
+        [decision, patch.execution_state || rows[0].execution_state, decision === 'rejected' ? patch.error : rows[0].error,
+          expected.id, expected.company_id, expected.approval_status, expected.execution_state]);
+      if (write.affectedRows !== 1) throw new Error('AUTONOMOUS_DECISION_WRITE_UNCONFIRMED');
+      if (expected.recommendation_id) {
+        const [recWrite] = await conn.query<mysql.ResultSetHeader>(
+          'UPDATE autonomous_recommendations SET status = ? WHERE id = ? AND company_id = ? AND status = ?',
+          [decision, expected.recommendation_id, expected.company_id, 'pending']);
+        if (recWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_RECOMMENDATION_WRITE_UNCONFIRMED');
+      }
+      const [auditWrite] = await conn.query<mysql.ResultSetHeader>(
+        'INSERT INTO autonomous_audit_logs (id, company_id, action_id, actor, event_type, details, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [log.id, log.company_id, log.action_id, log.actor, log.event_type, JSON.stringify(log.details), log.timestamp]);
+      if (auditWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_DECISION_AUDIT_UNCONFIRMED');
+      const row = rows[0];
+      const result: DbAutonomousAction = { ...row, ...patch,
+        payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
+        source_evidence: typeof row.source_evidence === 'string' ? JSON.parse(row.source_evidence) : row.source_evidence,
+        provider_response: typeof row.provider_response === 'string' ? JSON.parse(row.provider_response) : row.provider_response };
+      await conn.commit();
+      return result;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally { conn.release(); }
+  }
+  assertNotProductionFallback('decideAutonomousAction');
+  const row = inMemoryAutonomousActions.find(a => a.id === expected.id && a.company_id === expected.company_id);
+  if (!row || !eligible(row)) return null;
+  const rec = expected.recommendation_id ? inMemoryAutonomousRecommendations.find(r => r.id === expected.recommendation_id &&
+    r.company_id === expected.company_id) : undefined;
+  if (expected.recommendation_id && (!rec || !validRecommendation(rec))) throw new Error('AUTONOMOUS_RECOMMENDATION_STATE_NOT_CONFIRMED');
+  Object.assign(row, patch);
+  if (rec) rec.status = decision;
+  inMemoryAutonomousAuditLogs.unshift(log);
+  return { ...row };
+}
+
 export async function updateAutonomousAction(
   id: string,
   updates: Partial<DbAutonomousAction>,
