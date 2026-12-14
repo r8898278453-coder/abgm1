@@ -18,6 +18,32 @@ import { freshBlankGrowthScore } from '../data/initialData';
 import { DataStatusBadge } from './DataStatusBadge';
 import { apiRequest } from '../services/authService';
 
+// Reject an entire malformed snapshot rather than displaying a misleading partial audit.
+export function validateAuditSnapshot(items: unknown, companyId: string): items is AuditItem[] {
+  if (!companyId || !Array.isArray(items)) return false;
+  const statuses = ['OPEN', 'FIX_REQUESTED', 'REMEDIATION_EXECUTED', 'REVERIFYING', 'RESOLVED', 'MANUAL_ACTION_REQUIRED', 'FAILED'];
+  const seen = new Set<string>();
+  return items.every(item => {
+    if (!item || typeof item.id !== 'string' || seen.has(item.id) ||
+        (!getAuditActionDestination(item.id, companyId) && item.id !== 'aud_gmb_verified_' + companyId) ||
+        typeof item.resolved !== 'boolean' || !statuses.includes(item.status) ||
+        item.resolved !== (item.status === 'RESOLVED') ||
+        typeof item.timestamp !== 'string' || !Number.isFinite(Date.parse(item.timestamp)) ||
+        !['critical', 'important', 'recommended', 'good'].includes(item.severity) ||
+        !['google', 'seo', 'reviews', 'social', 'content', 'website'].includes(item.category) ||
+        typeof item.title !== 'string' || typeof item.evidence !== 'string' ||
+        typeof item.impact !== 'string' || typeof item.actionText !== 'string' ||
+        (item.recommendation != null && typeof item.recommendation !== 'string') ||
+        (item.lifecycleHistory != null && (!Array.isArray(item.lifecycleHistory) ||
+          !item.lifecycleHistory.every((event: any) => event && statuses.includes(event.status) &&
+            typeof event.timestamp === 'string' && Number.isFinite(Date.parse(event.timestamp)) &&
+            typeof event.evidence === 'string')))) return false;
+    if (item.id === 'aud_gmb_verified_' + companyId && !item.resolved) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
 // Route only recognized, tenant-specific audit issues to their existing workspace tools.
 export function getAuditActionDestination(itemId: string, companyId: string): NavigationTab | null {
   if (!companyId) return null;
@@ -74,7 +100,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
   const [auditError, setAuditError] = useState<string | null>(null);
 
   const handleFix = async (item: AuditItem) => {
-    if (!companyId || !onRescanAudit || auditRequestInFlight.current || item.resolved) return;
+    if (!auditMounted.current || !companyId || !onRescanAudit || auditRequestInFlight.current || item.resolved || !getAuditActionDestination(item.id, companyId)) return;
     auditRequestInFlight.current = true;
     setFixingItemId(item.id);
     setAuditError(null);
@@ -86,13 +112,13 @@ export const AuditView: React.FC<AuditViewProps> = ({
       );
       if (!auditMounted.current) return;
       if (data.success !== true || data.companyId !== companyId || data.auditId !== item.id ||
-          data.status !== 'MANUAL_ACTION_REQUIRED' || !Array.isArray(data.auditItems) ||
-          !data.auditItems.some(a => a.id === item.id && a.resolved === false)) {
+          data.status !== 'MANUAL_ACTION_REQUIRED' || !validateAuditSnapshot(data.auditItems, companyId) ||
+          !data.auditItems.some(a => a.id === item.id && a.resolved === false && a.status === 'MANUAL_ACTION_REQUIRED')) {
         setAuditError('Remediation request not confirmed. Run a fresh audit.');
         return;
       }
       onRescanAudit(data.auditItems);
-      setAuditNotice(data.message);
+      setAuditNotice('Action request recorded. Complete the work and scan again to verify.');
     } catch {
       if (auditMounted.current) setAuditError('Remediation request could not be confirmed. Run a fresh audit.');
     } finally {
@@ -102,7 +128,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
   };
 
   const handleRescan = async () => {
-    if (!companyId || !onRescanAudit || auditRequestInFlight.current) return;
+    if (!auditMounted.current || !companyId || !onRescanAudit || auditRequestInFlight.current) return;
     auditRequestInFlight.current = true;
     setIsScanning(true);
     setAuditError(null);
@@ -112,7 +138,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
         `/api/companies/${encodeURIComponent(companyId)}/audit/scan`, { method: 'POST' }
       );
       if (!auditMounted.current) return;
-      if (data.success !== true || data.companyId !== companyId || !Array.isArray(data.auditItems)) {
+      if (data.success !== true || data.companyId !== companyId || !validateAuditSnapshot(data.auditItems, companyId)) {
         setAuditError('Audit scan not confirmed. Previous results retained.');
         return;
       }
@@ -126,7 +152,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
     }
   };
 
-  const safeAuditItems = auditItems || [];
+  const safeAuditItems = companyId && validateAuditSnapshot(auditItems, companyId) ? auditItems : [];
 
   const filteredItems = safeAuditItems.filter((item) => {
     if (filter === 'all') return true;
@@ -502,7 +528,7 @@ export const AuditView: React.FC<AuditViewProps> = ({
                 )}
                 {item.resolved ? (
                   <span className="flex items-center gap-1.5 text-xs text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl">
-                    <Check className="w-3.5 h-3.5" /> Verified condition
+                    <Check className="w-3.5 h-3.5" /> Resolved in audit
                   </span>
                 ) : item.status === 'REVERIFYING' ? (
                   <button onClick={handleRescan} disabled={isScanning || !!fixingItemId || !companyId}
