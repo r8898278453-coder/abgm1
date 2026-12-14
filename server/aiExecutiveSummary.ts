@@ -7,6 +7,7 @@ import {
   CompetitorData,
   GrowthScore,
 } from '../src/types';
+import { readReviewMetricEvidence, readRankMetricEvidence } from './growthScoreEngine';
 
 export type EvidenceStatus =
   | 'LIVE'
@@ -78,27 +79,21 @@ export function buildStructuredEvidence(
   });
 
   // 2. Google / Customer Reviews
-  const reviews = inputs.reviews || [];
+  const reviewMetrics = readReviewMetricEvidence(inputs.reviews || []);
+  const reviews = reviewMetrics.reviews;
   if (reviews.length > 0) {
     const totalReviews = reviews.length;
-    const avgRating = Number(
-      (reviews.reduce((acc, r) => acc + (Number(r.rating) || 0), 0) / totalReviews).toFixed(1)
-    );
-    const unrepliedCount = reviews.filter((r) => !r.replied).length;
-    const positiveCount = reviews.filter((r) => r.rating >= 4).length;
-    const positiveSentimentPct = Math.round((positiveCount / totalReviews) * 100);
-
-    const reviewStatus: EvidenceStatus = isDemo
-      ? 'DEMO'
-      : isGoogleConnected
-      ? 'VERIFIED'
-      : 'USER_ENTERED';
+    const avgRating = reviewMetrics.averageRating === null ? null : Number(reviewMetrics.averageRating.toFixed(1));
+    const unrepliedCount = totalReviews - reviewMetrics.replied.length;
+    const positiveCount = reviewMetrics.rated.filter(r => r.rating >= 4).length;
+    const positiveSentimentPct = reviewMetrics.rated.length ? Math.round(positiveCount / reviewMetrics.rated.length * 100) : null;
+    const reviewStatus: EvidenceStatus = isDemo ? 'DEMO' : reviewMetrics.verified ? 'VERIFIED' : 'USER_ENTERED';
 
     evidence.push({
       evidenceId: 'ev_reviews_count',
-      metric: 'Google reviews count',
+      metric: 'Recorded customer reviews count',
       value: totalReviews,
-      source: isGoogleConnected ? 'Google Places Provider' : 'Reputation Database',
+      source: 'Reputation Database',
       timestamp,
       status: reviewStatus,
     });
@@ -107,9 +102,10 @@ export function buildStructuredEvidence(
       evidenceId: 'ev_reviews_avg_rating',
       metric: 'Average customer rating',
       value: avgRating,
-      source: isGoogleConnected ? 'Google Places Provider' : 'Reputation Database',
+      source: 'Reputation Database',
       timestamp,
-      status: reviewStatus,
+      status: avgRating === null ? 'UNAVAILABLE' : reviewStatus,
+      notes: 'Average over valid ratings only.',
     });
 
     evidence.push({
@@ -123,16 +119,16 @@ export function buildStructuredEvidence(
 
     evidence.push({
       evidenceId: 'ev_reviews_positive_sentiment',
-      metric: 'Positive sentiment ratio',
-      value: `${positiveSentimentPct}%`,
-      source: 'Reputation Sentiment Analyzer',
+      metric: 'Share of recorded ratings at least 4 stars',
+      value: positiveSentimentPct === null ? null : `${positiveSentimentPct}%`,
+      source: 'Reputation Database',
       timestamp,
-      status: 'CALCULATED',
+      status: positiveSentimentPct === null ? 'UNAVAILABLE' : isDemo ? 'DEMO' : 'CALCULATED',
     });
   } else {
     evidence.push({
       evidenceId: 'ev_reviews_count',
-      metric: 'Google reviews count',
+      metric: 'Recorded customer reviews count',
       value: null,
       source: 'Google Places Provider',
       timestamp,
@@ -198,10 +194,8 @@ export function buildStructuredEvidence(
   }
 
   // 4. Local SEO Rank & Geo-Observations
-  const rankObs = inputs.rankObservations || [];
-  const validRankPositions = rankObs
-    .map((o) => (typeof o.position === 'number' ? o.position : typeof o.rankPosition === 'number' ? o.rankPosition : null))
-    .filter((p): p is number => p !== null && p > 0);
+  const rankObs = readRankMetricEvidence(inputs.rankObservations || [], profile?.id, timestamp);
+  const validRankPositions = rankObs.map(o => o.position);
 
   if (validRankPositions.length > 0) {
     const topRank = Math.min(...validRankPositions);
@@ -382,7 +376,7 @@ export function generateDeterministicSummary(
   const bName = businessName || 'Business';
   const loc = city ? ` in ${city}` : '';
 
-  const reviewsEv = evidence.find((e) => e.metric === 'Google reviews count');
+  const reviewsEv = evidence.find((e) => e.metric === 'Recorded customer reviews count');
   const ratingEv = evidence.find((e) => e.metric === 'Average customer rating');
   const unrepliedEv = evidence.find((e) => e.metric === 'Unanswered reviews awaiting reply');
   const leadsEv = evidence.find((e) => e.metric === 'Total CRM leads');
@@ -396,6 +390,7 @@ export function generateDeterministicSummary(
   );
 
   const takeaways: string[] = [];
+  const reviewLabel = reviewsEv?.status === 'VERIFIED' ? 'verified reviews' : 'recorded reviews';
 
   // Determine overall status
   let overallStatus: EvidenceStatus = 'UNAVAILABLE';
@@ -438,7 +433,7 @@ export function generateDeterministicSummary(
   } else if (totalLeads > 0) {
     headline = `${bName} pipeline active with ${totalLeads} CRM leads${loc}.`;
   } else if (reviewsEv && reviewsEv.value !== null) {
-    headline = `${bName} reputation health active with ${reviewsEv.value} verified reviews${loc}.`;
+    headline = `${bName} reputation health active with ${reviewsEv.value} ${reviewLabel}${loc}.`;
   } else {
     headline = `${bName} executive overview active with recorded marketing signals${loc}.`;
   }
@@ -448,8 +443,10 @@ export function generateDeterministicSummary(
 
   if (reviewsEv && reviewsEv.value !== null && ratingEv && ratingEv.value !== null) {
     summaryParts.push(
-      `Reputation shows ${reviewsEv.value} verified reviews with an average rating of ${ratingEv.value}/5.`
+      `Reputation shows ${reviewsEv.value} ${reviewLabel} with an average rating of ${ratingEv.value}/5.`
     );
+  } else if (reviewsEv && reviewsEv.value !== null) {
+    summaryParts.push(`Reputation has ${reviewsEv.value} ${reviewLabel}; average rating is unavailable.`);
   } else {
     summaryParts.push('Public review data is currently unavailable.');
   }
@@ -458,8 +455,8 @@ export function generateDeterministicSummary(
     summaryParts.push(
       `${unrepliedCount} customer review${unrepliedCount > 1 ? 's are' : ' is'} awaiting response in the inbox.`
     );
-  } else if (reviewsEv && reviewsEv.value !== null) {
-    summaryParts.push('All recorded reviews are currently answered.');
+  } else if (unrepliedEv?.value === 0 && reviewsEv && reviewsEv.value !== null) {
+    summaryParts.push('All recorded reviews have confirmed replies for their source.');
   }
 
   if (rankEv && rankEv.value !== null) {
