@@ -1,5 +1,15 @@
 # Gap Register
 
+## Safe configuration-block retry — 2026-12-15 IST
+
+| Existing gap | New implementation evidence | Acceptance status |
+|---|---|---|
+| GAP-AUTONOMOUS-GOV | 3d02795: only recorded pre-dispatch provider configuration blocks permit retry; all other blocked actions fail closed | 82/82 isolated backend/UI assertions passed; real DB/provider acceptance pending |
+| GAP-AUTONOMOUS-SYNC | e018bc7: UI retry controls mirror server marker and safety checks | Mocked handler/control checks passed; browser acceptance pending |
+| GAP-PHASE3-REAL-EXEC | 25498d8: regression for reservation, legacy and uncertain replay refusal | Full imported suite/build and live provider acceptance pending |
+
+Original baseline unchanged: 69/93 validated, 24 remaining. No automatic retry, historical reconciliation or reservation release. Local Git DNS unavailable; no push workflow runs found for starting checkpoint. No original task closure claimed.
+
 ## Autonomous frontend execution and safety controls — 2026-12-15 IST
 
 | Existing gap | New implementation evidence | Acceptance status |
