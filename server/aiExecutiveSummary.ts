@@ -7,7 +7,7 @@ import {
   CompetitorData,
   GrowthScore,
 } from '../src/types';
-import { readReviewMetricEvidence, readRankMetricEvidence, readContentMetricEvidence } from './growthScoreEngine';
+import { readReviewMetricEvidence, readRankMetricEvidence, readContentMetricEvidence, readLeadMetricEvidence } from './growthScoreEngine';
 
 export type EvidenceStatus =
   | 'LIVE'
@@ -149,13 +149,10 @@ export function buildStructuredEvidence(
   }
 
   // 3. CRM Leads & Conversion
-  if (inputs.leads && inputs.leads.length > 0) {
-    const leads = inputs.leads;
-    const totalLeads = leads.length;
-    const newLeads = leads.filter((l) => l.stage === 'new').length;
-    const wonLeads = leads.filter((l) => l.stage === 'won').length;
-
-    const leadStatus: EvidenceStatus = isDemo ? 'DEMO' : 'VERIFIED';
+  const leadMetrics = readLeadMetricEvidence(inputs.leads || [], profile?.id);
+  if (leadMetrics.totalLeads > 0) {
+    const { totalLeads, newLeads, wonLeads } = leadMetrics;
+    const leadStatus: EvidenceStatus = isDemo ? 'DEMO' : 'CALCULATED';
 
     evidence.push({
       evidenceId: 'ev_leads_total',
@@ -168,7 +165,7 @@ export function buildStructuredEvidence(
 
     evidence.push({
       evidenceId: 'ev_leads_new_inquiries',
-      metric: 'New uncontacted inquiries',
+      metric: 'CRM leads marked new',
       value: newLeads,
       source: 'MySQL CRM Leads Database',
       timestamp,
@@ -177,7 +174,7 @@ export function buildStructuredEvidence(
 
     evidence.push({
       evidenceId: 'ev_leads_won_clients',
-      metric: 'Closed / Won clients',
+      metric: 'CRM leads marked won',
       value: wonLeads,
       source: 'MySQL CRM Leads Database',
       timestamp,
@@ -191,7 +188,7 @@ export function buildStructuredEvidence(
       source: 'MySQL CRM Leads Database',
       timestamp,
       status: 'UNAVAILABLE',
-      notes: 'CRM lead capture pipeline inactive or not initialized',
+      notes: 'No eligible CRM lead records available; this does not establish pipeline inactivity.',
     });
   }
 
