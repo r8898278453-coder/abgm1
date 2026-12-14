@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
-import { AuditView } from './components/AuditView';
+import { AuditView, validateAuditSnapshot } from './components/AuditView';
 import { GoogleProfileView } from './components/GoogleProfileView';
 import { LocalSeoView } from './components/LocalSeoView';
 import { CompetitorsView } from './components/CompetitorsView';
@@ -308,7 +308,7 @@ export default function App() {
 
       if (!isCurrent()) return;
       const loadedGrowthScore = payload?.growth_score || freshBlankGrowthScore;
-      const loadedAuditItems = Array.isArray(payload?.audit_items) ? payload.audit_items : [];
+      const loadedAuditItems = validateAuditSnapshot(payload?.audit_items, comp.id) ? payload.audit_items : [];
       const loadedKeywords = Array.isArray(payload?.keywords) ? payload.keywords : [];
       const loadedCompetitors = Array.isArray(payload?.competitors) ? payload.competitors : [];
       const loadedCampaigns = Array.isArray(payload?.campaigns) ? payload.campaigns : [];
@@ -616,7 +616,7 @@ export default function App() {
   const auditCallbackGeneration = workspaceLoadGeneration.current;
   const handleRescanAudit = (items: AuditItem[]) => {
     if (!activeCompanyId || activeCompanyIdRef.current !== activeCompanyId ||
-        workspaceLoadGeneration.current !== auditCallbackGeneration) return;
+        workspaceLoadGeneration.current !== auditCallbackGeneration || !validateAuditSnapshot(items, activeCompanyId)) return;
     setAuditItems(items);
   };
 
