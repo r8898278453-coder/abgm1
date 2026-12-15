@@ -493,8 +493,12 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   };
 
   const handleGenerate = async () => {
+    if (!companyId || isGenerating || isRenderingCreative || isRenderingReel) return;
     setIsGenerating(true);
+    setPostActionError(null);
+    try {
     const result = await generateMarketingContent({
+      companyId,
       businessName: business.name,
       category: business.category,
       contentType,
@@ -523,13 +527,14 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         reelScript: result.reelScript || prev.reelScript,
       }));
 
-      // Automatically render fresh branded creative with auto-rotated theme and palette
-      handleRenderCreative('auto');
+      // Avoid rendering against the previous React draft snapshot. User may render the updated copy explicitly.
+      setScheduleSuccessToast('AI draft only · review before scheduling. Saved knowledge excerpts supplied: ' + (result.sourceIds?.length || 0));
       setRenderedReelUrl(null);
       setReelJob(null);
       setReelRenderError(null);
     }
-    setIsGenerating(false);
+    } catch (err: any) { setPostActionError(err?.message || 'AI draft unavailable; existing draft retained.'); }
+    finally { setIsGenerating(false); }
   };
 
   const savePostInFlight = React.useRef(false);
@@ -1491,11 +1496,11 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
             {/* Generate Button */}
             <button
               onClick={handleGenerate}
-              disabled={isGenerating}
+              disabled={!companyId || isGenerating || isRenderingCreative || isRenderingReel}
               className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 px-4 rounded-xl transition shadow-xs flex items-center justify-center gap-2 text-xs"
             >
               <Wand2 className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
-              <span>{isGenerating ? 'AI Crafting Creative & Copy...' : 'Generate with LocalPulse AI'}</span>
+              <span>{isGenerating ? 'Generating draft copy...' : 'Generate with LocalPulse AI'}</span>
             </button>
           </div>
 

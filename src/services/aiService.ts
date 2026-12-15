@@ -10,6 +10,10 @@ export interface ReviewReplyResponse {
 }
 
 export interface ContentGenerationResponse {
+  success?: boolean;
+  companyId?: string;
+  provenance?: 'AI_DRAFT';
+  sourceIds?: string[];
   headline?: string;
   caption?: string;
   callToAction?: string;
@@ -78,43 +82,23 @@ export async function chatWithMarketingAgent(
 }
 
 export async function generateReviewReply(params: {
-  reviewText: string;
-  rating: number;
-  reviewerName: string;
+  companyId: string;
+  reviewId: string;
   tone?: string;
   language?: string;
-  businessName?: string;
-}): Promise<string> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/ai/reply-review`, {
-      method: 'POST',
-      headers: getAiHeaders(),
-      body: JSON.stringify(params),
-      signal: AbortSignal.timeout(10000),
-    });
-
-    if (res.status === 429) {
-      return '⚠️ AI rate limit reached. Please wait a moment before generating another reply.';
-    }
-
-    if (res.status === 401) {
-      return '🔒 Please log in to generate AI review replies.';
-    }
-
-    if (res.ok) {
-      const data: ReviewReplyResponse = await res.json();
-      if (data.replyText) return data.replyText;
-    }
-  } catch {
-    // Graceful fallback without noisy logs
-  }
-
-  return params.rating >= 4
-    ? `Thank you so much, ${params.reviewerName}! We are delighted that you had a great experience with our team at ${params.businessName || 'our store'}. Looking forward to assisting you again!`
-    : `Hello ${params.reviewerName}, thank you for your candid feedback. We deeply value customer satisfaction and regret that we missed the mark. Please reach out to our desk directly so we can resolve this promptly for you.`;
+}): Promise<{ replyText: string; sourceIds: string[] }> {
+  const res = await fetch(`${API_BASE_URL}/api/ai/reply-review`, {
+    method: 'POST', headers: getAiHeaders(), body: JSON.stringify(params), signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.success !== true || data.companyId !== params.companyId || data.reviewId !== params.reviewId ||
+      data.provenance !== 'AI_DRAFT' || typeof data.replyText !== 'string' || !data.replyText.trim() || !Array.isArray(data.sourceIds))
+    throw new Error(data?.error || 'AI reply draft unavailable');
+  return { replyText: data.replyText, sourceIds: data.sourceIds };
 }
 
 export interface MarketingContentParams {
+  companyId: string;
   businessName?: string;
   category?: string;
   contentType?: string;
@@ -129,53 +113,17 @@ export interface MarketingContentParams {
   preferredLanguage?: string;
 }
 
-export async function generateMarketingContent(
-  params: MarketingContentParams
-): Promise<ContentGenerationResponse> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/ai/generate-content`, {
-      method: 'POST',
-      headers: getAiHeaders(),
-      body: JSON.stringify(params),
-      signal: AbortSignal.timeout(10000),
-    });
-
-    if (res.status === 429) {
-      const err = await res.json().catch(() => null);
-      return {
-        headline: '⚠️ AI Rate Limit Reached',
-        caption: err?.error || 'Rate limit reached for AI generation. Please wait a minute before generating new posts.',
-        callToAction: 'Wait a moment & retry',
-        hashtags: ['#RateLimitNotice'],
-      };
-    }
-
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch {
-    // Graceful fallback without noisy logs
-  }
-
-  const name = params.businessName || 'Our Business';
-  const cat = params.category || 'Services';
-  const loc = params.city ? ` in ${params.city}` : '';
-  const off = params.offer || `Special Offer on ${cat}`;
-  const web = params.website ? ` Visit ${params.website} or reach` : ' Reach';
-
-  return {
-    headline: `⚡ Exclusive ${off} at ${name}!`,
-    caption: `Looking for top-quality ${cat}${loc}? 🌟 At ${name}, we are committed to delivering excellence, friendly service, and dedicated support.${web} out to us today!`,
-    callToAction: 'Message Us on WhatsApp',
-    hashtags: [
-      `#${name.replace(/[^a-zA-Z0-9]/g, '')}`,
-      `#${cat.replace(/[^a-zA-Z0-9]/g, '')}`,
-      '#SpecialOffer',
-      '#LocalBusiness',
-      '#TrustedService',
-    ],
-    googlePostSnippet: `Limited-time offer from ${name}: Premium ${cat}${loc}. Contact us today to claim this special promotion!`,
-  };
+export async function generateMarketingContent(params: MarketingContentParams): Promise<ContentGenerationResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/ai/generate-content`, {
+    method: 'POST', headers: getAiHeaders(), body: JSON.stringify(params), signal: AbortSignal.timeout(15000),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.success !== true || data.companyId !== params.companyId || data.provenance !== 'AI_DRAFT' ||
+      !Array.isArray(data.sourceIds) || typeof data.headline !== 'string' || !data.headline.trim() ||
+      typeof data.caption !== 'string' || !data.caption.trim() || typeof data.callToAction !== 'string' ||
+      !Array.isArray(data.hashtags) || !Array.isArray(data.reelScript))
+    throw new Error(data?.error || 'AI content draft unavailable');
+  return data;
 }
 
 export interface KnowledgeQueryPayload { query: string; companyId: string; }

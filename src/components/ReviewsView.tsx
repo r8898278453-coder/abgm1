@@ -131,18 +131,16 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   };
 
   const handleGenerateReply = async (review: ReviewItem) => {
-    if (!reviewEvidenceState(review).mayCreateReply) return;
+    if (!companyId || generatingForId || !reviewEvidenceState(review).mayCreateReply) return;
     setGeneratingForId(review.id);
-    const reply = await generateReviewReply({
-      reviewText: review.content,
-      rating: review.rating,
-      reviewerName: review.author,
-      tone: selectedTone,
-      language: selectedTone === 'Hinglish' ? 'Hinglish' : 'English',
-      businessName: business.name,
-    });
-    setDraftReplies((prev) => ({ ...prev, [review.id]: reply }));
-    setGeneratingForId(null);
+    setActionError(null);
+    try {
+      const draft = await generateReviewReply({ companyId, reviewId: review.id, tone: selectedTone,
+        language: selectedTone === 'Hinglish' ? 'Hinglish' : 'English' });
+      setDraftReplies(prev => ({ ...prev, [review.id]: draft.replyText }));
+      setActionSuccess('AI draft only · review before saving. Saved knowledge excerpts supplied: ' + draft.sourceIds.length);
+    } catch (err: any) { setActionError(err?.message || 'AI draft unavailable; enter a manual reply.'); }
+    finally { setGeneratingForId(null); }
   };
 
   const handlePublishReply = async (reviewId: string) => {

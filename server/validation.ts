@@ -322,6 +322,7 @@ export const verifyRazorpayPaymentSchema = z.object({
 
 // 9. AI Content Studio Generation Schema (requires businessName and category)
 export const generateAiContentSchema = z.object({
+  companyId: z.string().trim().min(1).max(64),
   businessName: z
     .string()
     .trim()
