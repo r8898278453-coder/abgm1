@@ -1,3 +1,4 @@
+import { confirmedGoogleReplyReceipt } from '../src/services/draftConsistency';
 import { holidayAllowsDispatch } from './holidayPolicy';
 import { getCompanyDataPayload } from './db';
 import { reviewEvidenceState, scopedReviewEvidence } from './reviewEvidence';
@@ -234,6 +235,8 @@ export async function runAutonomousCycle(
         replyText: evidence.replyText,
         author: review.author,
         rating: evidence.rating,
+        draftProvenance: 'DETERMINISTIC_TEMPLATE',
+        externalReviewId: review.external_review_id || null,
       },
       affected_metric: 'Recorded review response; provider publication separately confirmed',
       confidence: 96,
@@ -313,6 +316,7 @@ export async function runAutonomousCycle(
         platforms: ['google'],
         caption: postCaption,
         title: `Local Update: ${kw.keyword}`,
+        draftProvenance: 'DETERMINISTIC_TEMPLATE',
       },
       affected_metric: 'Google Maps Local 3-Pack Rank Position',
       confidence: 88,
@@ -724,10 +728,11 @@ export async function executeAutonomousAction(
               Authorization: `Bearer ${oauthToken}`,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ comment: replyText }),
+            body: JSON.stringify({ comment: replyText.trim() }),
             redirect: 'error', signal: AbortSignal.timeout(6000),
           });
-          if (gmbRes.ok) {
+          const receipt = await gmbRes.json().catch(() => null);
+          if (confirmedGoogleReplyReceipt(gmbRes.ok, receipt, replyText.trim())) {
             replyStatus = 'GOOGLE_PUBLISHED';
             liveGoogleSync = true;
           } else {
@@ -739,7 +744,9 @@ export async function executeAutonomousAction(
         }
       }
 
-      const updated = await updateReviewReply(reviewId, replyText.trim(), action.company_id, replyStatus);
+      if (!liveGoogleSync && (!await holidayAllowsDispatch(action.company_id, getCompanyDataPayload) ||
+          isGlobalEmergencyStopActive() || !(await getCompanyById(action.company_id))?.autopilot_enabled)) throw new Error('REVIEW_DISPATCH_PAUSED');
+      const updated = await updateReviewReply(reviewId, replyText.trim(), action.company_id, replyStatus, true);
       if (!updated) {
         throw new Error('Review record not found or reply update failed in database');
       }

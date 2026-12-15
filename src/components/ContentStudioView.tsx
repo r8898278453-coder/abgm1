@@ -1,3 +1,4 @@
+import { draftCopyKey, emptyMarketingDraft } from '../services/draftConsistency';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Sparkles,
@@ -98,12 +99,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
       if (business.brandKit.brandTone) setBrandTone(business.brandKit.brandTone);
     }
   }, [business.brandKit]);
-  const [customPrompt, setCustomPrompt] = useState(() => {
-    if (business?.services && business.services.length > 0) {
-      return `Special 20% Off on ${business.services[0]} - Limited Period`;
-    }
-    return `Special Promotion & Exclusive Offer for ${business.name || 'Our Valued Customers'}`;
-  });
+  const [customPrompt, setCustomPrompt] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [activeTab, setActiveTab] = useState<'copywriter' | 'creative' | 'reel' | 'posts' | 'assets'>('copywriter');
   const [scheduleSuccessToast, setScheduleSuccessToast] = useState<string | null>(null);
@@ -284,33 +280,6 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     setLocalPosts(posts);
   }, [posts]);
 
-  // Sync with business changes to ensure per-tenant personalization
-  useEffect(() => {
-    if (business?.name) {
-      const bizName = business.name || 'Our Store';
-      const bizCategory = business.category || 'Services';
-      const bizLocation = business.city || 'your area';
-      const firstService = business.services?.[0] || bizCategory;
-      const tag = bizName.replace(/[^a-zA-Z0-9]/g, '');
-      const catTag = bizCategory.replace(/[^a-zA-Z0-9]/g, '');
-
-      setCustomPrompt(`Special 20% Off on ${firstService} - Limited Period`);
-      setGeneratedPost({
-        title: `${firstService} Special`,
-        headline: `⚡ Exclusive Offer on ${firstService} at ${bizName}!`,
-        caption: `Looking for reliable, top-quality ${bizCategory.toLowerCase()} in ${bizLocation}? 🌟 Visit ${bizName} for premier service, trusted expertise, and dedicated support. Reach out today to claim our limited-time special offer!`,
-        cta: 'Book Consultation on WhatsApp',
-        hashtags: [`#${tag}`, `#${catTag}`, '#SpecialOffer', '#LocalBusiness', '#TrustedQuality'],
-        imageUrl: 'https://images.unsplash.com/photo-1557804506-669a67965ba0?auto=format&fit=crop&w=600&q=80',
-        reelScript: [
-          { scene: 'Scene 1 (0-4s)', visual: `Customer looking for trusted ${bizCategory}`, audio: `Need dependable ${bizCategory} in ${bizLocation}?` },
-          { scene: 'Scene 2 (4-10s)', visual: `Professional team at ${bizName} providing high-quality service`, audio: `Here is why clients across ${bizLocation} trust ${bizName}.` },
-          { scene: 'Scene 3 (10-15s)', visual: 'Delighted customer with contact options on screen', audio: 'Tap the link or message us on WhatsApp today!' },
-        ],
-      });
-    }
-  }, [business.id]);
-
   // Scheduling State
   const [scheduleDate, setScheduleDate] = useState(() => {
     const tomorrow = new Date(Date.now() + 86400000);
@@ -319,30 +288,22 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   const [scheduleTimeSlot, setScheduleTimeSlot] = useState('11:00 AM');
 
   // Generated state
-  const [generatedPost, setGeneratedPost] = useState<Partial<ContentPost>>(() => {
-    const bizName = business.name || 'Our Store';
-    const bizCategory = business.category || 'Services';
-    const bizLocation = business.city || 'your area';
-    const firstService = business.services?.[0] || bizCategory;
-    const tag = bizName.replace(/[^a-zA-Z0-9]/g, '');
-    const catTag = bizCategory.replace(/[^a-zA-Z0-9]/g, '');
-
-    return {
-      title: `${firstService} Special`,
-      headline: `⚡ Exclusive Offer on ${firstService} at ${bizName}!`,
-      caption: `Looking for reliable, top-quality ${bizCategory.toLowerCase()} in ${bizLocation}? 🌟 Visit ${bizName} for premier service, trusted expertise, and dedicated support. Reach out today to claim our limited-time special offer!`,
-      cta: 'Book Consultation on WhatsApp',
-      hashtags: [`#${tag}`, `#${catTag}`, '#SpecialOffer', '#LocalBusiness', '#TrustedQuality'],
-      imageUrl: 'https://images.unsplash.com/photo-1557804506-669a67965ba0?auto=format&fit=crop&w=600&q=80',
-      reelScript: [
-        { scene: 'Scene 1 (0-4s)', visual: `Customer looking for trusted ${bizCategory}`, audio: `Need dependable ${bizCategory} in ${bizLocation}?` },
-        { scene: 'Scene 2 (4-10s)', visual: `Professional team at ${bizName} providing high-quality service`, audio: `Here is why clients across ${bizLocation} trust ${bizName}.` },
-        { scene: 'Scene 3 (10-15s)', visual: 'Delighted customer with contact options on screen', audio: 'Tap the link or message us on WhatsApp today!' },
-      ],
-    };
-  });
+  const [generatedPost, setGeneratedPost] = useState<Partial<ContentPost>>(emptyMarketingDraft);
+  const copyKey = draftCopyKey(generatedPost);
+  const currentCopyKey = React.useRef(copyKey);
+  currentCopyKey.current = copyKey;
+  const [creativeCopyKey, setCreativeCopyKey] = useState<string | null>(null);
+  const [reelCopyKey, setReelCopyKey] = useState<string | null>(null);
+  const generationInFlight = React.useRef(false);
+  const creativeInFlight = React.useRef(false);
+  const reelInFlight = React.useRef(false);
 
   const handleRenderCreative = async (templateIdToUse?: string, explicitPhotoUrl?: string, paletteIdToUse?: string) => {
+    if (!companyId || generationInFlight.current || creativeInFlight.current || !generatedPost.caption?.trim()) {
+      setPostActionError('Generate or enter draft copy before rendering.'); return;
+    }
+    const renderedKey = copyKey;
+    creativeInFlight.current = true;
     // When 'auto' or undefined is passed, the server-side combinatorial rotation engine picks an unused combo
     const isAuto = !templateIdToUse || templateIdToUse === 'auto';
     const tId = isAuto ? undefined : templateIdToUse;
@@ -374,7 +335,8 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         tag: contentType.toUpperCase(),
       });
 
-      if (res?.imageUrl) {
+      if (res?.imageUrl && currentCopyKey.current === renderedKey) {
+        setCreativeCopyKey(renderedKey);
         if (res.templateId) setSelectedTemplateId(res.templateId);
         setRenderedTemplateName(res.templateName || activeTemplate?.name || 'Branded Template');
         if (res.paletteName) setRenderedPaletteName(res.paletteName);
@@ -391,11 +353,13 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
       console.error('Failed to render creative:', err);
       setPostActionError(`Creative rendering error: ${err?.message || 'Server error'}`);
     } finally {
+      creativeInFlight.current = false;
       setIsRenderingCreative(false);
     }
   };
 
   const handleRenderReel = async () => {
+    if (!companyId || generationInFlight.current || reelInFlight.current) return;
     if (!generatedPost.reelScript || generatedPost.reelScript.length === 0) {
       setPostActionError('No reel script available to render. Please generate content first.');
       return;
@@ -406,6 +370,10 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
       reelPollIntervalRef.current = null;
     }
 
+    const renderedKey = copyKey;
+    reelInFlight.current = true;
+    setRenderedReelUrl(null);
+    setReelCopyKey(null);
     setIsRenderingReel(true);
     setReelRenderError(null);
 
@@ -432,6 +400,12 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
           const statusRes = await getReelRenderStatusApi(jobId);
           if (statusRes.success && statusRes.job) {
             const currentJob = statusRes.job;
+            if (currentJob.id !== jobId || currentJob.companyId !== effectiveCompanyId || currentCopyKey.current !== renderedKey) {
+              if (reelPollIntervalRef.current) clearInterval(reelPollIntervalRef.current);
+              reelPollIntervalRef.current = null;
+              reelInFlight.current = false; setIsRenderingReel(false);
+              setReelRenderError('Reel result does not match this draft or workspace.'); return;
+            }
             setReelJob(currentJob);
 
             if (currentJob.status === 'completed') {
@@ -439,10 +413,11 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
                 clearInterval(reelPollIntervalRef.current);
                 reelPollIntervalRef.current = null;
               }
-              setIsRenderingReel(false);
+              reelInFlight.current = false; setIsRenderingReel(false);
               if (currentJob.videoUrl) {
+                setReelCopyKey(renderedKey);
                 setRenderedReelUrl(currentJob.videoUrl);
-                setScheduleSuccessToast('✓ 15-second viral local reel video rendered successfully!');
+                setScheduleSuccessToast('✓ Reel render completed.');
                 setTimeout(() => setScheduleSuccessToast(null), 5000);
               }
             } else if (currentJob.status === 'failed') {
@@ -450,7 +425,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
                 clearInterval(reelPollIntervalRef.current);
                 reelPollIntervalRef.current = null;
               }
-              setIsRenderingReel(false);
+              reelInFlight.current = false; setIsRenderingReel(false);
               setReelRenderError(currentJob.error || 'Video rendering encountered an issue.');
             }
           }
@@ -459,7 +434,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         }
       }, 2000);
     } catch (err: any) {
-      setIsRenderingReel(false);
+      reelInFlight.current = false; setIsRenderingReel(false);
       setReelRenderError(err?.message || 'Failed to start video rendering job.');
     }
   };
@@ -493,7 +468,8 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   };
 
   const handleGenerate = async () => {
-    if (!companyId || isGenerating || isRenderingCreative || isRenderingReel) return;
+    if (!companyId || generationInFlight.current || creativeInFlight.current || reelInFlight.current || savePostInFlight.current) return;
+    generationInFlight.current = true;
     setIsGenerating(true);
     setPostActionError(null);
     try {
@@ -524,22 +500,25 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         caption: newCaption,
         cta: newCta,
         hashtags: result.hashtags || prev.hashtags,
-        reelScript: result.reelScript || prev.reelScript,
+        reelScript: result.reelScript || [],
+        imageUrl: prev.imageUrl?.includes('/generated/') ? undefined : prev.imageUrl,
       }));
 
       // Avoid rendering against the previous React draft snapshot. User may render the updated copy explicitly.
       setScheduleSuccessToast('AI draft only · review before scheduling. Saved knowledge excerpts supplied: ' + (result.sourceIds?.length || 0));
+      setCreativeCopyKey(null);
+      setReelCopyKey(null);
       setRenderedReelUrl(null);
       setReelJob(null);
       setReelRenderError(null);
     }
     } catch (err: any) { setPostActionError(err?.message || 'AI draft unavailable; existing draft retained.'); }
-    finally { setIsGenerating(false); }
+    finally { generationInFlight.current = false; setIsGenerating(false); }
   };
 
   const savePostInFlight = React.useRef(false);
   const handleSchedulePost = async () => {
-    if (!companyId || savePostInFlight.current) return;
+    if (!companyId || savePostInFlight.current || generationInFlight.current || creativeInFlight.current || reelInFlight.current) return;
     if (!generatedPost.caption || generatedPost.caption.trim().length < 3) {
       setPostActionError('Enter a caption before saving.');
       return;
@@ -557,8 +536,8 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         caption: generatedPost.caption.trim(),
         cta: generatedPost.cta || '',
         hashtags: generatedPost.hashtags || [],
-        imageUrl: generatedPost.imageUrl || undefined,
-        videoUrl: renderedReelUrl || undefined,
+        imageUrl: generatedPost.imageUrl?.includes('/generated/') && creativeCopyKey !== copyKey ? undefined : generatedPost.imageUrl || undefined,
+        videoUrl: reelCopyKey === copyKey ? renderedReelUrl || undefined : undefined,
         status: 'scheduled',
         scheduledDate: scheduleDate,
         timeSlot: scheduleTimeSlot,
@@ -1546,7 +1525,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Generated Platform Copy
+                    Draft Platform Copy
                   </span>
                   <span className="text-[10px] bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 rounded-full font-bold">
                     {language}
@@ -1575,7 +1554,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
                   </div>
                   <button
                     onClick={handleSchedulePost}
-                    disabled={isSavingPost || !companyId}
+                    disabled={isSavingPost || !companyId || isGenerating || isRenderingCreative || isRenderingReel || !generatedPost.caption?.trim()}
                     className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition shadow-xs whitespace-nowrap disabled:opacity-50"
                   >
                     {isSavingPost ? (

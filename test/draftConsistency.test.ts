@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { draftCopyKey, emptyMarketingDraft, confirmedGoogleReplyReceipt } from '../src/services/draftConsistency';
+
+const empty = emptyMarketingDraft();
+assert.equal(empty.caption,'');
+assert.equal(empty.headline,'');
+assert.equal(empty.reelScript.length,0);
+const d = {headline:'A',caption:'B',cta:'C',reelScript:[{scene:'1',visual:'V',audio:'X'}]};
+assert.equal(draftCopyKey(d),draftCopyKey({...d,imageUrl:'/uploads/photo.png'}));
+assert.notEqual(draftCopyKey(d),draftCopyKey({...d,caption:'changed'}));
+assert.notEqual(draftCopyKey(d),draftCopyKey({...d,reelScript:[{scene:'1',visual:'V',audio:'Y'}]}));
+const receipt={comment:'Thanks',updateTime:'2026-12-15T00:00:00Z'};
+assert.equal(confirmedGoogleReplyReceipt(true,receipt,'Thanks'),true);
+assert.equal(confirmedGoogleReplyReceipt(false,receipt,'Thanks'),false);
+assert.equal(confirmedGoogleReplyReceipt(true,{},'Thanks'),false);
+assert.equal(confirmedGoogleReplyReceipt(true,{...receipt,comment:'Other'},'Thanks'),false);
+assert.equal(confirmedGoogleReplyReceipt(true,{...receipt,updateTime:'invalid'},'Thanks'),false);
+assert.equal(confirmedGoogleReplyReceipt(true,{...receipt,error:{code:400}},'Thanks'),false);
+assert.equal(confirmedGoogleReplyReceipt(true,null,'Thanks'),false);
+assert.equal(confirmedGoogleReplyReceipt(true,{...receipt,comment:''},''),false);
