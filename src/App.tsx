@@ -1335,6 +1335,8 @@ export default function App() {
 
               {renderedTab === 'telegram' && (
                 <TelegramBotView
+                  key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
+                  companyId={activeCompanyId || undefined}
                   business={business}
                   onNavigate={setActiveTab}
                 />

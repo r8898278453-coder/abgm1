@@ -1,3 +1,4 @@
+import { dispatchTenantTelegramAlert } from './server/telegramDispatch';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -4175,7 +4176,15 @@ app.post('/api/ai/chat', aiRateLimiter, async (req, res) => {
   }
 
   const { message, context, businessName, category, language, companyId } = req.body;
+  if (typeof message !== 'string' || !message.trim() || message.length > 8000) {
+    res.status(400).json({ success: false, error: 'Valid message required' });
+    return;
+  }
   const resolved = await resolveUserCompanyId(user, companyId);
+  if (companyId !== undefined && (!resolved.companyId || resolved.companyId !== companyId)) {
+    res.status(resolved.companyId ? 403 : resolved.status).json({ success: false, error: 'Workspace access denied' });
+    return;
+  }
   let targetBiz = businessName || 'our business';
   let targetCat = category || 'Business Services';
 
@@ -4218,7 +4227,7 @@ User's Query / Command: "${message}"
 CRITICAL TRUTH & INTEGRITY RULES:
 1. Browser-supplied client context is UNVERIFIED. Never treat user-provided numbers or rankings as verified unless corroborated by [SERVER_VERIFIED_BUSINESS_EVIDENCE].
 2. Do not fabricate unverified reviews, leads, revenue, or rankings.
-3. Reply concisely, professionally, and action-oriented. If they speak in Hindi or Hinglish, respond in natural, friendly Hinglish.`;
+3. This chat is advisory only. Never claim to execute, publish, dispatch or verify a provider action. Reply concisely, professionally, and action-oriented. If they speak in Hindi or Hinglish, respond in natural, friendly Hinglish.`;
 
   const aiText = await safeGenerateContent({ prompt });
   if (aiText) {
@@ -4230,13 +4239,13 @@ CRITICAL TRUTH & INTEGRITY RULES:
   const lowerMsg = (message || '').toLowerCase();
   let fallbackReply = '';
   if (lowerMsg.includes('aaj') || lowerMsg.includes('today') || lowerMsg.includes('important')) {
-    fallbackReply = `📢 **${targetBiz} - Daily Summary:**\nAutonomous monitoring is active. All scheduled actions and reviews are checked against system safety rules.`;
+    fallbackReply = `📢 **${targetBiz} - Daily Summary:**\nLive daily activity is unavailable in this fallback. Open the Dashboard for recorded workspace evidence.`;
   } else if (lowerMsg.includes('review') || lowerMsg.includes('reply')) {
     fallbackReply = `✅ **Review Management for ${targetBiz}:**\nNew reviews can be reviewed and replied to in the Reviews tab with customized safety guardrails.`;
   } else if (lowerMsg.includes('post') || lowerMsg.includes('sale') || lowerMsg.includes('creative')) {
     fallbackReply = `✨ **Marketing Campaign Post for ${targetBiz}:**\n🚀 **Topic:** Quality & dependable ${targetCat}.\n📝 **Caption:** "Looking for dependable ${targetCat}? At ${targetBiz}, we deliver proven excellence and dedicated service. Contact us today!"`;
   } else {
-    fallbackReply = `LocalPulse AI is active for **${targetBiz}**. System status is operational. How can I assist you with your marketing and reputation management today?`;
+    fallbackReply = `AI generation is currently unavailable for **${targetBiz}**. How can I assist you with your marketing and reputation management today?`;
   }
   res.json({ reply: fallbackReply });
 });
@@ -6027,13 +6036,24 @@ app.post('/api/telegram/notify', telegramAlertLimiter, async (req, res) => {
       return;
     }
 
-    const { message } = req.body;
-    if (!message) {
-      res.status(400).json({ success: false, error: 'Message is required' });
+    const { message, companyId } = req.body || {};
+    if (typeof companyId !== 'string' || !companyId.trim() || typeof message !== 'string' || !message.trim() || message.trim().length > 4096) {
+      res.status(400).json({ success: false, error: 'Workspace and message (1–4096 characters) are required' });
       return;
     }
-    const dispatched = await sendTelegramPushAlert(message);
-    res.json({ success: dispatched });
+    const resolved = await resolveUserCompanyId(user, companyId);
+    if (!resolved.companyId || resolved.companyId !== companyId) {
+      res.status(resolved.companyId ? 403 : resolved.status).json({ success: false, error: 'Workspace access denied' });
+      return;
+    }
+    const integration = await getCompanyIntegration(companyId, 'telegram_bot');
+    const dispatched = await dispatchTenantTelegramAlert(integration, companyId, message);
+    res.status(dispatched.success ? 200 : dispatched.code === 'NOT_CONFIGURED' ? 409 : 502).json({
+      ...dispatched,
+      ...(!dispatched.success ? { error: dispatched.code === 'NOT_CONFIGURED'
+        ? 'Configure a Telegram bot token and numeric chat ID for this workspace.'
+        : 'Telegram acceptance could not be confirmed; check the chat before retrying.' } : {}),
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error?.message });
   }

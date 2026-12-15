@@ -927,15 +927,21 @@ export async function getRazorpayStatusApi(companyId?: string): Promise<{
 export interface TelegramNotifyResult {
   success: boolean;
   error?: string;
+  companyId?: string;
+  code?: string;
+  messageId?: number;
 }
 
-export async function sendTelegramNotifyApi(message: string): Promise<TelegramNotifyResult> {
+export async function sendTelegramNotifyApi(message: string, companyId: string): Promise<TelegramNotifyResult> {
   try {
+    if (!companyId) return { success: false, error: 'Select a workspace first' };
     const res = await apiRequest<TelegramNotifyResult>('/api/telegram/notify', {
       method: 'POST',
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, companyId }),
     });
-    return res;
+    return res.success === true && res.companyId === companyId && res.code === 'ACCEPTED' &&
+      Number.isSafeInteger(res.messageId) && Number(res.messageId) > 0 ? res :
+      { success: false, error: 'Telegram acceptance could not be confirmed; check the chat before retrying.' };
   } catch (err: any) {
     return {
       success: false,

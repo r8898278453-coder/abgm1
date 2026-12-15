@@ -23,6 +23,7 @@ import { sendTelegramNotifyApi } from '../services/authService';
 
 interface TelegramBotViewProps {
   business: BusinessProfile;
+  companyId?: string;
   onNavigate: (tab: any) => void;
 }
 
@@ -35,13 +36,13 @@ interface TelegramMessage {
   isProactive?: boolean;
 }
 
-export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNavigate }) => {
+export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, companyId, onNavigate }) => {
   const [messages, setMessages] = useState<TelegramMessage[]>([
     {
       id: 'm1',
       sender: 'bot',
-      time: '09:00 AM',
-      text: `🌅 *Good Morning! Here is your LocalPulse Executive Summary for ${business.name || 'your business'}:*\n\n• *Workspace:* ${business.name || 'Configured'}\n• *Service Area:* ${business.city || 'Local Area'}\n• *Autonomous Engine:* Active\n\n*System Status:* Real-time notifications, review alerts, and daily briefings will appear here as external events occur.`,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      text: 'This is an advisory chat preview. It does not read Telegram history or execute provider actions. Use the dashboard for recorded evidence and the test alert form to check your workspace bot.',
       buttons: [
         { label: '📊 View Dashboard', action: 'view_report' },
       ],
@@ -52,7 +53,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
   const [inputMessage, setInputMessage] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [testAlertMessage, setTestAlertMessage] = useState(
-    `🔔 Test Alert from ${business.name}: Real-time notification system verified successfully.`
+    `🔔 Test Alert from ${business.name}: Workspace notification test.`
   );
   const [isSendingAlert, setIsSendingAlert] = useState(false);
   const [alertFeedback, setAlertFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -65,17 +66,17 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
   const handleSendTestAlert = async (e?: React.FormEvent, customMsg?: string) => {
     if (e) e.preventDefault();
     const msgToSend = (customMsg || testAlertMessage).trim();
-    if (!msgToSend || isSendingAlert) return;
+    if (!companyId || !msgToSend || isSendingAlert) return;
 
     setIsSendingAlert(true);
     setAlertFeedback(null);
 
     try {
-      const res = await sendTelegramNotifyApi(msgToSend);
+      const res = await sendTelegramNotifyApi(msgToSend, companyId);
       if (res.success) {
         setAlertFeedback({
           type: 'success',
-          message: '✓ Test alert delivered to your Telegram chat successfully!',
+          message: 'Telegram accepted the test alert (message ID: ' + res.messageId + '). Read status is unknown.',
         });
         // Also reflect the dispatched alert in the interactive Telegram simulator feed
         setMessages((prev) => [
@@ -83,7 +84,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
           {
             id: `alert_${Date.now()}`,
             sender: 'bot',
-            text: `📢 *DISPATCHED TELEGRAM NOTIFICATION:*\n\n${msgToSend}`,
+            text: `📢 *TELEGRAM ACCEPTED NOTIFICATION:*\n\n${msgToSend}`,
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             isProactive: true,
           },
@@ -91,7 +92,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
       } else {
         setAlertFeedback({
           type: 'error',
-          message: `Delivery failed: ${res.error || 'Check that TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID are configured in server environment.'}`,
+          message: `Delivery failed: ${res.error || 'Check the workspace Telegram integration.'}`,
         });
       }
     } catch (err: any) {
@@ -106,7 +107,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
 
   const handleSendMessage = async (textToSend?: string) => {
     const text = textToSend || inputMessage;
-    if (!text.trim()) return;
+    if (!companyId || !text.trim() || isTyping) return;
 
     const userMsg: TelegramMessage = {
       id: `u_${Date.now()}`,
@@ -121,6 +122,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
 
     try {
       const botReply = await chatWithMarketingAgent(text, {
+        companyId,
         businessName: business.name,
         category: business.category,
         location: business.address,
@@ -132,8 +134,8 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
         text: botReply,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         buttons: [
-          { label: '⚡ Execute Action', action: 'execute' },
-          { label: '✏️ Customize', action: 'customize' },
+          { label: 'Open action queue', action: 'open_actions' },
+          { label: 'Open Dashboard', action: 'view_report' },
         ],
       };
 
@@ -144,7 +146,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
         {
           id: `err_${Date.now()}`,
           sender: 'bot',
-          text: 'I analyzed your request. Ready to deploy changes across Google Business Profile and social feeds.',
+          text: 'AI response unavailable. No provider action was executed.',
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -154,21 +156,8 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
   };
 
   const handleButtonClick = (action: string) => {
-    if (action === 'reply_review' || action === 'approve_rahul_reply') {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `bot_act_${Date.now()}`,
-          sender: 'bot',
-          text: '✅ Public reply verified & published to Google Maps profile in real-time.',
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ]);
-    } else if (action === 'view_report') {
-      onNavigate('dashboard');
-    } else {
-      handleSendMessage(`Execute action: ${action}`);
-    }
+    if (action === 'view_report') onNavigate('dashboard');
+    else if (action === 'open_actions') onNavigate('autonomous');
   };
 
   return (
@@ -181,14 +170,14 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
             Telegram AI Command Center
           </h1>
           <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
-            Your 24/7 Autonomous Marketing Director in your pocket. Control 80% of operations without opening the dashboard.
+            Advisory chat preview and tenant-specific Telegram notification testing. Actual actions require the existing approval and execution workflow.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 px-3.5 py-1.5 rounded-xl text-xs font-bold shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            Bot Connected: @LocalPulseAI_bot
+            <span className="w-2 h-2 rounded-full bg-slate-400" />
+            Bot status not checked
           </span>
         </div>
       </div>
@@ -226,7 +215,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
             />
             <button
               type="submit"
-              disabled={!testAlertMessage.trim() || isSendingAlert}
+              disabled={!companyId || !testAlertMessage.trim() || isSendingAlert}
               className="inline-flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs px-4 py-2 rounded-xl transition shadow-xs whitespace-nowrap active:scale-95"
             >
               {isSendingAlert ? (
@@ -284,7 +273,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
                 <span>LocalPulse AI Manager</span>
                 <span className="bg-indigo-100 text-indigo-700 text-[10px] px-1.5 py-0.5 rounded-md font-bold">BOT</span>
               </div>
-              <div className="text-[11px] text-slate-500 font-medium">Online 24/7 • Autonomous Marketing Agent</div>
+              <div className="text-[11px] text-slate-500 font-medium">Advisory preview · not a live Telegram conversation</div>
             </div>
           </div>
           <button
@@ -321,7 +310,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
                     }`}
                   >
                     <span>{msg.time}</span>
-                    {!isBot && <CheckCheck className="w-3.5 h-3.5" />}
+                    
                   </div>
                 </div>
 
@@ -346,7 +335,7 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
           {isTyping && (
             <div className="flex items-center gap-2 text-xs text-slate-500 italic bg-white p-3 rounded-2xl w-fit border border-slate-200 shadow-2xs">
               <Sparkles className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
-              <span>LocalPulse AI is typing & analyzing your business data...</span>
+              <span>Requesting advisory response...</span>
             </div>
           )}
 
@@ -369,16 +358,16 @@ export const TelegramBotView: React.FC<TelegramBotViewProps> = ({ business, onNa
             📊 What happened today?
           </button>
           <button
-            onClick={() => handleSendMessage('Create a laptop repair discount post for tomorrow on Google')}
+            onClick={() => handleSendMessage('Suggest a draft promotion for tomorrow')}
             className="bg-white hover:bg-slate-100 text-slate-700 px-3.5 py-1.5 rounded-full whitespace-nowrap border border-slate-200 font-semibold shadow-2xs transition"
           >
             🔥 Create a post for tomorrow
           </button>
           <button
-            onClick={() => handleSendMessage('Why did my Nerul ranking drop and how do we fix it?')}
+            onClick={() => handleSendMessage('How can I evaluate changes in local ranking?')}
             className="bg-white hover:bg-slate-100 text-slate-700 px-3.5 py-1.5 rounded-full whitespace-nowrap border border-slate-200 font-semibold shadow-2xs transition"
           >
-            📍 Why did my Nerul ranking drop?
+            📍 Evaluate local ranking
           </button>
         </div>
 

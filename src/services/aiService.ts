@@ -32,6 +32,7 @@ function getAiHeaders(): Record<string, string> {
 
 export async function askAiChat(params: {
   message: string;
+  companyId?: string;
   context?: any;
   businessName?: string;
   category?: string;
@@ -61,15 +62,16 @@ export async function askAiChat(params: {
   } catch {
     // Graceful fallback without noisy logs
   }
-  return `LocalPulse AI Response: Based on current metrics, your Google profile visibility in Sector 17 is strong at #2. Prioritize approving the 4 review drafts and publishing the weekend offer to maintain top rank!`;
+  return 'AI response unavailable. No action was executed and no business metrics were verified.';
 }
 
 export async function chatWithMarketingAgent(
   message: string,
-  context?: { businessName?: string; category?: string; location?: string }
+  context?: { businessName?: string; category?: string; location?: string; companyId?: string }
 ): Promise<string> {
   return askAiChat({
     message,
+    companyId: context?.companyId,
     businessName: context?.businessName,
     category: context?.category,
   });
