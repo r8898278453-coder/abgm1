@@ -1,3 +1,5 @@
+import { readReservedGoogleReply } from './server/googleReviewReadback';
+import { completeGoogleReviewDispatch } from './server/db';
 import { selectDraftReview, parseMarketingDraft, draftKnowledgeContext } from './server/aiDraftEvidence';
 import { reviewEvidenceState } from './server/reviewEvidence';
 import { readKnowledgeBase, mutateKnowledgeRecords, searchSavedKnowledge } from './server/knowledgeBase';
@@ -3501,6 +3503,39 @@ app.post(['/api/reviews/:id/reply', '/api/reviews/:id/replyText'], validateBody(
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
   }
+});
+
+// Read-only provider reconciliation. Never re-send a reserved comment.
+app.post('/api/reviews/:id/reconcile', aiRateLimiter, async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
+    const companyId = req.body?.companyId;
+    const reviewId = req.params.id;
+    if (typeof companyId !== 'string' || !companyId.trim() || !reviewId) {
+      res.status(400).json({ success: false, error: 'Workspace and review ID required' }); return;
+    }
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const review = await getReviewById(reviewId);
+    if (!review || review.company_id !== companyId || review.id !== reviewId) {
+      res.status(404).json({ success: false, error: 'Review not found in workspace' }); return;
+    }
+    const integration = await getCompanyIntegration(companyId, 'google_gmb_oauth');
+    const result = await readReservedGoogleReply(integration, companyId, review);
+    if (result.code !== 'CONFIRMED' || !review.external_review_id || !review.reply_text) {
+      res.status(409).json({ success: false, companyId, reviewId, code: result.code,
+        error: 'Matching approved Google reply not confirmed. Reservation retained; do not resend.' }); return;
+    }
+    // A concurrent successful completion is acceptable only if the persisted record exactly matches.
+    await completeGoogleReviewDispatch(companyId, reviewId, review.external_review_id, review.reply_text);
+    const saved = await getReviewById(reviewId);
+    if (!saved || saved.id !== reviewId || saved.company_id !== companyId || saved.external_review_id !== review.external_review_id ||
+        saved.reply_text !== review.reply_text || saved.replied !== true || saved.reply_status !== 'GOOGLE_PUBLISHED') {
+      res.status(503).json({ success: false, error: 'Provider readback matched but persistence is unconfirmed; do not resend.' }); return;
+    }
+    res.json({ success: true, companyId, reviewId, review: saved, code: 'CONFIRMED', providerUpdatedAt: result.providerUpdatedAt });
+  } catch { res.status(503).json({ success: false, error: 'Review reconciliation unavailable; do not resend.' }); }
 });
 
 // Delete a review

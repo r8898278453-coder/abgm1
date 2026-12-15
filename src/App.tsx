@@ -722,7 +722,7 @@ export default function App() {
   };
 
   const handleAddReviewReply = (review: ReviewItem) => {
-    if (!isCurrentReviewWorkspace() || review.replyStatus !== 'LOCAL_ONLY') return;
+    if (!isCurrentReviewWorkspace() || !['LOCAL_ONLY', 'GOOGLE_PUBLISHED'].includes(review.replyStatus || '')) return;
     setReviews(prev => prev.map(r => r.id === review.id ? review : r));
     refreshGrowthScore();
   };

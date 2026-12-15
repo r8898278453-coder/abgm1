@@ -1,3 +1,4 @@
+import { resolveGoogleReviewResource, approvedReplyMatches } from './googleReviewReadback';
 import { confirmedGoogleReplyReceipt } from '../src/services/draftConsistency';
 import { holidayAllowsDispatch } from './holidayPolicy';
 import { getCompanyDataPayload } from './db';
@@ -714,12 +715,9 @@ export async function executeAutonomousAction(
 
       // Check if Google Business Profile OAuth API is configured for this tenant
       const gmbIntegration = await getCompanyIntegration(action.company_id, 'google_gmb_oauth');
-      const oauthToken = gmbIntegration?.credentials?.oauthToken;
-      const accountId = gmbIntegration?.credentials?.accountId;
-      const locationId = gmbIntegration?.credentials?.locationId;
-
       const providerReviewId = reviewEvidenceState(targetReview).providerDispatchEligible ? targetReview.external_review_id : null;
-      if (oauthToken && accountId && locationId && providerReviewId) {
+      const resource = providerReviewId ? resolveGoogleReviewResource(gmbIntegration, action.company_id, providerReviewId) : null;
+      if (providerReviewId && resource) {
         const latestCompany = await getCompanyById(action.company_id);
         if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) throw new Error('REVIEW_DISPATCH_PAUSED');
         if (!await reserveGoogleReviewDispatch(action.company_id, reviewId, providerReviewId, replyText.trim())) {
@@ -729,18 +727,18 @@ export async function executeAutonomousAction(
         if (!await holidayAllowsDispatch(action.company_id, getCompanyDataPayload) || isGlobalEmergencyStopActive() ||
             !(await getCompanyById(action.company_id))?.autopilot_enabled) throw new Error('REVIEW_DISPATCH_RESERVED_PAUSED');
         try {
-          const gmbUrl = `https://mybusiness.googleapis.com/v4/${encodeURIComponent(accountId)}/${encodeURIComponent(locationId)}/reviews/${encodeURIComponent(providerReviewId)}/reply`;
+          const gmbUrl = resource.url + '/reply';
           const gmbRes = await fetch(gmbUrl, {
             method: 'PUT',
             headers: {
-              Authorization: `Bearer ${oauthToken}`,
+              Authorization: `Bearer ${resource.token}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({ comment: replyText.trim() }),
             redirect: 'error', signal: AbortSignal.timeout(6000),
           });
           const receipt = await gmbRes.json().catch(() => null);
-          if (confirmedGoogleReplyReceipt(gmbRes.ok, receipt, replyText.trim())) {
+          if (confirmedGoogleReplyReceipt(gmbRes.ok, receipt, replyText.trim()) && approvedReplyMatches(receipt, replyText.trim())) {
             replyStatus = 'GOOGLE_PUBLISHED';
             liveGoogleSync = true;
           } else {

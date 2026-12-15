@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { ReviewItem, BusinessProfile } from '../types';
 import { generateReviewReply } from '../services/aiService';
-import { createReviewApi, replyToReviewApi, deleteReviewApi } from '../services/authService';
+import { createReviewApi, replyToReviewApi, deleteReviewApi, reconcileReviewReplyApi } from '../services/authService';
 
 export function reviewSourceLabel(review: ReviewItem): string {
   if (reviewEvidenceState(review).providerVerified && review.provenanceStatus === 'GOOGLE_VERIFIED') return 'Google review · provider verified';
@@ -171,6 +171,22 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
     } finally {
       setIsReplyingId(null);
     }
+  };
+
+  const reconcileInFlight = React.useRef(false);
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+  const handleReconcileReply = async (review: ReviewItem) => {
+    if (!companyId || review.replyStatus !== 'DISPATCH_RESERVED' || reconcileInFlight.current) return;
+    reconcileInFlight.current = true;
+    setReconcilingId(review.id); setActionError(null); setActionSuccess(null);
+    try {
+      const saved = await reconcileReviewReplyApi(review.id, companyId);
+      setLocalReviews(prev => prev.map(r => r.id === saved.id ? saved : r));
+      onAddReply(saved);
+      setActionSuccess('Matching approved Google reply confirmed and saved. No reply was re-sent.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Reconciliation unavailable; reservation retained. Do not resend.');
+    } finally { reconcileInFlight.current = false; setReconcilingId(null); }
   };
 
   const handleCreateReview = async (e: React.FormEvent) => {
@@ -576,6 +592,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                         <span className="text-slate-500 font-normal">{review.replyDate}</span>
                       </div>
                       <p className="text-slate-700 leading-relaxed">{review.replyStatus === "DISPATCH_RESERVED" && <strong>Reserved draft (not a confirmed reply): </strong>}{review.replyText}</p>
+                      {review.replyStatus === "DISPATCH_RESERVED" && <button type="button" disabled={!companyId || !!reconcilingId} onClick={() => void handleReconcileReply(review)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-bold disabled:opacity-50">{reconcilingId === review.id ? "Checking Google…" : "Check Google reply (read only)"}</button>}
                     </div>
                   ) : draft !== undefined ? (
                     <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4 space-y-3">

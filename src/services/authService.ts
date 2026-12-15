@@ -304,6 +304,19 @@ export async function replyToReviewApi(reviewId: string, replyText: string, comp
   }
 }
 
+export async function reconcileReviewReplyApi(reviewId: string, companyId: string): Promise<ReviewItem> {
+  const result = await apiRequest<any>(`/api/reviews/${encodeURIComponent(reviewId)}/reconcile`, {
+    method: 'POST', body: JSON.stringify({ companyId }),
+  });
+  const row = result?.review;
+  if (result?.success !== true || result.code !== 'CONFIRMED' || result.companyId !== companyId ||
+      result.reviewId !== reviewId || row?.id !== reviewId || row.company_id !== companyId ||
+      row.reply_status !== 'GOOGLE_PUBLISHED' || row.replied !== true ||
+      typeof row.reply_text !== 'string' || !row.reply_text.trim())
+    throw new Error('Review readback persistence not confirmed. Do not resend.');
+  return mapPersistedReview(row);
+}
+
 export async function deleteReviewApi(reviewId: string, companyId?: string): Promise<boolean> {
   try {
     const url = companyId
