@@ -1,3 +1,4 @@
+import { planReviewDispatchIdentityColumn } from '../server/migrator';
 import { strict as assert } from 'assert';
 import {
   MIGRATIONS,
@@ -603,3 +604,13 @@ runAllTests().catch((err) => {
   assert.throws(() => planReviewEvidenceColumns([...current,col('date',64)]), /COLUMN_INVALID/);
   assert.ok(planReviewEvidenceColumns([col('date',100,'NO')])[0].includes('VARCHAR(100)'));
 }
+
+ // ABGM-01: additive migration is retry-safe and rejects incompatible schema.
+ {
+   const column = { COLUMN_NAME: 'dispatch_identity', DATA_TYPE: 'varchar', CHARACTER_MAXIMUM_LENGTH: 900, IS_NULLABLE: 'YES' };
+   assert.deepEqual(planReviewDispatchIdentityColumn([]), ['ALTER TABLE reviews ADD COLUMN dispatch_identity VARCHAR(900) DEFAULT NULL']);
+   assert.deepEqual(planReviewDispatchIdentityColumn([column]), []);
+   for (const invalid of [{ ...column, CHARACTER_MAXIMUM_LENGTH: 899 }, { ...column, CHARACTER_MAXIMUM_LENGTH: 'bad' }, { ...column, IS_NULLABLE: 'NO' }, { ...column, DATA_TYPE: 'text' }]) {
+     assert.throws(() => planReviewDispatchIdentityColumn([invalid]), /REVIEW_DISPATCH_IDENTITY_COLUMN_INVALID/);
+   }
+ }
