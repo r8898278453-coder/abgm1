@@ -1,3 +1,4 @@
+import { summarizeReviewEvidence, reviewActionReceiptLabel } from '../src/services/reviewEvidence';
 import { mapPersistedReview, isConfirmedLocalReviewReply } from '../src/services/authService';
 import { reviewSourceLabel, reviewReplyLabel } from '../src/components/ReviewsView';
 import { buildCalendarDrafts } from '../src/components/CalendarView';
@@ -337,4 +338,32 @@ console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS
   assert.strictEqual(isConfirmedLocalReviewReply(receipt, 'c1', 'r1', 'Other'), false);
   assert.strictEqual(isConfirmedLocalReviewReply({ ...receipt, review: { ...raw, reply_status: 'GOOGLE_PUBLISHED' } }, 'c1', 'r1', 'Thanks'), false);
   assert.strictEqual(isConfirmedLocalReviewReply({ ...receipt, review: { ...raw, company_id: 'c2' } }, 'c1', 'r1', 'Thanks'), false);
+}
+
+
+{
+  const fresh = { id: 'fresh', source: 'google', rating: 4, replied: false };
+  const local = { id: 'local', source: 'google', rating: 5, replied: true, replyStatus: 'LOCAL_ONLY' };
+  const published = { id: 'pub', source: 'google', rating: null, replied: true, replyStatus: 'GOOGLE_PUBLISHED' };
+  const failed = { id: 'failed', source: 'google', rating: null, replied: false, replyStatus: 'FAILED' };
+  const manual = { id: 'manual', source: 'manual', rating: 3, replied: true, replyStatus: 'LOCAL_ONLY' };
+  const stats = summarizeReviewEvidence([fresh, local, published, failed, manual], 'c1');
+  assert.strictEqual(stats.reviews.length, 5);
+  assert.deepStrictEqual(stats.pending.map(r => r.id), ['fresh', 'local', 'failed']);
+  assert.deepStrictEqual(stats.actionable.map(r => r.id), ['fresh']);
+  assert.strictEqual(stats.localOnly.length, 2);
+  assert.strictEqual(stats.published.length, 1);
+  assert.strictEqual(stats.averageRating, 4);
+  assert.strictEqual(stats.positiveRatingPercent, 67);
+  assert.strictEqual(summarizeReviewEvidence([published]).averageRating, null);
+  assert.strictEqual(summarizeReviewEvidence([]).positiveRatingPercent, null);
+  assert.strictEqual(summarizeReviewEvidence([fresh, fresh]).reviews.length, 0);
+  assert.strictEqual(summarizeReviewEvidence([{ ...fresh, company_id: 'foreign' }], 'c1').reviews.length, 0);
+  assert.strictEqual(reviewReplyLabel({ ...local, replyStatus: 'GOOGLE_PUBLISHED', provenanceStatus: 'USER_ENTERED' }), 'Recorded reply · publication unconfirmed');
+  assert.ok(reviewSourceLabel({ ...fresh, source: 'manual', provenanceStatus: 'GOOGLE_VERIFIED' }).includes('Unverified'));
+  const action = { execution_state: 'executed', verification_state: 'verified', provider_response: { provider: 'local_crm_database', replyStatus: 'LOCAL_ONLY', liveGoogleSync: false } };
+  assert.strictEqual(reviewActionReceiptLabel(action), 'Local record confirmed · not published');
+  assert.strictEqual(reviewActionReceiptLabel({ ...action, provider_response: { ...action.provider_response, providerPublicationConfirmed: true } }), 'Reply outcome unconfirmed');
+  assert.strictEqual(reviewActionReceiptLabel({ ...action, provider_response: { provider: 'google_business_profile_oauth', replyStatus: 'GOOGLE_PUBLISHED', liveGoogleSync: true } }), 'Google accepted reply');
+  assert.strictEqual(reviewActionReceiptLabel({ ...action, verification_state: 'unavailable' }), 'Reply outcome unconfirmed');
 }

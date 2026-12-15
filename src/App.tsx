@@ -1,3 +1,4 @@
+import { reviewEvidenceState, scopedReviewEvidence } from './services/reviewEvidence';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -739,7 +740,7 @@ export default function App() {
     const defaultReply = `Thank you for choosing ${business.name || 'our business'}! We appreciate your support and feedback.`;
     let failed = 0;
     try {
-      for (const review of reviews.filter(r => !r.replied)) {
+      for (const review of scopedReviewEvidence(reviews, companyId, true).filter(r => reviewEvidenceState(r).mayCreateReply)) {
         if (!isCurrentReviewWorkspace()) return;
         try {
           const confirmed = await replyToReviewApi(review.id, defaultReply, companyId);
@@ -1079,7 +1080,7 @@ export default function App() {
               setViewMode('web');
             }
           }}
-          unansweredReviewsCount={(reviews || []).filter((r) => !r.replied).length}
+          unansweredReviewsCount={scopedReviewEvidence(reviews || [], activeCompanyId || undefined, true).filter(r => !reviewEvidenceState(r).confirmed).length}
           criticalIssuesCount={(auditItems || []).filter((a) => a.severity === 'critical' && !a.resolved).length}
           newLeadsCount={(leads || []).filter((l) => l.stage === 'new').length}
           isAutopilotOn={isAutopilotOn}
@@ -1200,7 +1201,7 @@ export default function App() {
                       onNavigate={setActiveTab}
                       onQuickApproveReviews={handleQuickApproveReviews}
                       onPublishPost={handlePublishPost}
-                      unansweredReviews={(reviews || []).filter((r) => !r.replied).length}
+                      unansweredReviews={scopedReviewEvidence(reviews || [], activeCompanyId || undefined, true).filter(r => !reviewEvidenceState(r).confirmed).length}
                       newLeadsCount={(leads || []).filter((l) => l.stage === 'new').length}
                     />
                   )}

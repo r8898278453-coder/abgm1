@@ -1,3 +1,4 @@
+import { reviewActionReceiptLabel } from '../services/reviewEvidence';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Cpu,
@@ -519,7 +520,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               {[
                 { key: 'googlePosts', label: 'Google Business Profile Posts', desc: 'Promotional updates, offers, and seasonal posts.' },
-                { key: 'reviewReplies', label: 'Customer Review Replies', desc: 'Public responses to Google and social client reviews.' },
+                { key: 'reviewReplies', label: 'Customer Review Replies', desc: 'Local response records or separately confirmed Google publication.' },
                 { key: 'socialPosts', label: 'Social Media Updates', desc: 'LinkedIn, Instagram, & Facebook content drafts.' },
                 { key: 'promotionalOffers', label: 'Discount & WhatsApp Offers', desc: 'Broadcast deals with financial concessions or quotes.' },
                 { key: 'profileEdits', label: 'Business Profile & Hours Edits', desc: 'Holiday timings, phone changes, category adjustments.' },
@@ -619,7 +620,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           {act.verification_state === 'verified' && (
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
-                              <ShieldCheck className="w-3 h-3" /> {act.provider_response?.provider === 'local_crm_database'
+                              <ShieldCheck className="w-3 h-3" /> {act.action_type === 'review_reply' ? reviewActionReceiptLabel(act) : act.provider_response?.provider === 'local_crm_database'
                                 ? 'Local record confirmed'
                                 : act.provider_response?.dispatchStatus === 'ACCEPTED'
                                   ? (act.provider_response?.deliveryStatus === 'READ' ? 'WhatsApp read confirmed'

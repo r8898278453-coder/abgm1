@@ -2573,7 +2573,8 @@ export async function updateReviewReply(
   reviewId: string,
   replyText: string,
   companyId?: string,
-  replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' = 'LOCAL_ONLY'
+  replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' = 'LOCAL_ONLY',
+  onlyIfUnrecorded = false
 ): Promise<boolean> {
   const replyDate = new Date().toISOString().split('T')[0];
   try {
@@ -2582,7 +2583,8 @@ export async function updateReviewReply(
       const scope = companyId ? ' AND company_id = ?' : '';
       const scopeParams = companyId ? [companyId] : [];
       const [write] = await db.query<mysql.ResultSetHeader>(
-        'UPDATE reviews SET replied = 1, reply_text = ?, reply_date = ?, reply_status = ? WHERE id = ?' + scope,
+        'UPDATE reviews SET replied = 1, reply_text = ?, reply_date = ?, reply_status = ? WHERE id = ?' + scope +
+        (onlyIfUnrecorded ? " AND COALESCE(replied, 0) = 0 AND COALESCE(TRIM(reply_text), '') = '' AND COALESCE(reply_status, '') = ''" : ''),
         [replyText, replyDate, replyStatus, reviewId, ...scopeParams]);
       if (write.affectedRows === 1) return true;
       const [rows]: any = await db.query(
@@ -2598,6 +2600,9 @@ export async function updateReviewReply(
   assertNotProductionFallback('updateReviewReply');
   const existing = inMemoryReviews.find((r) => r.id === reviewId && (!companyId || r.company_id === companyId));
   if (existing) {
+    if (onlyIfUnrecorded && (existing.replied || existing.reply_text?.trim() || existing.reply_status)) {
+      return existing.replied === true && existing.reply_text === replyText && existing.reply_status === replyStatus;
+    }
     existing.replied = true;
     existing.reply_text = replyText;
     existing.reply_date = replyDate;

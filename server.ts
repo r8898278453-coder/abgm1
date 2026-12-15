@@ -3479,10 +3479,10 @@ app.post(['/api/reviews/:id/reply', '/api/reviews/:id/replyText'], validateBody(
       res.status(403).json({ success: false, error: 'Review workspace mismatch' });
       return;
     }
-    const success = await updateReviewReply(id, replyText.trim(), realCompanyId, 'LOCAL_ONLY');
+    const success = await updateReviewReply(id, replyText.trim(), realCompanyId, 'LOCAL_ONLY', true);
 
     if (!success) {
-      res.status(404).json({ success: false, error: 'Review not found' });
+      res.status(409).json({ success: false, error: 'Reply not saved: review missing or existing reply requires reconciliation' });
       return;
     }
 

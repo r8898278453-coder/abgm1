@@ -1,3 +1,4 @@
+import { reviewEvidenceState, scopedReviewEvidence } from '../services/reviewEvidence';
 import React, { useState, useEffect } from 'react';
 import {
   Star,
@@ -24,16 +25,17 @@ import { generateReviewReply } from '../services/aiService';
 import { createReviewApi, replyToReviewApi, deleteReviewApi } from '../services/authService';
 
 export function reviewSourceLabel(review: ReviewItem): string {
-  if (review.provenanceStatus === 'GOOGLE_VERIFIED') return 'Google review · provider verified';
-  if (review.provenanceStatus === 'FACEBOOK_VERIFIED') return 'Facebook review · provider verified';
-  if (review.provenanceStatus === 'OTHER_PROVIDER_VERIFIED') return 'Provider-verified review';
+  if (reviewEvidenceState(review).providerVerified && review.provenanceStatus === 'GOOGLE_VERIFIED') return 'Google review · provider verified';
+  if (reviewEvidenceState(review).providerVerified && review.provenanceStatus === 'FACEBOOK_VERIFIED') return 'Facebook review · provider verified';
+  if (reviewEvidenceState(review).providerVerified && review.provenanceStatus === 'OTHER_PROVIDER_VERIFIED') return 'Provider-verified review';
   return review.provenanceStatus === 'USER_ENTERED' ? 'Manually recorded · ' + review.source : 'Unverified source · ' + review.source;
 }
 export function reviewReplyLabel(review: ReviewItem): string {
-  if (review.replyStatus === 'GOOGLE_PUBLISHED' || review.replyStatus === 'GOOGLE_VERIFIED') return 'Google publication confirmed';
-  if (review.replyStatus === 'LOCAL_ONLY') return 'Saved locally · not published';
+  const evidence = reviewEvidenceState(review);
+  if (evidence.googlePublished) return 'Google publication confirmed';
+  if (evidence.localRecorded) return 'Saved locally · not published';
   if (review.replyStatus === 'FAILED') return 'Reply publication failed';
-  return 'Recorded reply · publication unconfirmed';
+  return evidence.mayCreateReply ? 'No recorded reply' : 'Recorded reply · publication unconfirmed';
 }
 
 interface ReviewsViewProps {
@@ -114,6 +116,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
     ((business as any).googlePlaceId ? `https://search.google.com/local/writereview?placeid=${(business as any).googlePlaceId}` : null);
 
   const handleGenerateReply = async (review: ReviewItem) => {
+    if (!reviewEvidenceState(review).mayCreateReply) return;
     setGeneratingForId(review.id);
     const reply = await generateReviewReply({
       reviewText: review.content,
@@ -128,6 +131,8 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   };
 
   const handlePublishReply = async (reviewId: string) => {
+    const target = scopedReviewEvidence(localReviews, companyId, true).find(r => r.id === reviewId);
+    if (!companyId || !target || !reviewEvidenceState(target).mayCreateReply || isReplyingId) return;
     const text = draftReplies[reviewId];
     if (!text || !text.trim()) return;
 
@@ -235,9 +240,10 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
     }
   };
 
-  const filteredReviews = localReviews.filter((r) => {
+  const visibleReviews = scopedReviewEvidence(localReviews, companyId, true) as ReviewItem[];
+  const filteredReviews = visibleReviews.filter((r) => {
     if (filter === 'all') return true;
-    if (filter === 'unanswered') return !r.replied;
+    if (filter === 'unanswered') return !reviewEvidenceState(r).confirmed;
     if (filter === 'negative') return r.rating !== null && r.rating <= 3;
     if (filter === 'positive') return r.rating !== null && r.rating >= 4;
     return true;
@@ -471,7 +477,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                   filter === 'all' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 bg-slate-50 border border-slate-200'
                 }`}
               >
-                All ({reviews.length})
+                All ({visibleReviews.length})
               </button>
               <button
                 onClick={() => setFilter('unanswered')}
@@ -479,7 +485,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                   filter === 'unanswered' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 bg-slate-50 border border-slate-200'
                 }`}
               >
-                Unanswered ({reviews.filter((r) => !r.replied).length})
+                Pending confirmation ({visibleReviews.filter(r => !reviewEvidenceState(r).confirmed).length})
               </button>
               <button
                 onClick={() => setFilter('negative')}
@@ -565,11 +571,11 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                   </p>
 
                   {/* Existing reply or draft */}
-                  {review.replied ? (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs space-y-1">
+                  {!reviewEvidenceState(review).mayCreateReply ? (
+                    <div className={`rounded-2xl p-4 text-xs space-y-1 border ${reviewEvidenceState(review).confirmed ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
                       <div className="flex items-center justify-between text-emerald-800 font-bold text-[11px]">
                         <span className="flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> {reviewReplyLabel(review)}
+                          {reviewEvidenceState(review).confirmed ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />} {reviewReplyLabel(review)}
                         </span>
                         <span className="text-slate-500 font-normal">{review.replyDate}</span>
                       </div>
@@ -616,7 +622,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                           </button>
                           <button
                             onClick={() => handlePublishReply(review.id)}
-                            disabled={isReplyingId === review.id || !draft.trim()}
+                            disabled={!!isReplyingId || !draft.trim()}
                             className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 transition shadow-xs disabled:opacity-50"
                           >
                             <Send className="w-3 h-3" />

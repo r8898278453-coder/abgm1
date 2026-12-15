@@ -1,3 +1,4 @@
+import { summarizeReviewEvidence } from '../services/reviewEvidence';
 import React, { useEffect, useState } from 'react';
 import { fetchRevenueAttributionApi, type RevenueAttributionResult } from '../services/authService';
 import {
@@ -66,12 +67,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return () => { current = false; };
   }, [companyId, leads, revenueRefresh]);
   const revenue = revenueResult?.companyId === companyId ? revenueResult : null;
-  const safeReviews = reviews || [];
+  const reviewSummary = summarizeReviewEvidence(reviews || [], companyId);
+  const safeReviews = reviewSummary.reviews as ReviewItem[];
   const safePosts = posts || [];
   const safeAudit = auditItems || [];
   const safeLeads = leads || [];
 
-  const unanswered = safeReviews.filter((r) => !r.replied);
+  const unanswered = reviewSummary.pending as ReviewItem[];
+  const actionable = reviewSummary.actionable;
   const pendingPost = safePosts.find(p => p.status === 'unknown') || safePosts.find(p => p.status === 'scheduled');
   const [checkingPost, setCheckingPost] = useState(false);
   const handlePendingPost = async () => {
@@ -90,9 +93,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const wonLeads = safeLeads.filter((l) => l.stage === 'won').length;
 
   const totalReviews = safeReviews.length;
-  const positiveReviews = safeReviews.filter((r) => r.rating >= 4).length;
-  const positiveSentimentPct = totalReviews > 0 ? Math.round((positiveReviews / totalReviews) * 100) : 0;
-  const avgRating = totalReviews > 0 ? (safeReviews.reduce((acc, r) => acc + r.rating, 0) / totalReviews).toFixed(1) : 'N/A';
+  const positiveSentimentPct = reviewSummary.positiveRatingPercent;
+  const avgRating = reviewSummary.averageRating === null ? 'Unavailable' : reviewSummary.averageRating.toFixed(1);
 
   const isGoogleConnected = Boolean(business.connectedAccounts?.googleBusiness);
 
@@ -136,9 +138,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </h1>
             <p className="text-slate-600 text-xs sm:text-sm mt-2 leading-relaxed">
               {unanswered.length > 0
-                ? `You have ${unanswered.length} customer review${unanswered.length > 1 ? 's' : ''} awaiting response. Quick AI approval is ready to maintain 100% response velocity.`
+                ? `You have ${unanswered.length} customer review${unanswered.length > 1 ? 's' : ''} without a confirmed response for their source. Local replies do not establish Google publication.`
                 : totalReviews > 0
-                ? `All recorded reviews are currently answered. Reputation health reflects ${positiveSentimentPct}% positive sentiment.`
+                ? 'All recorded reviews have a confirmed response for their source.'
                 : 'Customer review telemetry is currently unavailable. Connect Google Business Profile to sync customer feedback.'}
               {pendingPost && (pendingPost.status === 'unknown' ? ' 1 post needs provider verification.' : ' 1 scheduled post ready for publication.')}
             </p>
@@ -307,23 +309,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-sm text-slate-900">
-                    {unanswered.length > 0 ? `${unanswered.length} Reviews Pending Reply` : 'All Reviews Replied'}
+                    {unanswered.length > 0 ? `${unanswered.length} Reviews Pending Reply` : totalReviews > 0 ? 'All source responses confirmed' : 'No recorded reviews'}
                   </h3>
                   <p className="text-[11px] text-slate-500 font-medium">Reputation Safeguard</p>
                 </div>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 {unanswered.length > 0
-                  ? 'AI has drafted responses embedding localized keywords to maintain 100% response rate.'
-                  : 'Customer sentiment is healthy and all public reviews have verified professional responses.'}
+                  ? `${actionable.length} eligible for a new local reply; other pending records require reconciliation.`
+                  : 'No outstanding confirmed-response gaps among recorded reviews.'}
               </p>
             </div>
             <div className="mt-4 pt-3 border-t border-slate-200">
               <button
-                onClick={unanswered.length > 0 ? onQuickApproveReviews : () => onNavigate('reviews')}
+                onClick={actionable.length > 0 ? onQuickApproveReviews : () => onNavigate('reviews')}
                 className="w-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition text-center shadow-xs"
               >
-                {unanswered.length > 0 ? `Save ${unanswered.length} Local Replies` : 'Open Review Manager'}
+                {actionable.length > 0 ? `Save ${actionable.length} Local Replies` : 'Open Review Manager'}
               </button>
             </div>
           </div>
@@ -618,10 +620,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="text-base font-black text-slate-900 mt-0.5">★ {avgRating}</div>
             </div>
             <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200">
-              <div className="text-[10px] text-slate-500 font-bold">Sentiment</div>
-              <div className="text-base font-black text-indigo-600 mt-0.5">{positiveSentimentPct}% Positive</div>
+              <div className="text-[10px] text-slate-500 font-bold">Positive ratings</div>
+              <div className="text-base font-black text-indigo-600 mt-0.5">{positiveSentimentPct === null ? 'Unavailable' : `${positiveSentimentPct}% Positive`}</div>
             </div>
           </div>
+
+          <div className="text-xs text-slate-600">{reviewSummary.localOnly.length} local replies · {reviewSummary.published.length} Google publications confirmed · {unanswered.length} pending confirmation</div>
 
           {/* Highlighted review */}
           {unanswered[0] ? (
@@ -629,7 +633,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="flex items-center justify-between mb-1.5">
                 <div className="flex items-center gap-2 font-bold text-slate-900">
                   <span>{unanswered[0].author}</span>
-                  <span className="text-amber-500 font-bold">★ {unanswered[0].rating}.0</span>
+                  <span className="text-amber-500 font-bold">{unanswered[0].rating === null ? 'Rating unavailable' : `★ ${unanswered[0].rating}.0`}</span>
                 </div>
                 <span className="text-slate-500">{unanswered[0].relativeTime}</span>
               </div>
@@ -642,14 +646,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onClick={() => onNavigate('reviews')}
                   className="text-xs text-indigo-600 hover:text-indigo-700 font-bold"
                 >
-                  Generate AI Reply →
+                  Open Review Manager →
                 </button>
               </div>
             </div>
           ) : (
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-center text-xs text-emerald-700 font-medium">
               <CheckCircle2 className="w-5 h-5 mx-auto mb-1 text-emerald-600" />
-              All incoming customer reviews have been answered!
+              {totalReviews > 0 ? 'All recorded reviews have a confirmed response for their source.' : 'No reviews recorded yet.'}
             </div>
           )}
         </div>
