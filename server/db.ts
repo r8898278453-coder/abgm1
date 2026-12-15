@@ -1,3 +1,4 @@
+import { REVIEW_DISPATCH_RESERVED, validReviewDispatch, canReserveReviewDispatch, matchesReviewDispatchReservation, writeReviewDispatchReservation, finishReviewDispatchReservation } from './reviewDispatchReservation';
 import mysql from 'mysql2/promise';
 import crypto from 'crypto';
 
@@ -104,7 +105,7 @@ export interface DbReview {
   replied: boolean;
   reply_text?: string | null;
   reply_date?: string | null;
-  reply_status?: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' | null;
+  reply_status?: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' | 'DISPATCH_RESERVED' | null;
   external_review_id?: string | null;
   retrieved_at?: string | null;
   source: 'google' | 'facebook' | 'justdial' | 'manual' | 'google_verified' | 'facebook_verified' | 'other_provider_verified' | 'user_entered' | 'unknown' | string;
@@ -2569,6 +2570,33 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
   return newReview;
 }
 
+// Only a successful conditional claim may authorize the following external request.
+export async function reserveGoogleReviewDispatch(companyId: string, reviewId: string, externalId: string, text: string): Promise<boolean> {
+  if (!validReviewDispatch(companyId, reviewId, externalId, text)) return false;
+  const db = await getDbPool();
+  if (db) return writeReviewDispatchReservation((sql, params) => db.query(sql, params), companyId, reviewId, externalId, text);
+  assertNotProductionFallback('reserveGoogleReviewDispatch');
+  const row = inMemoryReviews.find(r => r.id === reviewId && r.company_id === companyId);
+  if (!row || !canReserveReviewDispatch(row, companyId, reviewId, externalId)) return false;
+  row.reply_status = REVIEW_DISPATCH_RESERVED;
+  row.reply_text = text;
+  return true;
+}
+
+// Caller must hold the successful claim and have a matching provider receipt.
+// No release or retry on ambiguous outcomes: preserve evidence for reconciliation.
+export async function completeGoogleReviewDispatch(companyId: string, reviewId: string, externalId: string, text: string): Promise<boolean> {
+  if (!validReviewDispatch(companyId, reviewId, externalId, text)) return false;
+  const date = new Date().toISOString().split('T')[0];
+  const db = await getDbPool();
+  if (db) return finishReviewDispatchReservation((sql, params) => db.query(sql, params), companyId, reviewId, externalId, text, date);
+  assertNotProductionFallback('completeGoogleReviewDispatch');
+  const row = inMemoryReviews.find(r => r.id === reviewId && r.company_id === companyId);
+  if (!row || !matchesReviewDispatchReservation(row, companyId, reviewId, externalId, text)) return false;
+  row.replied = true; row.reply_date = date; row.reply_status = 'GOOGLE_PUBLISHED';
+  return true;
+}
+
 export async function updateReviewReply(
   reviewId: string,
   replyText: string,
@@ -2584,6 +2612,7 @@ export async function updateReviewReply(
       const scopeParams = companyId ? [companyId] : [];
       const [write] = await db.query<mysql.ResultSetHeader>(
         'UPDATE reviews SET replied = 1, reply_text = ?, reply_date = ?, reply_status = ? WHERE id = ?' + scope +
+        " AND COALESCE(reply_status, '') <> 'DISPATCH_RESERVED'" +
         (onlyIfUnrecorded ? " AND COALESCE(replied, 0) = 0 AND COALESCE(TRIM(reply_text), '') = '' AND COALESCE(reply_status, '') = ''" : ''),
         [replyText, replyDate, replyStatus, reviewId, ...scopeParams]);
       if (write.affectedRows === 1) return true;
@@ -2600,6 +2629,7 @@ export async function updateReviewReply(
   assertNotProductionFallback('updateReviewReply');
   const existing = inMemoryReviews.find((r) => r.id === reviewId && (!companyId || r.company_id === companyId));
   if (existing) {
+    if (existing.reply_status === REVIEW_DISPATCH_RESERVED) return false;
     if (onlyIfUnrecorded && (existing.replied || existing.reply_text?.trim() || existing.reply_status)) {
       return existing.replied === true && existing.reply_text === replyText && existing.reply_status === replyStatus;
     }
@@ -2617,8 +2647,8 @@ export async function deleteReview(reviewId: string, companyId?: string): Promis
     const db = await getDbPool();
     if (db) {
       const [write] = companyId
-        ? await db.query<mysql.ResultSetHeader>('DELETE FROM reviews WHERE id = ? AND company_id = ?', [reviewId, companyId])
-        : await db.query<mysql.ResultSetHeader>('DELETE FROM reviews WHERE id = ?', [reviewId]);
+        ? await db.query<mysql.ResultSetHeader>("DELETE FROM reviews WHERE id = ? AND company_id = ? AND COALESCE(reply_status, '') <> 'DISPATCH_RESERVED'", [reviewId, companyId])
+        : await db.query<mysql.ResultSetHeader>("DELETE FROM reviews WHERE id = ? AND COALESCE(reply_status, '') <> 'DISPATCH_RESERVED'", [reviewId]);
       return write.affectedRows === 1;
     }
   } catch (err: any) {
@@ -2628,7 +2658,7 @@ export async function deleteReview(reviewId: string, companyId?: string): Promis
 
   assertNotProductionFallback('deleteReview');
   const idx = inMemoryReviews.findIndex((r) => r.id === reviewId && (!companyId || r.company_id === companyId));
-  if (idx >= 0) {
+  if (idx >= 0 && inMemoryReviews[idx].reply_status !== REVIEW_DISPATCH_RESERVED) {
     inMemoryReviews.splice(idx, 1);
     return true;
   }

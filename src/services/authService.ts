@@ -238,7 +238,7 @@ export function mapPersistedReview(r: any): ReviewItem {
   const numeric = typeof r.rating === 'number' || (typeof r.rating === 'string' && r.rating.trim()) ? Number(r.rating) : null;
   const rating = numeric !== null && Number.isInteger(numeric) && numeric >= 1 && numeric <= 5 ? numeric : null;
   const provenance = ['USER_ENTERED', 'GOOGLE_VERIFIED', 'FACEBOOK_VERIFIED', 'OTHER_PROVIDER_VERIFIED'].includes(r.provenance_status) ? r.provenance_status : 'UNKNOWN';
-  const replyStatus = ['LOCAL_ONLY', 'GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED', 'FAILED'].includes(r.reply_status) ? r.reply_status : null;
+  const replyStatus = ['LOCAL_ONLY', 'GOOGLE_PUBLISHED', 'GOOGLE_VERIFIED', 'FAILED', 'DISPATCH_RESERVED'].includes(r.reply_status) ? r.reply_status : null;
   return { id: r.id, author: r.author || 'Anonymous Customer', rating, date: r.date || null,
     relativeTime: r.relative_time || null, content: r.content || '', sentiment: r.sentiment || null,
     topic: r.topic || 'General', isOperationalIssue: Boolean(r.is_operational_issue),

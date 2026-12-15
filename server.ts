@@ -3532,7 +3532,7 @@ app.delete('/api/reviews/:id', async (req, res) => {
       return;
     }
     if (!await deleteReview(id, realCompanyId)) {
-      res.status(404).json({ success: false, error: 'Review deletion not confirmed' });
+      res.status(409).json({ success: false, error: 'Review deletion not confirmed; a reserved dispatch must be reconciled first.' });
       return;
     }
     res.json({ success: true, companyId: realCompanyId, reviewId: id, message: 'Local review deleted' });

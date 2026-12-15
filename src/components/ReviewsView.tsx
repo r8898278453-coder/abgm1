@@ -36,6 +36,7 @@ export function reviewReplyLabel(review: ReviewItem): string {
   const evidence = reviewEvidenceState(review);
   if (evidence.googlePublished) return 'Google publication confirmed';
   if (evidence.localRecorded) return 'Saved locally · not published';
+  if (review.replyStatus === 'DISPATCH_RESERVED') return 'Dispatch reserved · publication unconfirmed; reconciliation required';
   if (review.replyStatus === 'FAILED') return 'Reply publication failed';
   return evidence.mayCreateReply ? 'No recorded reply' : 'Recorded reply · publication unconfirmed';
 }
@@ -551,7 +552,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                       </span>
                       <button
                         onClick={() => handleDeleteReview(review.id, review.author)}
-                        disabled={isDeletingId === review.id}
+                        disabled={isDeletingId === review.id || review.replyStatus === 'DISPATCH_RESERVED'}
                         title="Delete Review from MySQL"
                         className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition ml-1 disabled:opacity-50"
                       >
@@ -574,7 +575,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                         </span>
                         <span className="text-slate-500 font-normal">{review.replyDate}</span>
                       </div>
-                      <p className="text-slate-700 leading-relaxed">{review.replyText}</p>
+                      <p className="text-slate-700 leading-relaxed">{review.replyStatus === "DISPATCH_RESERVED" && <strong>Reserved draft (not a confirmed reply): </strong>}{review.replyText}</p>
                     </div>
                   ) : draft !== undefined ? (
                     <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4 space-y-3">

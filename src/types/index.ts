@@ -152,7 +152,7 @@ export interface ReviewItem {
   replied: boolean;
   replyText?: string | null;
   replyDate?: string | null;
-  replyStatus?: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' | null;
+  replyStatus?: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' | 'DISPATCH_RESERVED' | null;
   externalReviewId?: string | null;
   retrievedAt?: string | null;
   source: 'google' | 'facebook' | 'justdial' | 'manual' | 'google_verified' | 'facebook_verified' | 'other_provider_verified' | 'user_entered' | 'unknown' | string;

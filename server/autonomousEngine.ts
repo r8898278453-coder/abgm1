@@ -10,6 +10,8 @@ import {
   getCompanyIntegration,
   getCompanyReviews,
   updateReviewReply,
+  reserveGoogleReviewDispatch,
+  completeGoogleReviewDispatch,
   getAllLeads,
   getLatestKeywordObservations,
   getLatestCompetitorObservations,
@@ -720,6 +722,12 @@ export async function executeAutonomousAction(
       if (oauthToken && accountId && locationId && providerReviewId) {
         const latestCompany = await getCompanyById(action.company_id);
         if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) throw new Error('REVIEW_DISPATCH_PAUSED');
+        if (!await reserveGoogleReviewDispatch(action.company_id, reviewId, providerReviewId, replyText.trim())) {
+          throw new Error('REVIEW_DISPATCH_RESERVATION_REJECTED');
+        }
+        // Recheck after the durable claim. A stop here retains the claim, without sending.
+        if (!await holidayAllowsDispatch(action.company_id, getCompanyDataPayload) || isGlobalEmergencyStopActive() ||
+            !(await getCompanyById(action.company_id))?.autopilot_enabled) throw new Error('REVIEW_DISPATCH_RESERVED_PAUSED');
         try {
           const gmbUrl = `https://mybusiness.googleapis.com/v4/${encodeURIComponent(accountId)}/${encodeURIComponent(locationId)}/reviews/${encodeURIComponent(providerReviewId)}/reply`;
           const gmbRes = await fetch(gmbUrl, {
@@ -746,9 +754,11 @@ export async function executeAutonomousAction(
 
       if (!liveGoogleSync && (!await holidayAllowsDispatch(action.company_id, getCompanyDataPayload) ||
           isGlobalEmergencyStopActive() || !(await getCompanyById(action.company_id))?.autopilot_enabled)) throw new Error('REVIEW_DISPATCH_PAUSED');
-      const updated = await updateReviewReply(reviewId, replyText.trim(), action.company_id, replyStatus, true);
+      const updated = liveGoogleSync && providerReviewId
+        ? await completeGoogleReviewDispatch(action.company_id, reviewId, providerReviewId, replyText.trim())
+        : await updateReviewReply(reviewId, replyText.trim(), action.company_id, replyStatus, true);
       if (!updated) {
-        throw new Error('Review record not found or reply update failed in database');
+        throw new Error(liveGoogleSync ? 'GOOGLE_REPLY_RECEIPT_PERSISTENCE_UNCONFIRMED' : 'Review record not found or reply update failed in database');
       }
 
       // Record success with genuine provider sync information
