@@ -1,5 +1,9 @@
 # AI Agent State
 
+## 2026-12-15 IST — Functional review collection QR (acceptance pending)
+
+Existing Reviews Collection fake QR patterns replaced by actual QR matrix encoding from the tenant-confirmed integrations response's configured Place ID. One generated SVG powers preview, downloadable QR sticker and printable standee. Missing or failed configuration disables QR export; clipboard success requires resolved write; unsupported NFC and conversion claims removed. Pinned qrcode-terminal 0.12.0 browser-safe vendor QR core (private subpath, declared locally) selected because that exact version is available in local Node runtime. 10/10 native Node assertions passed on the helper and independent OpenCV decode of rasterized SVG matched the exact test URL. Permanent Phase 5 fixture added. Full imported suites, Vite bundle, browser printing and actual Google destination/Place ID ownership not verified; local Git DNS failure persists. No production deployment or new original task closure. Baseline 69/93 validated, 24 remaining.
+
 ## 2026-12-15 IST — Frontend review evidence consistency (acceptance pending)
 
 Browser-safe shared review evidence now drives Dashboard counts, missing-rating aggregates, Reviews Manager pending/recorded states, bulk local reply eligibility and Autonomous action receipt labels. Manual reply API uses a conditional database update that refuses overwriting an existing reply; identical local receipts remain idempotent. 17/17 isolated assertions passed (shared evidence and UI label helpers with TypeScript annotations removed). Full imported suites, TypeScript build, real MySQL and browser acceptance not run. Existing local replies remain pending provider confirmation where required, with no new external publication/reconciliation flow. Original tracker remains 69/93 validated, 24 remaining; no task closure claimed.

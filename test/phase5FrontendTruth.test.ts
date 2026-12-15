@@ -1,3 +1,4 @@
+import { createReviewQrSvg, reviewLinkFromIntegrations } from '../src/services/reviewQr';
 import { summarizeReviewEvidence, reviewActionReceiptLabel } from '../src/services/reviewEvidence';
 import { mapPersistedReview, isConfirmedLocalReviewReply } from '../src/services/authService';
 import { reviewSourceLabel, reviewReplyLabel } from '../src/components/ReviewsView';
@@ -366,4 +367,21 @@ console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS
   assert.strictEqual(reviewActionReceiptLabel({ ...action, provider_response: { ...action.provider_response, providerPublicationConfirmed: true } }), 'Reply outcome unconfirmed');
   assert.strictEqual(reviewActionReceiptLabel({ ...action, provider_response: { provider: 'google_business_profile_oauth', replyStatus: 'GOOGLE_PUBLISHED', liveGoogleSync: true } }), 'Google accepted reply');
   assert.strictEqual(reviewActionReceiptLabel({ ...action, verification_state: 'unavailable' }), 'Reply outcome unconfirmed');
+}
+
+
+{
+  const response = { success: true, companyId: 'a', integrations: [{ id: 'google_business', maskedCredentials: { placeId: 'ChIJExample_123-XYZ' } }] };
+  const link = reviewLinkFromIntegrations(response, 'a')!;
+  assert.strictEqual(link, 'https://search.google.com/local/writereview?placeid=ChIJExample_123-XYZ');
+  assert.strictEqual(reviewLinkFromIntegrations(response, 'b'), null);
+  assert.strictEqual(reviewLinkFromIntegrations({ ...response, success: false }, 'a'), null);
+  assert.strictEqual(reviewLinkFromIntegrations({ ...response, integrations: [] }, 'a'), null);
+  assert.strictEqual(reviewLinkFromIntegrations({ ...response, integrations: [...response.integrations, ...response.integrations] }, 'a'), null);
+  assert.strictEqual(reviewLinkFromIntegrations({ ...response, integrations: [{ id: 'google_business', maskedCredentials: { placeId: 'abc&redirect=evil' } }] }, 'a'), null);
+  assert.throws(() => createReviewQrSvg('https://evil.example/'), /INVALID_REVIEW_LINK/);
+  const svg = createReviewQrSvg(link);
+  assert.ok(svg.includes('shape-rendering="crispEdges"'));
+  assert.notStrictEqual(svg, createReviewQrSvg(link + '2'));
+  assert.strictEqual(svg, createReviewQrSvg(link));
 }

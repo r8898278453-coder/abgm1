@@ -1,5 +1,7 @@
 import { reviewEvidenceState, scopedReviewEvidence } from '../services/reviewEvidence';
 import React, { useState, useEffect } from 'react';
+import { createReviewQrSvg, reviewLinkFromIntegrations } from '../services/reviewQr';
+import { apiRequest } from '../services/authService';
 import {
   Star,
   MessageSquare,
@@ -87,33 +89,46 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   const [newSource, setNewSource] = useState<'google' | 'justdial' | 'manual'>('manual');
   const [submittingReview, setSubmittingReview] = useState(false);
 
+  const [qrAsset, setQrAsset] = useState<{ companyId: string; link: string; svg: string } | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const currentQr = qrAsset?.companyId === companyId ? qrAsset : null;
+  const reviewLink = currentQr?.link || null;
+  const qrSrc = currentQr ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(currentQr.svg) : null;
+
+  useEffect(() => {
+    let current = true;
+    setQrAsset(null);
+    setQrError(null);
+    setIsStandeeModalOpen(false);
+    setCopiedLink(false);
+    if (!companyId) { setQrLoading(false); return; }
+    setQrLoading(true);
+    apiRequest<any>(`/api/integrations?companyId=${encodeURIComponent(companyId)}`)
+      .then(response => {
+        if (!current) return;
+        const link = reviewLinkFromIntegrations(response, companyId);
+        if (!link) { setQrError('No confirmed workspace Place ID configuration is available. Check Integrations.'); return; }
+        const svg = createReviewQrSvg(link);
+        setQrAsset({ companyId, link, svg });
+      })
+      .catch(() => { if (current) setQrError('Review link or QR could not be loaded. Reopen this workspace to retry.'); })
+      .finally(() => { if (current) setQrLoading(false); });
+    return () => { current = false; };
+  }, [companyId]);
+
   const handleDownloadSvg = () => {
-    const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="100%" height="100%">
-  <rect width="400" height="400" rx="32" fill="#0f172a" />
-  <circle cx="200" cy="70" r="28" fill="#4f46e5" />
-  <text x="200" y="78" font-family="system-ui, sans-serif" font-size="24" fill="#ffffff" text-anchor="middle" font-weight="900">★</text>
-  <text x="200" y="130" font-family="system-ui, sans-serif" font-size="20" fill="#ffffff" text-anchor="middle" font-weight="bold">${business.name}</text>
-  <text x="200" y="155" font-family="system-ui, sans-serif" font-size="13" fill="#94a3b8" text-anchor="middle">Scan with any phone camera to Review on Google</text>
-  <rect x="110" y="180" width="180" height="180" rx="16" fill="#ffffff" />
-  <rect x="130" y="200" width="40" height="40" fill="#4f46e5" />
-  <rect x="230" y="200" width="40" height="40" fill="#4f46e5" />
-  <rect x="130" y="300" width="40" height="40" fill="#4f46e5" />
-  <rect x="190" y="260" width="20" height="20" fill="#0f172a" />
-  <rect x="230" y="300" width="25" height="25" fill="#0f172a" />
-</svg>`;
-    const blob = new Blob([svgContent], { type: 'image/svg+xml' });
+    if (!currentQr) return;
+    const blob = new Blob([currentQr.svg], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${business.name.toLowerCase().replace(/\s+/g, '-')}-google-review-sticker.svg`;
+    a.download = `${(business.name || 'business').toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}-google-review-qr.svg`;
     document.body.appendChild(a);
     a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-
-  const reviewLink = (business as any).google_review_url || 
-    ((business as any).googlePlaceId ? `https://search.google.com/local/writereview?placeid=${(business as any).googlePlaceId}` : null);
 
   const handleGenerateReply = async (review: ReviewItem) => {
     if (!reviewEvidenceState(review).mayCreateReply) return;
@@ -350,47 +365,25 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
               {/* QR Code preview Bento Tile */}
               <div className="flex flex-col items-center justify-center p-6 bg-slate-50 rounded-2xl border border-slate-200 text-center">
                 <div className="w-48 h-48 bg-white p-3 rounded-2xl shadow-xs border border-slate-200 flex items-center justify-center mb-4">
-                  {/* Generated clean SVG QR Representation */}
-                  <svg className="w-40 h-40" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <rect width="100" height="100" fill="white" />
-                    {/* Corner 1 */}
-                    <rect x="10" y="10" width="25" height="25" fill="#0f172a" />
-                    <rect x="15" y="15" width="15" height="15" fill="white" />
-                    <rect x="18" y="18" width="9" height="9" fill="#4f46e5" />
-                    {/* Corner 2 */}
-                    <rect x="65" y="10" width="25" height="25" fill="#0f172a" />
-                    <rect x="70" y="15" width="15" height="15" fill="white" />
-                    <rect x="73" y="18" width="9" height="9" fill="#4f46e5" />
-                    {/* Corner 3 */}
-                    <rect x="10" y="65" width="25" height="25" fill="#0f172a" />
-                    <rect x="15" y="70" width="15" height="15" fill="white" />
-                    <rect x="18" y="73" width="9" height="9" fill="#4f46e5" />
-                    {/* Pattern blocks */}
-                    <rect x="42" y="12" width="6" height="12" fill="#0f172a" />
-                    <rect x="52" y="18" width="6" height="8" fill="#4f46e5" />
-                    <rect x="40" y="40" width="20" height="20" fill="#0f172a" />
-                    <rect x="45" y="45" width="10" height="10" fill="#4f46e5" />
-                    <rect x="68" y="45" width="18" height="6" fill="#0f172a" />
-                    <rect x="72" y="55" width="12" height="12" fill="#4f46e5" />
-                    <rect x="12" y="45" width="15" height="6" fill="#0f172a" />
-                    <rect x="45" y="75" width="12" height="12" fill="#0f172a" />
-                    <rect x="65" y="78" width="20" height="8" fill="#4f46e5" />
-                  </svg>
+                  {qrSrc ? <img src={qrSrc} alt="Google review QR code" className="w-40 h-40 object-contain" /> :
+                    <span className="text-xs text-slate-500">{qrLoading ? 'Loading review link…' : 'QR unavailable'}</span>}
                 </div>
                 <div className="font-black text-slate-900 text-sm">{business.name}</div>
-                <p className="text-xs text-slate-500 mt-0.5">Scan to leave a Google Review</p>
+                <p className="text-xs text-slate-500 mt-0.5">{qrSrc ? "Scan to leave a Google review" : (qrError || "Waiting for a configured Place ID")}</p>
                 <div className="flex gap-2 mt-4">
                   <button
                     onClick={() => setIsStandeeModalOpen(true)}
+                    disabled={!qrSrc}
                     className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition shadow-xs"
                   >
-                    <Download className="w-3.5 h-3.5" /> Tabletop Stand PDF
+                    <Download className="w-3.5 h-3.5" /> Print tabletop stand
                   </button>
                   <button
                     onClick={handleDownloadSvg}
+                    disabled={!qrSrc}
                     className="bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold px-4 py-2 rounded-xl border border-slate-200 transition"
                   >
-                    Sticker SVG
+                    QR sticker SVG
                   </button>
                 </div>
               </div>
@@ -404,7 +397,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
 
                 {/* Direct Link */}
                 <div className="space-y-1.5 text-xs">
-                  <label className="text-slate-600 font-bold uppercase tracking-wider text-[11px]">Direct Google Review Shortlink</label>
+                  <label className="text-slate-600 font-bold uppercase tracking-wider text-[11px]">Google review link</label>
                   {reviewLink ? (
                     <div className="flex gap-2">
                       <input
@@ -414,10 +407,13 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                         className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 font-mono text-[11px]"
                       />
                       <button
-                        onClick={() => {
-                          navigator.clipboard?.writeText(reviewLink);
-                          setCopiedLink(true);
-                          setTimeout(() => setCopiedLink(false), 2000);
+                        onClick={async () => {
+                          try {
+                            if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+                            await navigator.clipboard.writeText(reviewLink);
+                            setCopiedLink(true);
+                            setTimeout(() => setCopiedLink(false), 2000);
+                          } catch { setActionError('Could not copy the review link. Select and copy it manually.'); }
                         }}
                         className="bg-white hover:bg-slate-50 text-slate-700 px-3.5 py-2 rounded-xl border border-slate-200 flex items-center gap-1.5 font-bold shadow-2xs"
                       >
@@ -427,7 +423,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                     </div>
                   ) : (
                     <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-800">
-                      Google Review shortlink is available after connecting Google Places ID in Integrations.
+                      {qrLoading ? 'Loading workspace review link…' : (qrError || 'Configure a Google Place ID in Integrations.')}
                     </div>
                   )}
                 </div>
@@ -436,7 +432,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs space-y-2">
                   <div className="flex items-center justify-between text-slate-900 font-bold">
                     <span>WhatsApp Review Request Template</span>
-                    <span className="text-[10px] text-emerald-700 font-bold bg-emerald-100 px-2 py-0.5 rounded-full">High Conversion</span>
+                    <span className="text-[10px] text-emerald-700 font-bold bg-emerald-100 px-2 py-0.5 rounded-full">Request template</span>
                   </div>
                   <p className="text-slate-600 italic bg-white p-3 rounded-xl border border-slate-200 text-[11px] leading-relaxed shadow-2xs">
                     "Hi [Customer Name]! 😊 Thank you for choosing {business.name || 'our business'}. Your satisfaction is our priority. If you have 20 seconds, please share your experience on Google Maps{reviewLink ? ` here: ${reviewLink}` : ''} — Team {business.name || 'our business'}"
@@ -508,12 +504,13 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
                 <div className="font-bold text-slate-900 text-sm">No Reviews Found</div>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
                   {reviews.length === 0
-                    ? 'No reviews logged yet. Share your Google review QR Standee with customers to collect authentic 5-star customer reviews.'
+                    ? 'No reviews logged yet. Share your Google review QR Standee with customers to collect honest customer feedback.'
                     : 'No reviews match the current filter selection.'}
                 </p>
                 {reviews.length === 0 && (
                   <button
                     onClick={() => setIsStandeeModalOpen(true)}
+                    disabled={!qrSrc}
                     className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl transition shadow-xs inline-flex items-center gap-2"
                   >
                     <Printer className="w-3.5 h-3.5" />
@@ -662,7 +659,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       )}
 
       {/* Printable Tabletop Standee Modal */}
-      {isStandeeModalOpen && (
+      {isStandeeModalOpen && qrSrc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs animate-in fade-in">
           <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
@@ -678,9 +675,10 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
               </button>
             </div>
 
+            <style>{`@media print { body * { visibility: hidden; } #review-standee-print, #review-standee-print * { visibility: visible; } #review-standee-print { position: fixed; left: 0; top: 0; width: 100%; max-width: none; box-shadow: none; } }`}</style>
             {/* Standee Visual Card Ready to Print */}
             <div className="p-6 bg-slate-50 flex flex-col items-center text-center space-y-4">
-              <div className="bg-white border-2 border-indigo-600 rounded-3xl p-6 shadow-md w-full max-w-xs space-y-3">
+              <div id="review-standee-print" className="bg-white border-2 border-indigo-600 rounded-3xl p-6 shadow-md w-full max-w-xs space-y-3">
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-black text-xl shadow-xs">
                   ★
                 </div>
@@ -691,21 +689,9 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
 
                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex flex-col items-center">
                   <div className="w-32 h-32 bg-slate-900 p-2 rounded-xl flex items-center justify-center shadow-inner">
-                    <svg viewBox="0 0 100 100" className="w-full h-full text-white fill-current">
-                      <rect x="10" y="10" width="30" height="30" fill="#ffffff" />
-                      <rect x="15" y="15" width="20" height="20" fill="#0f172a" />
-                      <rect x="20" y="20" width="10" height="10" fill="#4f46e5" />
-                      <rect x="60" y="10" width="30" height="30" fill="#ffffff" />
-                      <rect x="65" y="15" width="20" height="20" fill="#0f172a" />
-                      <rect x="70" y="20" width="10" height="10" fill="#4f46e5" />
-                      <rect x="10" y="60" width="30" height="30" fill="#ffffff" />
-                      <rect x="15" y="65" width="20" height="20" fill="#0f172a" />
-                      <rect x="20" y="70" width="10" height="10" fill="#4f46e5" />
-                      <rect x="48" y="12" width="6" height="25" fill="#4f46e5" />
-                      <rect x="42" y="42" width="16" height="16" fill="#ffffff" />
-                    </svg>
+                    <img src={qrSrc} alt="Google review QR code" className="w-full h-full object-contain bg-white" />
                   </div>
-                  <span className="text-[11px] font-bold text-slate-700 mt-2">Scan with Camera or Tap NFC</span>
+                  <span className="text-[11px] font-bold text-slate-700 mt-2">Scan with your camera</span>
                 </div>
 
                 <div className="text-[10px] text-slate-400 font-semibold">
