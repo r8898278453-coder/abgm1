@@ -141,6 +141,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '013_whatsapp_delivery_receipts': crypto.createHash('sha256').update('013_whatsapp_delivery_receipts:scoped-hash:status-rank:provider-timestamp:v1').digest('hex'),
   '014_autonomous_whatsapp_dispatch_claims': crypto.createHash('sha256').update('014_autonomous_whatsapp_dispatch_claims:company-lead-primary:action:v1').digest('hex'),
   '015_whatsapp_service_windows': crypto.createHash('sha256').update('015_whatsapp_service_windows:tenant-sender-recipient:inbound-lead:sticky-opt-out:v1').digest('hex'),
+  '017_review_dispatch_identity': crypto.createHash('sha256').update('017_review_dispatch_identity:nullable-varchar-900:v1').digest('hex'),
   '016_review_evidence_columns': crypto.createHash('sha256').update('016_review_evidence_columns:nullable-date:provider-id:retrieved-at:provenance:reply-status:v1').digest('hex'),
 };
 
@@ -194,6 +195,14 @@ export function planReviewEvidenceColumns(rows: any[]): string[] {
     }
   }
   return statements;
+}
+
+export function planReviewDispatchIdentityColumn(rows: any[]): string[] {
+  const found = rows.filter(row => row.COLUMN_NAME === 'dispatch_identity');
+  if (!found.length) return ['ALTER TABLE reviews ADD COLUMN dispatch_identity VARCHAR(900) DEFAULT NULL'];
+  if (found.length !== 1 || found[0].DATA_TYPE !== 'varchar' || Number(found[0].CHARACTER_MAXIMUM_LENGTH) < 900 ||
+      found[0].IS_NULLABLE !== 'YES') throw new Error('REVIEW_DISPATCH_IDENTITY_COLUMN_INVALID');
+  return [];
 }
 
 // Definition of Canonical Versioned Migrations
@@ -920,6 +929,17 @@ export const MIGRATIONS: MigrationDefinition[] = [
       if (planReviewEvidenceColumns(confirmed).length) throw new Error('REVIEW_EVIDENCE_SCHEMA_NOT_CONFIRMED');
     },
   },
+  {
+    name: '017_review_dispatch_identity',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['017_review_dispatch_identity'],
+    up: async (db) => {
+      const sql = "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND COLUMN_NAME = 'dispatch_identity'";
+      const [rows]: any = await db.query(sql);
+      for (const statement of planReviewDispatchIdentityColumn(rows)) await db.query(statement);
+      const [confirmed]: any = await db.query(sql);
+      if (planReviewDispatchIdentityColumn(confirmed).length) throw new Error('REVIEW_DISPATCH_IDENTITY_SCHEMA_NOT_CONFIRMED');
+    },
+  },
 ];
 
 /**
@@ -1309,6 +1329,9 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
         } catch {
           missingColumns.push('reviews.evidence_columns');
         }
+        const [identityColumns]: any = await conn.query("SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND COLUMN_NAME = 'dispatch_identity'");
+        try { if (planReviewDispatchIdentityColumn(identityColumns).length) missingColumns.push('reviews.dispatch_identity'); }
+        catch { missingColumns.push('reviews.dispatch_identity'); }
         const [sourceIndexes]: any = await conn.query(
           "SELECT INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reviews' AND INDEX_NAME IN ('idx_review_source', 'idx_rev_source')"
         );

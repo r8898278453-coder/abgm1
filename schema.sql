@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS `reviews` (
   `reply_date` varchar(64) DEFAULT NULL,
   `source` varchar(64) NOT NULL DEFAULT 'manual',
   `reply_status` varchar(32) DEFAULT NULL,
+  `dispatch_identity` varchar(900) DEFAULT NULL,
   `external_review_id` varchar(128) DEFAULT NULL,
   `retrieved_at` varchar(64) DEFAULT NULL,
   `provenance_status` varchar(32) DEFAULT NULL,

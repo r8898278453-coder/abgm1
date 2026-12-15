@@ -1,4 +1,4 @@
-import { REVIEW_DISPATCH_RESERVED, validReviewDispatch, canReserveReviewDispatch, matchesReviewDispatchReservation, writeReviewDispatchReservation, finishReviewDispatchReservation } from './reviewDispatchReservation';
+import { REVIEW_DISPATCH_RESERVED, validReviewDispatch, canReserveReviewDispatch, matchesReviewDispatchReservation, writeReviewDispatchReservation, finishReviewDispatchReservation, encodeReviewDispatchIdentity, identityMatchesExternalId, matchesDispatchAction, type ReviewDispatchIdentity, type ReviewDispatchReceipt } from './reviewDispatchReservation';
 import mysql from 'mysql2/promise';
 import crypto from 'crypto';
 
@@ -106,6 +106,7 @@ export interface DbReview {
   reply_text?: string | null;
   reply_date?: string | null;
   reply_status?: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' | 'DISPATCH_RESERVED' | null;
+  dispatch_identity?: string | null;
   external_review_id?: string | null;
   retrieved_at?: string | null;
   source: 'google' | 'facebook' | 'justdial' | 'manual' | 'google_verified' | 'facebook_verified' | 'other_provider_verified' | 'user_entered' | 'unknown' | string;
@@ -968,6 +969,7 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
           reply_date VARCHAR(64),
           source VARCHAR(64) DEFAULT 'manual',
           reply_status VARCHAR(32) DEFAULT NULL,
+          dispatch_identity VARCHAR(900) DEFAULT NULL,
           external_review_id VARCHAR(128) DEFAULT NULL,
           retrieved_at VARCHAR(64) DEFAULT NULL,
           provenance_status VARCHAR(32) DEFAULT NULL,
@@ -2571,29 +2573,42 @@ export async function createReview(review: Omit<DbReview, 'id'> & { id?: string 
 }
 
 // Only a successful conditional claim may authorize the following external request.
-export async function reserveGoogleReviewDispatch(companyId: string, reviewId: string, externalId: string, text: string): Promise<boolean> {
-  if (!validReviewDispatch(companyId, reviewId, externalId, text)) return false;
+export async function reserveGoogleReviewDispatch(companyId: string, reviewId: string, externalId: string, text: string, identity: ReviewDispatchIdentity): Promise<boolean> {
+  const encoded = encodeReviewDispatchIdentity(identity);
+  if (!validReviewDispatch(companyId, reviewId, externalId, text) || !encoded || !identityMatchesExternalId(identity, externalId)) return false;
+  const receipt = { reviewId, externalId, text, identity, providerUpdatedAt: '' };
   const db = await getDbPool();
-  if (db) return writeReviewDispatchReservation((sql, params) => db.query(sql, params), companyId, reviewId, externalId, text);
+  if (db) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      if (identity.kind === 'autonomous') {
+        const [actions]: any = await conn.query('SELECT * FROM autonomous_actions WHERE id = ? AND company_id = ? FOR UPDATE', [identity.actionId, companyId]);
+        if (actions.length !== 1 || !matchesDispatchAction(actions[0], companyId, receipt, ['executing'])) { await conn.rollback(); return false; }
+      }
+      const claimed = await writeReviewDispatchReservation((sql, params) => conn.query(sql, params), companyId, reviewId, externalId, text, identity);
+      if (!claimed) { await conn.rollback(); return false; }
+      await conn.commit(); return true;
+    } catch (err) { await conn.rollback(); throw err; } finally { conn.release(); }
+  }
   assertNotProductionFallback('reserveGoogleReviewDispatch');
+  if (identity.kind === 'autonomous' && !matchesDispatchAction(inMemoryAutonomousActions.find(a => a.id === identity.actionId), companyId, receipt, ['executing'])) return false;
   const row = inMemoryReviews.find(r => r.id === reviewId && r.company_id === companyId);
   if (!row || !canReserveReviewDispatch(row, companyId, reviewId, externalId)) return false;
-  row.reply_status = REVIEW_DISPATCH_RESERVED;
-  row.reply_text = text;
+  row.reply_status = REVIEW_DISPATCH_RESERVED; row.reply_text = text; row.dispatch_identity = encoded;
   return true;
 }
 
-// Caller must hold the successful claim and have a matching provider receipt.
-// No release or retry on ambiguous outcomes: preserve evidence for reconciliation.
-export async function completeGoogleReviewDispatch(companyId: string, reviewId: string, externalId: string, text: string): Promise<boolean> {
-  if (!validReviewDispatch(companyId, reviewId, externalId, text)) return false;
-  const date = new Date().toISOString().split('T')[0];
+// Manual reservations have no autonomous action to attribute. Autonomous receipts MUST use
+// finalizeAutonomousExecution so the review, action, recommendation and audit commit together.
+export async function completeGoogleReviewDispatch(companyId: string, receipt: ReviewDispatchReceipt): Promise<boolean> {
+  if (receipt.identity.kind !== 'manual' || !Number.isFinite(Date.parse(receipt.providerUpdatedAt))) return false;
   const db = await getDbPool();
-  if (db) return finishReviewDispatchReservation((sql, params) => db.query(sql, params), companyId, reviewId, externalId, text, date);
+  if (db) return finishReviewDispatchReservation((sql, params) => db.query(sql, params), companyId, receipt);
   assertNotProductionFallback('completeGoogleReviewDispatch');
-  const row = inMemoryReviews.find(r => r.id === reviewId && r.company_id === companyId);
-  if (!row || !matchesReviewDispatchReservation(row, companyId, reviewId, externalId, text)) return false;
-  row.replied = true; row.reply_date = date; row.reply_status = 'GOOGLE_PUBLISHED';
+  const row = inMemoryReviews.find(r => r.id === receipt.reviewId && r.company_id === companyId);
+  if (!row || !matchesReviewDispatchReservation(row, companyId, receipt.reviewId, receipt.externalId, receipt.text, receipt.identity)) return false;
+  row.replied = true; row.reply_date = receipt.providerUpdatedAt; row.reply_status = 'GOOGLE_PUBLISHED';
   return true;
 }
 
@@ -5724,7 +5739,7 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
 // Finalize a claimed action without splitting the result, recommendation and audit writes.
 export async function finalizeAutonomousExecution(
   expected: DbAutonomousAction,
-  outcome: { state: 'executed' | 'blocked' | 'failed'; verification: 'verified' | 'failed' | 'unavailable'; providerResponse?: any; error?: string },
+  outcome: { state: 'executed' | 'blocked' | 'failed'; verification: 'verified' | 'failed' | 'unavailable'; providerResponse?: any; error?: string; reviewReceipt?: ReviewDispatchReceipt; reconcile?: boolean },
   actor: string
 ): Promise<DbAutonomousAction | null> {
   if (!expected.id || !expected.company_id || !actor ||
@@ -5734,9 +5749,12 @@ export async function finalizeAutonomousExecution(
         !['failed', 'unavailable'].includes(outcome.verification) || !outcome.error)) {
     throw new Error('INVALID_AUTONOMOUS_OUTCOME');
   }
+  const receipt = outcome.reviewReceipt;
+  if (receipt && (outcome.state !== 'executed' || !matchesDispatchAction(expected, expected.company_id, receipt, outcome.reconcile ? ['executing','failed'] : ['executing']) || !Number.isFinite(Date.parse(receipt.providerUpdatedAt)))) throw new Error('INVALID_REVIEW_RECEIPT');
+  const states = receipt && outcome.reconcile ? ['executing','failed'] : ['executing'];
   const eligible = (row: any) => row && row.id === expected.id && row.company_id === expected.company_id &&
     row.action_type === expected.action_type && row.approval_status === expected.approval_status &&
-    row.execution_state === 'executing' && (row.recommendation_id || null) === (expected.recommendation_id || null);
+    states.includes(row.execution_state) && (!receipt || (matchesDispatchAction(row, expected.company_id, receipt, states) && (row.execution_state !== 'failed' || row.verification_state === 'unavailable'))) && (row.recommendation_id || null) === (expected.recommendation_id || null);
   const now = new Date().toISOString();
   const patch: Partial<DbAutonomousAction> = {
     execution_state: outcome.state, verification_state: outcome.verification,
@@ -5746,7 +5764,7 @@ export async function finalizeAutonomousExecution(
   const log: DbAutonomousAuditLog = {
     id: 'aal_' + crypto.randomUUID().replace(/-/g, ''), company_id: expected.company_id,
     action_id: expected.id, actor, timestamp: now,
-    event_type: outcome.state === 'executed' ? 'ACTION_EXECUTED_VERIFIED' :
+    event_type: outcome.reconcile && receipt ? 'ACTION_RECONCILED_VERIFIED' : outcome.state === 'executed' ? 'ACTION_EXECUTED_VERIFIED' :
       outcome.state === 'blocked' ? 'ACTION_EXECUTION_BLOCKED' : 'ACTION_EXECUTION_FAILED',
     details: { actionType: expected.action_type, providerResponse: patch.provider_response, error: patch.error,
       verificationState: outcome.verification },
@@ -5763,6 +5781,7 @@ export async function finalizeAutonomousExecution(
         [expected.id, expected.company_id]);
       if (!Array.isArray(rows)) throw new Error('INVALID_AUTONOMOUS_ACTION_QUERY');
       if (rows.length !== 1 || !eligible(rows[0])) { await conn.rollback(); return null; }
+      if (receipt && !await finishReviewDispatchReservation((sql, params) => conn.query(sql, params), expected.company_id, receipt)) { await conn.rollback(); return null; }
       if (outcome.state === 'executed' && expected.recommendation_id) {
         const [recs]: any = await conn.query('SELECT id, company_id, action_type, status FROM autonomous_recommendations WHERE id = ? AND company_id = ? FOR UPDATE',
           [expected.recommendation_id, expected.company_id]);
@@ -5773,9 +5792,9 @@ export async function finalizeAutonomousExecution(
         if (recWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_FINALIZATION_RECOMMENDATION_UNCONFIRMED');
       }
       const [write] = await conn.query<mysql.ResultSetHeader>(
-        "UPDATE autonomous_actions SET execution_state = ?, verification_state = ?, provider_response = ?, executed_at = ?, error = ? WHERE id = ? AND company_id = ? AND approval_status = ? AND execution_state = 'executing'",
+        "UPDATE autonomous_actions SET execution_state = ?, verification_state = ?, provider_response = ?, executed_at = ?, error = ? WHERE id = ? AND company_id = ? AND approval_status = ? AND execution_state = ?",
         [patch.execution_state, patch.verification_state, patch.provider_response === null ? null : JSON.stringify(patch.provider_response),
-          patch.executed_at, patch.error, expected.id, expected.company_id, expected.approval_status]);
+          patch.executed_at, patch.error, expected.id, expected.company_id, expected.approval_status, rows[0].execution_state]);
       if (write.affectedRows !== 1) throw new Error('AUTONOMOUS_FINALIZATION_ACTION_UNCONFIRMED');
       const [auditWrite] = await conn.query<mysql.ResultSetHeader>(
         'INSERT INTO autonomous_audit_logs (id, company_id, action_id, actor, event_type, details, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -5798,6 +5817,11 @@ export async function finalizeAutonomousExecution(
   const rec = outcome.state === 'executed' && expected.recommendation_id
     ? inMemoryAutonomousRecommendations.find(r => r.id === expected.recommendation_id && r.company_id === expected.company_id) : undefined;
   if (outcome.state === 'executed' && expected.recommendation_id && (!rec || !validRec(rec))) throw new Error('AUTONOMOUS_FINALIZATION_RECOMMENDATION_UNCONFIRMED');
+  if (receipt) {
+    const review = inMemoryReviews.find(r => r.id === receipt.reviewId && r.company_id === expected.company_id);
+    if (!review || !matchesReviewDispatchReservation(review, expected.company_id, receipt.reviewId, receipt.externalId, receipt.text, receipt.identity)) return null;
+    review.replied = true; review.reply_date = receipt.providerUpdatedAt; review.reply_status = 'GOOGLE_PUBLISHED';
+  }
   Object.assign(row, patch);
   if (rec) rec.status = 'executed';
   inMemoryAutonomousAuditLogs.unshift(log);

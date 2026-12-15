@@ -1,3 +1,4 @@
+import type { ReviewDispatchReceipt } from './reviewDispatchReservation';
 import { resolveGoogleReviewResource, approvedReplyMatches } from './googleReviewReadback';
 import { confirmedGoogleReplyReceipt } from '../src/services/draftConsistency';
 import { holidayAllowsDispatch } from './holidayPolicy';
@@ -12,7 +13,6 @@ import {
   getCompanyReviews,
   updateReviewReply,
   reserveGoogleReviewDispatch,
-  completeGoogleReviewDispatch,
   getAllLeads,
   getLatestKeywordObservations,
   getLatestCompetitorObservations,
@@ -711,6 +711,7 @@ export async function executeAutonomousAction(
 
       let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED' = 'LOCAL_ONLY';
       let liveGoogleSync = false;
+      let reviewReceipt: ReviewDispatchReceipt | undefined;
       let googleError: string | null = null;
 
       // Check if Google Business Profile OAuth API is configured for this tenant
@@ -720,7 +721,8 @@ export async function executeAutonomousAction(
       if (providerReviewId && resource) {
         const latestCompany = await getCompanyById(action.company_id);
         if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) throw new Error('REVIEW_DISPATCH_PAUSED');
-        if (!await reserveGoogleReviewDispatch(action.company_id, reviewId, providerReviewId, replyText.trim())) {
+        const identity = { resource: resource.name, kind: 'autonomous' as const, actionId: action.id };
+        if (!await reserveGoogleReviewDispatch(action.company_id, reviewId, providerReviewId, replyText.trim(), identity)) {
           throw new Error('REVIEW_DISPATCH_RESERVATION_REJECTED');
         }
         // Recheck after the durable claim. A stop here retains the claim, without sending.
@@ -741,6 +743,7 @@ export async function executeAutonomousAction(
           if (confirmedGoogleReplyReceipt(gmbRes.ok, receipt, replyText.trim()) && approvedReplyMatches(receipt, replyText.trim())) {
             replyStatus = 'GOOGLE_PUBLISHED';
             liveGoogleSync = true;
+            reviewReceipt = { reviewId, externalId: providerReviewId, text: replyText.trim(), identity, providerUpdatedAt: receipt.updateTime };
           } else {
             googleError = `Google API returned HTTP ${gmbRes.status}`;
             throw new Error('GOOGLE_REPLY_NOT_CONFIRMED');
@@ -752,9 +755,7 @@ export async function executeAutonomousAction(
 
       if (!liveGoogleSync && (!await holidayAllowsDispatch(action.company_id, getCompanyDataPayload) ||
           isGlobalEmergencyStopActive() || !(await getCompanyById(action.company_id))?.autopilot_enabled)) throw new Error('REVIEW_DISPATCH_PAUSED');
-      const updated = liveGoogleSync && providerReviewId
-        ? await completeGoogleReviewDispatch(action.company_id, reviewId, providerReviewId, replyText.trim())
-        : await updateReviewReply(reviewId, replyText.trim(), action.company_id, replyStatus, true);
+      const updated = reviewReceipt ? true : await updateReviewReply(reviewId, replyText.trim(), action.company_id, replyStatus, true);
       if (!updated) {
         throw new Error(liveGoogleSync ? 'GOOGLE_REPLY_RECEIPT_PERSISTENCE_UNCONFIRMED' : 'Review record not found or reply update failed in database');
       }
@@ -766,6 +767,7 @@ export async function executeAutonomousAction(
         repliedAt: nowIso,
         verified: true, // Confirms this action's stored outcome, not necessarily external publication.
         providerPublicationConfirmed: liveGoogleSync,
+        ...(reviewReceipt ? { resource: reviewReceipt.identity.resource, actionId: reviewReceipt.identity.actionId, providerUpdatedAt: reviewReceipt.providerUpdatedAt } : {}),
         replyStatus,
         liveGoogleSync,
         googleError,
@@ -774,7 +776,7 @@ export async function executeAutonomousAction(
           : 'Review reply committed to CRM database as LOCAL_ONLY (GBP OAuth not configured or unverified).',
       };
 
-      await finalizeOutcome({ state: 'executed', verification: 'verified', providerResponse: providerResp });
+      await finalizeOutcome({ state: 'executed', verification: 'verified', providerResponse: providerResp, reviewReceipt });
 
       return {
         actionId,

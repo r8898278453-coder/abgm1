@@ -1,3 +1,4 @@
+import { decodeReviewDispatchIdentity, identityMatchesExternalId } from './reviewDispatchReservation';
 // Google v4 review resource paths are hierarchical, not URL-encoded as one segment.
 export function resolveGoogleReviewResource(integration: any, companyId: string, externalId: string) {
   if (!companyId || integration?.company_id !== companyId || integration.provider !== 'google_gmb_oauth') return null;
@@ -30,14 +31,17 @@ export async function readReservedGoogleReply(integration: any, companyId: strin
       (review.replied !== false && review.replied !== 0) || review.provenance_status !== 'GOOGLE_VERIFIED' ||
       !['google','google_verified'].includes(review.source) || typeof review.reply_text !== 'string' || !review.reply_text.trim())
     return { code: 'NOT_RESERVED' };
+  const identity = decodeReviewDispatchIdentity(review.dispatch_identity);
+  if (!identity || !identityMatchesExternalId(identity, review.external_review_id)) return { code: 'LEGACY_HOLD' };
   const resource = resolveGoogleReviewResource(integration, companyId, review.external_review_id);
   if (!resource) return { code: 'NOT_CONFIGURED' };
+  if (resource.name !== identity.resource) return { code: 'IDENTITY_MISMATCH' };
   try {
     const response = await request(resource.url, { method: 'GET', headers: { Authorization: 'Bearer ' + resource.token }, redirect: 'error', signal: AbortSignal.timeout(6000) });
     if (!response.ok) return { code: 'UNCONFIRMED' };
     const body = await response.json();
     if (body?.error || body?.name !== resource.name || body?.reviewId !== resource.reviewId) return { code: 'IDENTITY_MISMATCH' };
     if (!approvedReplyMatches(body.reviewReply, review.reply_text)) return { code: 'REPLY_NOT_CONFIRMED' };
-    return { code: 'CONFIRMED', providerUpdatedAt: body.reviewReply.updateTime };
+    return { code: 'CONFIRMED', providerUpdatedAt: body.reviewReply.updateTime, identity };
   } catch { return { code: 'UNCONFIRMED' }; }
 }

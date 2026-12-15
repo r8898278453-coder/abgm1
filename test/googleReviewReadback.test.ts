@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { encodeReviewDispatchIdentity } from '../server/reviewDispatchReservation';
 import { resolveGoogleReviewResource, approvedReplyMatches, readReservedGoogleReply } from '../server/googleReviewReadback';
 
 async function runReadbackTests() {
   const integration = {company_id:'a',provider:'google_gmb_oauth',credentials:{accountId:'accounts/123',locationId:'locations/456',oauthToken:'test-token'}};
-  const review = {company_id:'a',id:'r1',external_review_id:'g1',reply_status:'DISPATCH_RESERVED',replied:false,source:'google',provenance_status:'GOOGLE_VERIFIED',reply_text:'Thanks'};
+  const review = {company_id:'a',id:'r1',external_review_id:'g1',reply_status:'DISPATCH_RESERVED',replied:false,source:'google',provenance_status:'GOOGLE_VERIFIED',reply_text:'Thanks',dispatch_identity:encodeReviewDispatchIdentity({resource:'accounts/123/locations/456/reviews/g1',kind:'autonomous',actionId:'act1'})};
   const resource = resolveGoogleReviewResource(integration,'a','g1');
   assert.equal(resource!.url,'https://mybusiness.googleapis.com/v4/accounts/123/locations/456/reviews/g1');
   assert.equal(resolveGoogleReviewResource(integration,'b','g1'),null);
