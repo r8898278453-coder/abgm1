@@ -1,3 +1,5 @@
+import { holidayAllowsDispatch } from './holidayPolicy';
+import { getCompanyDataPayload } from './db';
 import { reviewEvidenceState, scopedReviewEvidence } from './reviewEvidence';
 import fs from 'fs';
 import path from 'path';
@@ -156,7 +158,7 @@ export async function runAutonomousCycle(
   }
 
   // Check Kill Switch
-  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled) {
+  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled || !await holidayAllowsDispatch(companyId, getCompanyDataPayload)) {
     return {
       companyId,
       lifecycleStage: 'OBSERVE_DETECT_ANALYZE_RECOMMEND',
@@ -165,7 +167,7 @@ export async function runAutonomousCycle(
       recommendations: [],
       actionsCreated: 0,
       status: 'KILL_SWITCH_ACTIVE',
-      message: 'Autonomous engine is currently paused by emergency kill switch or disabled on company.',
+      message: 'Autonomous engine is paused by emergency stop, workspace autopilot or holiday policy.',
     };
   }
 
@@ -437,7 +439,7 @@ export async function executeVerifiedMetaCampaignStatusChange(action: DbAutonomo
   const before = await read();
   if (before.status !== payload.expectedStatus) return blocked('BLOCKED_CAMPAIGN_STATUS_CHANGED', 'Provider campaign status changed since approval.');
   const company = await getCompanyById(action.company_id);
-  if (!company?.autopilot_enabled || isGlobalEmergencyStopActive()) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
+  if (!company?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
   const response = await fetch(endpoint, {
     method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(10000),
     body: JSON.stringify({ status: payload.status }),
@@ -478,7 +480,7 @@ export async function dispatchApprovedLeadFollowup(action: DbAutonomousAction) {
     return blocked('BLOCKED_PROVIDER_NOT_CONFIGURED', 'Company WhatsApp Cloud API credentials are not configured.');
   }
   const company = await getCompanyById(action.company_id);
-  if (!company?.autopilot_enabled || isGlobalEmergencyStopActive()) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
+  if (!company?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) return blocked('BLOCKED_KILL_SWITCH', 'Execution paused before provider dispatch.');
   if (!await hasWhatsAppServiceEligibility(action.company_id, creds.phoneNumberId, recipient, leadId)) {
     return blocked('BLOCKED_WHATSAPP_SERVICE_ELIGIBILITY', 'Recent signed inbound service evidence is missing, expired, superseded or opted out.');
   }
@@ -486,7 +488,7 @@ export async function dispatchApprovedLeadFollowup(action: DbAutonomousAction) {
     return blocked('BLOCKED_DUPLICATE_OR_CHANGED_LEAD', 'Initial follow-up already reserved or lead/action evidence changed.');
   }
   // A claim is durable even if a stop or uncertain provider failure follows.
-  if (isGlobalEmergencyStopActive() || !(await getCompanyById(action.company_id))?.autopilot_enabled) {
+  if (isGlobalEmergencyStopActive() || !(await getCompanyById(action.company_id))?.autopilot_enabled || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) {
     return blocked('BLOCKED_KILL_SWITCH', 'Execution paused after reservation; manual reconciliation required.');
   }
   if (!await hasWhatsAppServiceEligibility(action.company_id, creds.phoneNumberId, recipient, leadId)) {
@@ -620,7 +622,7 @@ export async function executeAutonomousAction(
   }
 
   // Gate 3: Kill Switch & Emergency Stop
-  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled) {
+  if (isGlobalEmergencyStopActive() || !company.autopilot_enabled || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) {
     return {
       actionId,
       companyId: action.company_id,
@@ -629,7 +631,7 @@ export async function executeAutonomousAction(
       verificationState: 'unavailable',
       code: 'BLOCKED_KILL_SWITCH',
       reason: 'GLOBAL_KILL_SWITCH_ACTIVE',
-      message: 'Execution aborted: Emergency stop or company autopilot kill switch is ACTIVE.',
+      message: 'Execution aborted: emergency stop, company autopilot or holiday policy blocks dispatch.',
     };
   }
 
@@ -713,7 +715,7 @@ export async function executeAutonomousAction(
       const providerReviewId = reviewEvidenceState(targetReview).providerDispatchEligible ? targetReview.external_review_id : null;
       if (oauthToken && accountId && locationId && providerReviewId) {
         const latestCompany = await getCompanyById(action.company_id);
-        if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive()) throw new Error('REVIEW_DISPATCH_PAUSED');
+        if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) throw new Error('REVIEW_DISPATCH_PAUSED');
         try {
           const gmbUrl = `https://mybusiness.googleapis.com/v4/${encodeURIComponent(accountId)}/${encodeURIComponent(locationId)}/reviews/${encodeURIComponent(providerReviewId)}/reply`;
           const gmbRes = await fetch(gmbUrl, {
@@ -803,7 +805,7 @@ export async function executeAutonomousAction(
       }
       if (!targetPost) {
         const currentCompany = await getCompanyById(action.company_id);
-        if (!currentCompany?.autopilot_enabled || isGlobalEmergencyStopActive()) {
+        if (!currentCompany?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) {
           throw new Error('PUBLISHING_DISPATCH_PAUSED');
         }
         targetPost = await createContentPost({
@@ -822,7 +824,7 @@ export async function executeAutonomousAction(
 
       // Recheck the kill switch after resolving or creating the target post.
       const latestCompany = await getCompanyById(action.company_id);
-      if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive()) {
+      if (!latestCompany?.autopilot_enabled || isGlobalEmergencyStopActive() || !await holidayAllowsDispatch(action.company_id, getCompanyDataPayload)) {
         throw new Error('PUBLISHING_DISPATCH_PAUSED');
       }
 
@@ -839,7 +841,7 @@ export async function executeAutonomousAction(
             currentAction?.company_id === action.company_id &&
             currentAction.execution_state === 'executing' &&
             currentAction.approval_status === action.approval_status &&
-            !isGlobalEmergencyStopActive());
+            !isGlobalEmergencyStopActive() && await holidayAllowsDispatch(action.company_id, getCompanyDataPayload));
         },
       });
 

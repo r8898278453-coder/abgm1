@@ -33,7 +33,9 @@ interface TrustSafetyViewProps {
   isEmergencyPaused: boolean;
   setIsEmergencyPaused: (paused: boolean) => void;
   isHolidayPaused?: boolean;
-  setIsHolidayPaused?: (paused: boolean) => void;
+  setIsHolidayPaused?: (paused: boolean) => void | Promise<void>;
+  isAutopilotOn?: boolean;
+  setIsAutopilotOn?: (enabled: boolean) => void | Promise<void>;
   featureFlags?: Record<string, FeatureFlagItem>;
   setFeatureFlags?: (flags: Record<string, FeatureFlagItem>) => void;
 }
@@ -43,16 +45,21 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
   setIsEmergencyPaused,
   isHolidayPaused: propHoliday,
   setIsHolidayPaused: propSetHoliday,
+  isAutopilotOn,
+  setIsAutopilotOn,
   featureFlags: propFlags,
   setFeatureFlags: propSetFlags,
 }) => {
-  // Section 75: Business Pause / Holiday Mode
-  const [localHolidayPaused, setLocalHolidayPaused] = useState(false);
-  const isHolidayPaused = propHoliday !== undefined ? propHoliday : localHolidayPaused;
-  const setIsHolidayPaused = propSetHoliday || setLocalHolidayPaused;
+  const isHolidayPaused = propHoliday === true;
+  const [busy, setBusy] = useState(false);
+  const changeHoliday = async () => {
+    if (!propSetHoliday || busy) return;
+    setBusy(true);
+    try { await propSetHoliday(!isHolidayPaused); } finally { setBusy(false); }
+  };
 
   // Section 83: Feature Flags Controller
-  const [localFeatureFlags, setLocalFeatureFlags] = useState<Record<string, FeatureFlagItem>>({
+  const featureFlags: Record<string, FeatureFlagItem> = {
     telegram_bot: {
       label: 'Telegram AI Bot Interface',
       icon: Bot,
@@ -95,20 +102,12 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
       enabled: true,
       desc: 'Multi-branch management with custom domain branding (Sec 43-44)',
     },
-  });
-
-  const featureFlags = propFlags || localFeatureFlags;
-
-  const toggleFlag = (key: string) => {
-    const updated = {
-      ...featureFlags,
-      [key]: {
-        ...featureFlags[key],
-        enabled: !featureFlags[key].enabled,
-      },
-    };
-    setLocalFeatureFlags(updated);
-    propSetFlags?.(updated);
+  };
+  featureFlags.ai_autopilot.enabled = isAutopilotOn === true;
+  const toggleFlag = async (key: string) => {
+    if (key !== 'ai_autopilot' || !setIsAutopilotOn || busy) return;
+    setBusy(true);
+    try { await setIsAutopilotOn(!isAutopilotOn); } finally { setBusy(false); }
   };
   return (
     <div className="space-y-6 pb-12">
@@ -154,12 +153,11 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
                       : 'bg-emerald-100 text-emerald-800'
                   }`}
                 >
-                  {isEmergencyPaused ? 'All Systems Halted' : 'Systems Normal'}
+                  {isEmergencyPaused ? 'Emergency stop active' : 'Emergency stop off'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
-                One-click master kill switch immediately freezes all scheduled social posts, AI review replies,
-                outbound WhatsApp broadcasts, ad campaigns, and website updates.
+                Platform administrator control blocks new autonomous and scheduled dispatches. It does not recall in-flight requests or freeze every manual provider action.
               </p>
             </div>
           </div>
@@ -206,25 +204,25 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
                 <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
                   isHolidayPaused ? 'bg-amber-200 text-amber-900' : 'bg-slate-100 text-slate-700'
                 }`}>
-                  {isHolidayPaused ? '🌴 Holiday Auto-Responder Active' : 'Regular Business Hours'}
+                  {isHolidayPaused ? 'Holiday dispatch paused' : 'Holiday pause off'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
-                Automatically pauses outbound marketing & promotional campaigns during festivals or holidays. 
-                WhatsApp and website bots auto-respond: "Our office is temporarily closed for the festive break; support resumes on the next working day."
+                Pauses new autonomous actions and scheduled publishing for this workspace. Manual provider actions, already-dispatched requests and automatic closure replies are not covered.
               </p>
             </div>
           </div>
 
           <button
-            onClick={() => setIsHolidayPaused(!isHolidayPaused)}
+            onClick={changeHoliday}
+            disabled={busy || !propSetHoliday}
             className={`px-5 py-3 rounded-xl font-bold text-xs uppercase tracking-wider transition shadow-xs flex items-center gap-2 flex-shrink-0 self-start sm:self-auto ${
               isHolidayPaused
                 ? 'bg-amber-600 hover:bg-amber-700 text-white'
                 : 'bg-slate-800 hover:bg-slate-900 text-white'
             }`}
           >
-            {isHolidayPaused ? 'Resume Normal Hours' : '🌴 Activate Holiday Mode'}
+            {isHolidayPaused ? 'Disable holiday pause' : 'Enable holiday pause'}
           </button>
         </div>
       </div>
@@ -238,11 +236,11 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
               Platform Feature Flags & Controlled Rollout (Section 83)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Enterprise capability switches allowing modular rollout of core engines without code deployments.
+              Only the workspace autopilot switch is wired to backend enforcement. Other module switches are not available.
             </p>
           </div>
           <span className="text-[11px] font-bold px-3 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl">
-            All 7 Flags Controlled
+            1 enforced switch · 6 unavailable
           </span>
         </div>
 
@@ -273,13 +271,14 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
 
                 <button
                   onClick={() => toggleFlag(key)}
+                  disabled={busy || key !== 'ai_autopilot' || !setIsAutopilotOn}
                   className={`flex-shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition shadow-2xs ${
                     flag.enabled
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                       : 'bg-slate-200 text-slate-600 border border-slate-300'
                   }`}
                 >
-                  {flag.enabled ? 'ON' : 'OFF'}
+                  {key !== 'ai_autopilot' ? 'Unavailable' : flag.enabled ? 'ON' : 'OFF'}
                 </button>
               </div>
             );
@@ -295,7 +294,7 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
               Google Business Profile Integrity
             </h3>
             <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">
-              100% Compliant
+              Policy guidance
             </span>
           </div>
           <ul className="text-xs text-slate-600 space-y-2.5">
@@ -322,7 +321,7 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
               WhatsApp & Meta Anti-Spam Guard
             </h3>
             <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full font-bold">
-              Tier 1 Official API
+              Policy guidance
             </span>
           </div>
           <ul className="text-xs text-slate-600 space-y-2.5">
@@ -332,11 +331,11 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
             </li>
             <li className="flex items-start gap-2">
               <span className="text-indigo-600 font-bold">✓</span>
-              <span><strong className="text-slate-800">Rate Limiting:</strong> Enforces maximum 1 broadcast every 14 days per user to prevent churn or spam reports.</span>
+              <span><strong className="text-slate-800">Rate Limiting:</strong> Limit outreach frequency; a universal 14-day broadcast rule is not enforced here.</span>
             </li>
             <li className="flex items-start gap-2">
               <span className="text-indigo-600 font-bold">✓</span>
-              <span><strong className="text-slate-800">Instant Opt-Out:</strong> Every message includes "Reply STOP to unsubscribe".</span>
+              <span><strong className="text-slate-800">Instant Opt-Out:</strong> Honor opt-out requests; not every outbound path includes an automatic STOP footer.</span>
             </li>
           </ul>
         </div>
@@ -349,11 +348,11 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
               AI Reply Liability Guardrails
             </h3>
             <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full font-bold">
-              Active Pre-Check
+              Policy guidance
             </span>
           </div>
           <p className="text-xs text-slate-600 leading-relaxed">
-            All AI-generated responses pass through a strict semantic safety layer. The model is forbidden from admitting legal fault, promising unwarranted cash refunds, or using confrontational language in negative review responses.
+            Review AI-generated responses before publication. The model is forbidden from admitting legal fault, promising unwarranted cash refunds, or using confrontational language in negative review responses.
           </p>
         </div>
 
@@ -365,11 +364,11 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
               Helpful Content & Anti-Doorway Engine
             </h3>
             <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full font-bold">
-              Google Helpful Content Standard
+              Policy guidance
             </span>
           </div>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Location landing pages (/vashi, /nerul) are capped to actual physical service hubs. Each page contains unique diagnostic case studies, local pricing, and real store directions rather than spun doorway text.
+            Create location pages only for actual service areas with useful, accurate business information. This card does not certify automated compliance.
           </p>
         </div>
       </div>

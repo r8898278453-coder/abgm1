@@ -373,7 +373,7 @@ export default function App() {
         fetchCompanyPosts(comp.id),
         fetchCompanyLeads(comp.id),
         apiRequest<{ success: boolean; actions: AutonomousAction[] }>(`/api/autonomous/actions?companyId=${encodeURIComponent(comp.id)}`),
-        apiRequest<{ success: boolean; autopilotEnabled: boolean; globalEmergencyStop: boolean }>(`/api/autonomous/status?companyId=${encodeURIComponent(comp.id)}`),
+        apiRequest<{ success: boolean; companyId: string; autopilotEnabled: boolean; globalEmergencyStop: boolean; holidayPaused: boolean }>(`/api/autonomous/status?companyId=${encodeURIComponent(comp.id)}`),
         fetchConfirmedGrowthScore(comp.id, apiRequest),
       ]);
 
@@ -427,14 +427,12 @@ export default function App() {
       if (payload?.engine_settings?.approvalSettings) {
         setApprovalSettings(payload.engine_settings.approvalSettings);
       }
-      if (!autonomousStatus.success || typeof autonomousStatus.autopilotEnabled !== 'boolean' || typeof autonomousStatus.globalEmergencyStop !== 'boolean') {
+      if (!autonomousStatus.success || autonomousStatus.companyId !== comp.id || typeof autonomousStatus.autopilotEnabled !== 'boolean' || typeof autonomousStatus.globalEmergencyStop !== 'boolean' || typeof autonomousStatus.holidayPaused !== 'boolean') {
         throw new Error('Autonomous safety status could not be verified.');
       }
       setIsAutopilotOn(autonomousStatus.autopilotEnabled);
       setIsEmergencyPaused(autonomousStatus.globalEmergencyStop);
-      if (typeof payload?.engine_settings?.isHolidayPaused === 'boolean') {
-        setIsHolidayPaused(payload.engine_settings.isHolidayPaused);
-      }
+      setIsHolidayPaused(autonomousStatus.holidayPaused);
 
       // Cache live server data into company-scoped localStorage
       try {
@@ -591,7 +589,7 @@ export default function App() {
       business,
       campaigns,
       knowledge_base: { documents: knowledgeDocs, faqs: knowledgeFaqs },
-      engine_settings: { approvalSettings, isHolidayPaused },
+      engine_settings: { approvalSettings },
     };
     const fingerprint = JSON.stringify(payload);
     if (isInitialLoadRef.current) {
@@ -618,7 +616,7 @@ export default function App() {
     };
   }, [
     campaigns, activeCompanyId, isLoadingCompanyData, workspaceLoadError,
-    isLiveMode, business, knowledgeDocs, knowledgeFaqs, approvalSettings, isHolidayPaused,
+    isLiveMode, business, knowledgeDocs, knowledgeFaqs, approvalSettings,
   ]);
 
   // Browser exits cannot guarantee an asynchronous write. Warn while a dirty
@@ -988,6 +986,23 @@ export default function App() {
     }
   };
 
+  const handleHolidayPause = async (value: boolean) => {
+    if (!isCurrentAutonomousWorkspace() || safetySwitchInFlight.current || !activeCompanyId) return;
+    const companyId = activeCompanyId;
+    safetySwitchInFlight.current = true;
+    setPostActionError(null);
+    try {
+      const result = await apiRequest<{ success: boolean; companyId: string; holidayPaused: boolean }>('/api/autonomous/holiday-pause', {
+        method: 'POST', body: JSON.stringify({ companyId, holidayPaused: value }),
+      });
+      if (!isCurrentAutonomousWorkspace()) return;
+      if (result.success !== true || result.companyId !== companyId || result.holidayPaused !== value) throw new Error('Holiday pause was not confirmed.');
+      setIsHolidayPaused(value);
+    } catch (err: any) {
+      if (isCurrentAutonomousWorkspace()) setPostActionError(err?.message || 'Holiday pause could not be confirmed.');
+    } finally { safetySwitchInFlight.current = false; }
+  };
+
   const renderedTab = viewMode === 'telegram' ? 'telegram' : activeTab;
 
   // Check if URL indicates an active password reset flow
@@ -1347,6 +1362,8 @@ export default function App() {
                   key={`autonomous:${activeCompanyId}:${workspaceLoadGeneration.current}`}
                   companyId={activeCompanyId || undefined}
                   actions={actions}
+                  isHolidayPaused={isHolidayPaused}
+                  setIsHolidayPaused={setIsHolidayPaused}
                   isAutopilotOn={isAutopilotOn}
                   setIsAutopilotOn={(value) => { if (isCurrentAutonomousWorkspace()) setIsAutopilotOn(value); }}
                   isEmergencyPaused={isEmergencyPaused}
@@ -1362,7 +1379,9 @@ export default function App() {
                   isEmergencyPaused={isEmergencyPaused}
                   setIsEmergencyPaused={(value) => { void handleSafetySwitch('emergency', value); }}
                   isHolidayPaused={isHolidayPaused}
-                  setIsHolidayPaused={setIsHolidayPaused}
+                  setIsHolidayPaused={handleHolidayPause}
+                  isAutopilotOn={isAutopilotOn}
+                  setIsAutopilotOn={(value) => handleSafetySwitch('autopilot', value)}
                 />
               )}
 

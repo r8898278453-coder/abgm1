@@ -1,3 +1,4 @@
+import { holidayPauseState, mergeOrdinaryEngineSettings } from './server/holidayPolicy';
 import { dispatchTenantTelegramAlert } from './server/telegramDispatch';
 import express from 'express';
 import path from 'path';
@@ -880,7 +881,7 @@ app.put('/api/companies/:id/data', async (req, res) => {
             }
           : existingPayload.business,
         knowledge_base: clientData.knowledge_base !== undefined ? clientData.knowledge_base : existingPayload.knowledge_base,
-        engine_settings: clientData.engine_settings !== undefined ? clientData.engine_settings : existingPayload.engine_settings,
+        engine_settings: mergeOrdinaryEngineSettings(existingPayload.engine_settings, clientData.engine_settings),
         customization: clientData.customization !== undefined ? clientData.customization : existingPayload.customization,
         isDemoMode: Boolean(clientData.isDemoMode),
       };
@@ -6083,13 +6084,16 @@ app.get('/api/autonomous/status', async (req, res) => {
     const actions = await getAutonomousActionsByCompany(companyId);
     const recommendations = await getAutonomousRecommendationsByCompany(companyId);
     const pendingApprovals = actions.filter((a) => a.approval_status === 'pending_approval').length;
+    const holidayPaused = holidayPauseState(await getCompanyDataPayload(companyId));
+    if (holidayPaused === null) { res.status(503).json({ success: false, error: 'Holiday policy unavailable' }); return; }
 
     res.json({
       success: true,
       companyId,
       autopilotEnabled: Boolean(company.autopilot_enabled),
       globalEmergencyStop: isGlobalEmergencyStopActive(),
-      activeKillSwitch: isGlobalEmergencyStopActive() || !company.autopilot_enabled,
+      holidayPaused,
+      activeKillSwitch: isGlobalEmergencyStopActive() || !company.autopilot_enabled || holidayPaused,
       totalRecommendations: recommendations.length,
       totalActions: actions.length,
       pendingApprovals,
@@ -6148,6 +6152,29 @@ app.post('/api/autonomous/kill-switch', async (req, res) => {
     res.json({ success: true, autopilotEnabled: confirmed, globalEmergencyStop: isGlobalEmergencyStopActive() });
   } catch (err: any) {
     res.status(err?.status || 500).json({ success: false, error: err?.message || 'Switch update failed.' });
+  }
+});
+
+// Holiday pause is a dedicated, authorized mutation, separate from general profile autosave.
+app.post('/api/autonomous/holiday-pause', async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
+    const { companyId, holidayPaused } = req.body || {};
+    if (typeof companyId !== 'string' || !companyId.trim() || typeof holidayPaused !== 'boolean') {
+      res.status(400).json({ success: false, error: 'Workspace and boolean holiday pause required' }); return;
+    }
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const saved = await mutateCompanyDataPayload(companyId, current => ({
+      ...current, engine_settings: { ...mergeOrdinaryEngineSettings((current as any).engine_settings, null), isHolidayPaused: holidayPaused },
+    }));
+    if (!saved || holidayPauseState(saved) !== holidayPaused) {
+      res.status(503).json({ success: false, error: 'Holiday pause not confirmed' }); return;
+    }
+    res.json({ success: true, companyId, holidayPaused });
+  } catch {
+    res.status(503).json({ success: false, error: 'Holiday pause could not be confirmed' });
   }
 });
 

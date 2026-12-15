@@ -1,3 +1,5 @@
+import { getCompanyDataPayload } from './db';
+import { holidayAllowsDispatch } from './holidayPolicy';
 /**
  * ============================================================================
  * ARCHITECTURAL NOTICE: IN-PROCESS BACKGROUND AUTOMATION SCHEDULER
@@ -159,7 +161,7 @@ export async function runAutoPublishJob(): Promise<{
             if (isGlobalEmergencyStopActive() || !currentPost.company_id ||
                 !isScheduledTimePassed(currentPost.scheduled_date, currentPost.scheduled_time, currentPost.time_slot)) return false;
             const comp = await getCompanyById(currentPost.company_id);
-            return Boolean(comp?.autopilot_enabled) && !isGlobalEmergencyStopActive();
+            return Boolean(comp?.autopilot_enabled) && !isGlobalEmergencyStopActive() && await holidayAllowsDispatch(currentPost.company_id, getCompanyDataPayload);
           },
         });
 

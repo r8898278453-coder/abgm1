@@ -35,6 +35,8 @@ export interface ApprovalRules {
 
 interface AutonomousEngineViewProps {
   actions: AutonomousAction[];
+  isHolidayPaused: boolean;
+  setIsHolidayPaused: (value: boolean) => void;
   isAutopilotOn: boolean;
   setIsAutopilotOn: (on: boolean) => void;
   isEmergencyPaused: boolean;
@@ -72,6 +74,8 @@ const DEFAULT_SETTINGS: ApprovalRules = {
 
 export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
   actions: initialActions,
+  isHolidayPaused,
+  setIsHolidayPaused,
   isAutopilotOn,
   setIsAutopilotOn,
   isEmergencyPaused,
@@ -119,7 +123,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         apiRequest<{ success: boolean; actions: AutonomousAction[] }>(`/api/autonomous/actions${compParam}`).catch(() => null),
         apiRequest<{ success: boolean; recommendations: AutonomousRecommendation[] }>(`/api/autonomous/recommendations${compParam}`).catch(() => null),
         apiRequest<{ success: boolean; logs: AutonomousAuditLog[] }>(`/api/autonomous/audit-logs${compParam}`).catch(() => null),
-        apiRequest<{ success: boolean; companyId: string; autopilotEnabled: boolean; globalEmergencyStop: boolean }>(`/api/autonomous/status${compParam}`).catch(() => null),
+        apiRequest<{ success: boolean; companyId: string; autopilotEnabled: boolean; globalEmergencyStop: boolean; holidayPaused: boolean }>(`/api/autonomous/status${compParam}`).catch(() => null),
       ]);
 
       if (!isMounted.current || generation !== refreshGeneration.current) return;
@@ -140,9 +144,10 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         setAuditLogs(logsData.logs.filter(l => l.company_id === companyId));
       }
       const statusConfirmed = statusData?.success === true && statusData.companyId === companyId &&
-        typeof statusData.autopilotEnabled === 'boolean' && typeof statusData.globalEmergencyStop === 'boolean';
+        typeof statusData.autopilotEnabled === 'boolean' && typeof statusData.globalEmergencyStop === 'boolean' && typeof statusData.holidayPaused === 'boolean';
       if (statusConfirmed && statusData) {
-        safetyRef.current.paused = statusData.globalEmergencyStop || !statusData.autopilotEnabled;
+        safetyRef.current.paused = statusData.globalEmergencyStop || !statusData.autopilotEnabled || statusData.holidayPaused;
+        setIsHolidayPaused(statusData.holidayPaused);
         if (typeof statusData.autopilotEnabled === 'boolean') {
           setIsAutopilotOn(statusData.autopilotEnabled);
         }
@@ -289,7 +294,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
     const action = actions.find(a => a.id === actionId);
     if (!action) return false;
     const controls = getAutonomousActionControls(action, companyId, confirmedRef.current,
-      safetyRef.current.paused || isEmergencyPaused || !isAutopilotOn, false, uncertainActions.current.has(actionId));
+      safetyRef.current.paused || isEmergencyPaused || isHolidayPaused || !isAutopilotOn, false, uncertainActions.current.has(actionId));
     if (mode === 'decision' ? !controls.canDecide : !controls.canExecute) return false;
     actionInFlight.current.add(actionId);
     invalidateConfirmation();
@@ -370,7 +375,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={handleRunCycle}
-            disabled={!companyId || !dataConfirmed || busyActionIds.length > 0 || isRunningCycle || isEmergencyPaused || !isAutopilotOn}
+            disabled={!companyId || !dataConfirmed || busyActionIds.length > 0 || isRunningCycle || isEmergencyPaused || isHolidayPaused || !isAutopilotOn}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border shadow-xs ${
               isRunningCycle
                 ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
@@ -415,6 +420,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
           className="border rounded-xl px-3 py-2 font-bold">Refresh records</button>
       </div>
       {/* Kill Switch Alert Banner */}
+      {isHolidayPaused && <div role="status" className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-900">Workspace holiday pause is active. Autonomous dispatch is blocked; change it in Trust &amp; Safety.</div>}
       {isEmergencyPaused && (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs font-medium text-rose-900 flex items-center gap-3 shadow-xs">
           <ShieldAlert className="w-5 h-5 text-rose-600 flex-shrink-0" />
@@ -600,7 +606,7 @@ export const AutonomousEngineView: React.FC<AutonomousEngineViewProps> = ({
                 actions.map((act) => {
                   const isPending = act.approval_status === 'pending_approval';
                   const controls = getAutonomousActionControls(act, companyId, dataConfirmed,
-                    isEmergencyPaused || !isAutopilotOn, busyActionIds.length > 0, uncertainIds.includes(act.id));
+                    isEmergencyPaused || isHolidayPaused || !isAutopilotOn, busyActionIds.length > 0, uncertainIds.includes(act.id));
                   const isExecuted = act.execution_state === 'executed' && act.verification_state === 'verified';
                   const isBlocked = act.execution_state === 'blocked' || act.status === 'blocked';
                   const isFailed = act.execution_state === 'failed' || act.status === 'failed';
