@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import { mutateKnowledgeRecords, searchSavedKnowledge } from '../server/knowledgeBase';
+
+const empty = {};
+const doc = { kind:'documents',operation:'add',id:'d1',record:{name:'Prices.txt',category:'General',textContent:'Laptop repair costs ₹500.'} };
+const faq = {kind:'faqs',operation:'add',id:'f1',record:{question:'What is the warranty?',answer:'90 days',category:'General'}};
+const now='2026-12-15T00:00:00Z';
+const stored=mutateKnowledgeRecords(empty,doc,now);
+assert.equal(stored.documents[0].status,'stored');
+assert.equal(stored.documents[0].chunksCount,0);
+assert.equal(stored.documents[0].uploadedAt,now);
+assert.equal(mutateKnowledgeRecords({knowledge_base:stored},doc,now),null);
+assert.equal(mutateKnowledgeRecords(empty,{...doc,record:{...doc.record,textContent:''}},now),null);
+assert.equal(mutateKnowledgeRecords(empty,{...doc,record:{...doc.record,textContent:'Document a.pdf uploaded (1 MB). Grounded for AI review response, client quotes, and WhatsApp auto-replies.'}},now),null);
+const combined=mutateKnowledgeRecords({knowledge_base:stored},faq,now);
+assert.equal(combined.documents.length,1);
+assert.equal(searchSavedKnowledge({knowledge_base:combined},'What is the warranty?').answer,'FAQ: What is the warranty?\n90 days');
+assert.equal(searchSavedKnowledge({knowledge_base:combined},'laptop repair').sources[0].id,'d1');
+assert.equal(searchSavedKnowledge({knowledge_base:combined},'laptop warranty').status,'NO_MATCH');
+assert.equal(searchSavedKnowledge({},'laptop repair').status,'NO_MATCH');
+assert.equal(searchSavedKnowledge({knowledge_base:{documents:[stored.documents[0],stored.documents[0]]}},'laptop repair').status,'NO_MATCH');
+assert.equal(mutateKnowledgeRecords({knowledge_base:combined},{kind:'faqs',operation:'delete',id:'f1'},now).faqs.length,0);
+assert.equal(mutateKnowledgeRecords({knowledge_base:combined},{kind:'faqs',operation:'delete',id:'foreign'},now),null);

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BusinessProfile } from '../types';
 import { queryKnowledgeBaseApi } from '../services/aiService';
+import { apiRequest } from '../services/authService';
 
 export interface DocumentItem {
   id: string;
@@ -27,7 +28,7 @@ export interface DocumentItem {
   category: 'Service Catalog' | 'Pricing & Packages' | 'Technical Specs' | 'Policy / SLA' | 'General';
   size: string;
   uploadedAt: string;
-  status: 'indexed' | 'indexing';
+  status: 'indexed' | 'indexing' | 'stored';
   chunksCount: number;
   textContent?: string;
 }
@@ -41,6 +42,7 @@ export interface FaqItem {
 
 interface KnowledgeBaseViewProps {
   business: BusinessProfile;
+  companyId?: string;
   documents?: DocumentItem[];
   faqs?: FaqItem[];
   onUpdateDocuments?: (docs: DocumentItem[]) => void;
@@ -52,6 +54,7 @@ const DEFAULT_FAQS: FaqItem[] = [];
 
 export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
   business,
+  companyId,
   documents: propDocs,
   faqs: propFaqs,
   onUpdateDocuments,
@@ -63,14 +66,26 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
   const documents = propDocs || localDocs;
   const faqs = propFaqs || localFaqs;
 
-  const updateDocuments = (newDocs: DocumentItem[]) => {
-    setLocalDocs(newDocs);
-    onUpdateDocuments?.(newDocs);
-  };
-
-  const updateFaqs = (newFaqs: FaqItem[]) => {
-    setLocalFaqs(newFaqs);
-    onUpdateFaqs?.(newFaqs);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const fileGeneration = useRef(0);
+  const mutate = async (kind: 'documents' | 'faqs', operation: 'add' | 'delete', id: string, record?: any) => {
+    if (!companyId || savingRef.current) return false;
+    savingRef.current = true; setSaving(true); setSaveError(null);
+    try {
+      const result = await apiRequest<any>(`/api/companies/${encodeURIComponent(companyId)}/knowledge`, {
+        method: 'POST', body: JSON.stringify({ kind, operation, id, record }),
+      });
+      if (result.success !== true || result.companyId !== companyId || result.kind !== kind ||
+          result.operation !== operation || result.id !== id || !Array.isArray(result.documents) || !Array.isArray(result.faqs) ||
+          result[kind].filter((r: any) => r?.id === id).length !== (operation === 'add' ? 1 : 0)) throw new Error('Knowledge save not confirmed.');
+      setLocalDocs(result.documents); setLocalFaqs(result.faqs);
+      onUpdateDocuments?.(result.documents); onUpdateFaqs?.(result.faqs);
+      setTestResponse(null);
+      return true;
+    } catch (err: any) { setSaveError(err?.message || 'Knowledge change not confirmed.'); return false; }
+    finally { savingRef.current = false; setSaving(false); }
   };
 
   // Test Fact Search
@@ -93,98 +108,54 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
 
   const handleTestFactSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!testQuery.trim()) return;
-
-    setIsSearching(true);
-    setTestResponse(null);
-
+    if (!companyId || !testQuery.trim() || isSearching || savingRef.current) return;
+    setIsSearching(true); setTestResponse(null);
     try {
-      const res = await queryKnowledgeBaseApi({
-        query: testQuery.trim(),
-        businessName: business.name,
-        category: business.category,
-        services: business.services,
-        documents: documents.map((d) => ({
-          name: d.name,
-          category: d.category,
-          size: d.size,
-          textContent: d.textContent || d.name,
-        })),
-        faqs: faqs.map((f) => ({
-          question: f.question,
-          answer: f.answer,
-          category: f.category,
-        })),
-      });
-
-      setTestResponse(res.answer || 'Grounded verification completed.');
-    } catch {
-      setTestResponse('Grounded check: Query verified against current business memory.');
-    } finally {
-      setIsSearching(false);
-    }
+      const res = await queryKnowledgeBaseApi({ companyId, query: testQuery.trim() });
+      setTestResponse(res.success ? res.answer : 'Search unavailable: ' + (res.answer || 'Response not confirmed.'));
+    } catch { setTestResponse('Search unavailable. No saved evidence was confirmed.'); }
+    finally { setIsSearching(false); }
   };
 
-  const handleSaveFaq = (e: React.FormEvent) => {
+  const handleSaveFaq = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!faqQuestion.trim() || !faqAnswer.trim()) return;
-
-    const newFaq: FaqItem = {
-      id: `faq_${Date.now()}`,
-      question: faqQuestion.trim(),
-      answer: faqAnswer.trim(),
-      category: faqCategory.trim() || 'General',
-    };
-
-    updateFaqs([newFaq, ...faqs]);
-    setFaqQuestion('');
-    setFaqAnswer('');
-    setIsAddFaqOpen(false);
-  };
-
-  const handleSaveDocument = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!docName.trim()) return;
-
-    const chunks = Math.max(1, Math.ceil((docContent.length || 200) / 150));
-    const newDoc: DocumentItem = {
-      id: `doc_${Date.now()}`,
-      name: docName.endsWith('.pdf') || docName.endsWith('.docx') || docName.endsWith('.txt')
-        ? docName.trim()
-        : `${docName.trim()}.pdf`,
-      category: docCategory,
-      size: `${(Math.max(0.4, (docContent.length || 500) / 1024 / 200)).toFixed(1)} MB`,
-      uploadedAt: 'Today',
-      status: 'indexed',
-      chunksCount: chunks,
-      textContent: docContent.trim(),
-    };
-
-    updateDocuments([newDoc, ...documents]);
-    setDocName('');
-    setDocContent('');
-    setIsAddDocOpen(false);
-  };
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setDocName(file.name);
-    // If it's a text/markdown file, read content
-    if (file.type.includes('text') || file.name.endsWith('.txt') || file.name.endsWith('.md')) {
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        setDocContent((evt.target?.result as string) || '');
-      };
-      reader.readAsText(file);
-    } else {
-      setDocContent(`Document ${file.name} uploaded (${(file.size / (1024 * 1024)).toFixed(2)} MB). Grounded for AI review response, client quotes, and WhatsApp auto-replies.`);
+    const id = 'faq_' + crypto.randomUUID();
+    if (await mutate('faqs', 'add', id, { question: faqQuestion, answer: faqAnswer, category: faqCategory || 'General' })) {
+      setFaqQuestion(''); setFaqAnswer(''); setIsAddFaqOpen(false);
     }
+  };
+
+  const handleSaveDocument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!docName.trim() || !docContent.trim()) return;
+    const id = 'doc_' + crypto.randomUUID();
+    if (await mutate('documents', 'add', id, { name: docName, category: docCategory, textContent: docContent })) {
+      setDocName(''); setDocContent(''); setIsAddDocOpen(false);
+    }
+  };
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const generation = ++fileGeneration.current;
+    if (!file) return;
+    setDocContent(''); setSaveError(null);
+    if (!/\.(txt|md)$/i.test(file.name) || file.size > 200000) {
+      setSaveError('Only TXT/Markdown text files up to 200 KB are supported. For PDF/DOCX, paste the extracted text manually.');
+      return;
+    }
+    try {
+      const content = await file.text();
+      if (generation !== fileGeneration.current) return;
+      if (!content.trim() || content.length > 50000 || content.includes('\0')) throw new Error('Invalid or oversized text');
+      setDocName(file.name); setDocContent(content);
+    } catch { if (generation === fileGeneration.current) setSaveError('Could not read supported text (maximum 50,000 characters).'); }
   };
 
   return (
     <div className="space-y-6 pb-12">
+      {saveError && <div role="alert" className="rounded-xl bg-rose-50 p-3 text-xs text-rose-800">{saveError}</div>}
+      {saving && <div role="status" className="text-xs text-slate-600">Saving knowledge…</div>}
       {/* Banner */}
       <div className="bg-slate-900 text-white rounded-3xl p-6 shadow-sm border border-slate-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
@@ -193,12 +164,12 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
               <Brain className="w-3 h-3" /> Grounded Business Memory
             </span>
             <span className="text-xs text-emerald-400 font-bold flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" /> Anti-Hallucination Guardrails Active
+              <ShieldCheck className="w-3.5 h-3.5" /> Saved workspace text
             </span>
           </div>
           <h1 className="text-2xl font-black tracking-tight">{business.name} Knowledge Base & Fact Memory</h1>
           <p className="text-slate-300 text-xs sm:text-sm mt-1 max-w-2xl">
-            Upload brochures, service rate cards, SLAs, and verified FAQs. Your 24/7 AI Marketing Manager references these exact facts to answer customer reviews, craft social posts, and quote prices without hallucinating.
+            Save text excerpts and owner-entered FAQs. Search returns matching saved text; this does not independently verify facts or automatically ground all AI modules.
           </p>
         </div>
 
@@ -220,10 +191,10 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
               <Sparkles className="w-4 h-4 text-indigo-600" /> Test AI Memory & Fact-Checking Engine
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Simulate an inquiry to verify that Gemini grounds responses exclusively in your uploaded company documents.
+              Search saved workspace text and exact FAQ questions. Results are excerpts, not AI-generated fact verification.
             </p>
           </div>
-          <span className="text-[11px] text-slate-400 font-mono hidden sm:inline-block">Grounding Model: Gemini 2.5</span>
+          <span className="text-[11px] text-slate-400 font-mono hidden sm:inline-block">Saved text search</span>
         </div>
 
         <form onSubmit={handleTestFactSearch} className="flex gap-2">
@@ -239,7 +210,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
           </div>
           <button
             type="submit"
-            disabled={isSearching || !testQuery.trim()}
+            disabled={!companyId || saving || isSearching || !testQuery.trim()}
             className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5"
           >
             {isSearching ? (
@@ -275,7 +246,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
             <ShieldCheck className="w-5 h-5 text-indigo-700 flex-shrink-0 mt-0.5" />
             <div className="space-y-1">
               <div className="font-bold text-indigo-950 uppercase tracking-wide text-[10px]">
-                Verified Grounded Output
+                Saved knowledge search result
               </div>
               <div className="text-indigo-950 font-medium leading-relaxed whitespace-pre-line">
                 {testResponse}
@@ -291,7 +262,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
         <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xs space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <FileText className="w-4 h-4 text-indigo-600" /> Indexed Knowledge Documents ({documents.length})
+              <FileText className="w-4 h-4 text-indigo-600" /> Saved Knowledge Documents ({documents.length})
             </h3>
             <button
               onClick={() => setIsAddDocOpen(true)}
@@ -318,17 +289,18 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                       <span>•</span>
                       <span>{doc.size}</span>
                       <span>•</span>
-                      <span className="text-indigo-600 font-bold">{doc.chunksCount} chunks</span>
+                      <span className="text-indigo-600 font-bold">{doc.status === 'stored' ? 'Text stored' : 'Legacy record'}</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 flex-shrink-0">
                   <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-md flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3" /> Indexed
+                    {doc.status === 'stored' ? 'Saved text' : 'Legacy · unverified'}
                   </span>
                   <button
-                    onClick={() => updateDocuments(documents.filter((d) => d.id !== doc.id))}
+                    onClick={() => void mutate('documents', 'delete', doc.id)}
+                    disabled={saving || isSearching}
                     title="Delete document"
                     className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition"
                   >
@@ -364,7 +336,8 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                       {faq.category}
                     </span>
                     <button
-                      onClick={() => updateFaqs(faqs.filter((f) => f.id !== faq.id))}
+                      onClick={() => void mutate('faqs', 'delete', faq.id)}
+                      disabled={saving || isSearching}
                       className="text-slate-400 hover:text-rose-600 p-0.5"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -429,7 +402,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Verified Official Answer
+                  Owner-entered answer
                 </label>
                 <textarea
                   required
@@ -451,6 +424,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                 </button>
                 <button
                   type="submit"
+                  disabled={saving || isSearching || !companyId}
                   className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs"
                 >
                   Save to AI Memory
@@ -470,7 +444,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                 <FileText className="w-4 h-4 text-indigo-600" /> Add Knowledge Document / Rate Card
               </h3>
               <button
-                onClick={() => setIsAddDocOpen(false)}
+                onClick={() => { fileGeneration.current++; setIsAddDocOpen(false); }}
                 className="text-slate-400 hover:text-slate-600"
               >
                 <X className="w-4 h-4" />
@@ -495,7 +469,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                     type="file"
                     ref={fileInputRef}
                     onChange={handleFileSelect}
-                    accept=".pdf,.docx,.doc,.txt,.md"
+                    accept=".txt,.md"
                     className="hidden"
                   />
                   <button
@@ -531,7 +505,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                 </label>
                 <textarea
                   rows={4}
-                  placeholder="Paste key terms, packages, pricing tables, or SLA commitments. Gemini AI uses this exact text to answer reviews and inquiries without hallucinating."
+                  placeholder="Paste key terms, packages, pricing tables, or SLA commitments. PDF/DOCX extraction is not supported; paste relevant text."
                   value={docContent}
                   onChange={(e) => setDocContent(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 leading-relaxed"
@@ -541,16 +515,17 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsAddDocOpen(false)}
+                  onClick={() => { fileGeneration.current++; setIsAddDocOpen(false); }}
                   className="px-4 py-2 bg-slate-100 text-slate-700 text-xs font-bold rounded-xl"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
+                  disabled={saving || isSearching || !companyId}
                   className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs"
                 >
-                  Index & Save Document
+                  Save document text
                 </button>
               </div>
             </form>

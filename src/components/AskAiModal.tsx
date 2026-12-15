@@ -19,6 +19,7 @@ interface AskAiModalProps {
   isOpen: boolean;
   onClose: () => void;
   business: BusinessProfile;
+  companyId?: string;
   onExecuteAction?: (actionText: string) => void;
 }
 
@@ -34,13 +35,14 @@ export const AskAiModal: React.FC<AskAiModalProps> = ({
   isOpen,
   onClose,
   business,
+  companyId,
   onExecuteAction,
 }) => {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: '1',
       sender: 'ai',
-      text: `Namaste! I am your LocalPulse 24/7 AI Marketing Copilot for ${business.name}. I continuously monitor your Google Maps rank (#2), competitor movements, incoming reviews, and active leads. How can I help you grow today?`,
+      text: `Namaste! I am your LocalPulse 24/7 AI Marketing Copilot for ${business.name}. I can offer advisory suggestions based on available workspace evidence. I do not execute actions from this chat. How can I help you grow today?`,
       time: 'Just now',
     },
   ]);
@@ -52,13 +54,13 @@ export const AskAiModal: React.FC<AskAiModalProps> = ({
   const quickPrompts = [
     { label: '🚀 Grow my business', prompt: 'Analyze my business metrics and create a high-impact 7-day growth plan to gain more clients.' },
     { label: '⚡ 3 things to do today', prompt: 'What are the top 3 highest priority marketing and review actions I must complete today?' },
-    { label: '🔍 Competitor Audit', prompt: 'Compare Aaditech Solution against local competitors in Sector 17 and find my ranking gaps.' },
+    { label: '🔍 Competitor Audit', prompt: 'How can I evaluate recorded competitor and ranking evidence for this workspace?' },
     { label: '💬 WhatsApp follow-up script', prompt: 'Write an irresistible WhatsApp follow-up message with an exclusive offer for my new leads.' },
   ];
 
   const handleSend = async (textToSend?: string) => {
     const prompt = textToSend || input;
-    if (!prompt.trim() || isLoading) return;
+    if (!companyId || !prompt.trim() || isLoading) return;
 
     const userMsg: Message = {
       id: Date.now().toString(),
@@ -74,6 +76,7 @@ export const AskAiModal: React.FC<AskAiModalProps> = ({
     try {
       const reply = await askAiChat({
         message: prompt,
+        companyId,
         businessName: business.name,
         category: business.category,
       });
@@ -89,7 +92,7 @@ export const AskAiModal: React.FC<AskAiModalProps> = ({
       const fallbackMsg: Message = {
         id: (Date.now() + 1).toString(),
         sender: 'ai',
-        text: `Analysis for ${business.name}: Your profile health is at 94%. Prioritize responding to pending customer reviews and activating your weekend promo post to defend your #2 local rank.`,
+        text: 'AI response unavailable. No workspace metrics or actions were confirmed.',
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
       setMessages((prev) => [...prev, fallbackMsg]);

@@ -588,7 +588,6 @@ export default function App() {
     const payload = {
       business,
       campaigns,
-      knowledge_base: { documents: knowledgeDocs, faqs: knowledgeFaqs },
       engine_settings: { approvalSettings },
     };
     const fingerprint = JSON.stringify(payload);
@@ -616,7 +615,7 @@ export default function App() {
     };
   }, [
     campaigns, activeCompanyId, isLoadingCompanyData, workspaceLoadError,
-    isLiveMode, business, knowledgeDocs, knowledgeFaqs, approvalSettings,
+    isLiveMode, business, approvalSettings,
   ]);
 
   // Browser exits cannot guarantee an asynchronous write. Warn while a dirty
@@ -1414,11 +1413,13 @@ export default function App() {
 
               {renderedTab === 'knowledge' && (
                 <KnowledgeBaseView
+                  key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
+                  companyId={activeCompanyId || undefined}
                   business={business}
                   documents={knowledgeDocs}
                   faqs={knowledgeFaqs}
-                  onUpdateDocuments={setKnowledgeDocs}
-                  onUpdateFaqs={setKnowledgeFaqs}
+                  onUpdateDocuments={(docs) => { if (isCurrentAutonomousWorkspace()) setKnowledgeDocs(docs); }}
+                  onUpdateFaqs={(faqs) => { if (isCurrentAutonomousWorkspace()) setKnowledgeFaqs(faqs); }}
                 />
               )}
             </>
@@ -1495,6 +1496,8 @@ export default function App() {
       </aside>
 
       <AskAiModal
+        key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}
+        companyId={activeCompanyId || undefined}
         isOpen={isAskAiOpen}
         onClose={() => setIsAskAiOpen(false)}
         business={business}

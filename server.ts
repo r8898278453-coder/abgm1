@@ -1,3 +1,4 @@
+import { readKnowledgeBase, mutateKnowledgeRecords, searchSavedKnowledge } from './server/knowledgeBase';
 import { holidayPauseState, mergeOrdinaryEngineSettings } from './server/holidayPolicy';
 import { dispatchTenantTelegramAlert } from './server/telegramDispatch';
 import express from 'express';
@@ -880,7 +881,7 @@ app.put('/api/companies/:id/data', async (req, res) => {
               city: clientData.business.city || company.city,
             }
           : existingPayload.business,
-        knowledge_base: clientData.knowledge_base !== undefined ? clientData.knowledge_base : existingPayload.knowledge_base,
+        knowledge_base: existingPayload.knowledge_base, // Dedicated tenant knowledge mutations only.
         engine_settings: mergeOrdinaryEngineSettings(existingPayload.engine_settings, clientData.engine_settings),
         customization: clientData.customization !== undefined ? clientData.customization : existingPayload.customization,
         isDemoMode: Boolean(clientData.isDemoMode),
@@ -4290,94 +4291,37 @@ Draft the exact reply text only.`;
   res.json({ replyText: fallback });
 });
 
-// AI Grounded Knowledge Base & Anti-Hallucination Fact Checker (Protected with Auth + Rate Limiting)
+// Saved tenant knowledge; browser-supplied documents never count as query evidence.
 app.post('/api/ai/knowledge/query', aiRateLimiter, async (req, res) => {
   try {
     const user = await getAuthUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ success: false, error: 'Authentication required to query knowledge base. Please log in.' });
-      return;
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
+    const { companyId, query } = req.body || {};
+    if (typeof companyId !== 'string' || !companyId.trim() || typeof query !== 'string' || !query.trim() || query.length > 2000) {
+      res.status(400).json({ success: false, error: 'Workspace and valid query required' }); return;
     }
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const result = searchSavedKnowledge(await getCompanyDataPayload(companyId), query);
+    res.json({ success: true, companyId, ...result, isGrounded: result.status === 'MATCH' });
+  } catch { res.status(503).json({ success: false, error: 'Saved knowledge could not be read' }); }
+});
 
-    const { query, businessName, documents = [], faqs = [], services = [], category } = req.body;
-    if (!query || typeof query !== 'string' || !query.trim()) {
-      res.status(400).json({ success: false, error: 'A search query is required' });
-      return;
-    }
-
-    const faqContext = (faqs || [])
-      .map((f: any) => `[FAQ - ${f.category || 'General'}] Q: ${f.question}\nA: ${f.answer}`)
-      .join('\n\n');
-
-    const docContext = (documents || [])
-      .map((d: any) => `[Doc: ${d.name} | Category: ${d.category || 'General'}] ${d.textContent || `${d.name} (${d.size || 'Indexed'})`}`)
-      .join('\n\n');
-
-    const servicesContext = Array.isArray(services) && services.length > 0
-      ? services.join(', ')
-      : 'Standard Services';
-
-    const targetBiz = businessName || 'the company';
-
-    const prompt = `You are a strict, anti-hallucination Business Knowledge Fact Checker and memory system for "${targetBiz}".
-You have access ONLY to the verified business facts, FAQs, and documents provided below.
-
-COMPANY PROFILE:
-- Name: ${targetBiz}
-- Category: ${category || 'Business Solutions'}
-- Verified Services: ${servicesContext}
-
-VERIFIED FAQS:
-${faqContext || 'No custom FAQs provided.'}
-
-INDEXED KNOWLEDGE DOCUMENTS:
-${docContext || 'No additional documents uploaded.'}
-
-USER INQUIRY / FACT-CHECK QUERY:
-"${query.trim()}"
-
-STRICT INSTRUCTIONS:
-1. Ground your answer EXCLUSIVELY in the verified business profile, FAQs, and documents provided above.
-2. If pricing, timeline, SLA, or warranty are asked, cite the exact numbers from the data.
-3. If the query asks for something not covered in the verified facts, explicitly state: "This specific policy is not yet documented in the verified business memory. Please update the Knowledge Base with official terms."
-4. Always include a short citation tag at the bottom (e.g. "[Source: FAQ - Services]" or "[Source: Verified Service Catalog]").
-5. Keep the tone concise, authoritative, and helpful.`;
-
-    const aiAnswer = await safeGenerateContent({ prompt });
-    if (aiAnswer) {
-      res.json({ success: true, answer: aiAnswer, isGrounded: true });
-      return;
-    }
-
-    // Fallback grounded matcher
-    const qLower = query.toLowerCase();
-    let fallbackAns = `Information for ${targetBiz}:`;
-    let source = 'Company Memory';
-
-    const matchedFaq = (faqs || []).find((f: any) =>
-      qLower.split(' ').some((word: string) => word.length > 3 && f.question.toLowerCase().includes(word))
-    );
-
-    if (matchedFaq) {
-      fallbackAns = `${matchedFaq.answer}`;
-      source = `FAQ (${matchedFaq.category || 'General'})`;
-      res.json({
-        success: true,
-        answer: `${fallbackAns}\n\n[Source: ${source}]`,
-        isGrounded: true,
-      });
-      return;
-    }
-
-    // If no verified match in FAQs/Docs, return AI_UNAVAILABLE / Not Documented rather than canned numbers
-    res.json({
-      success: true,
-      answer: `This topic is not yet documented in the verified knowledge base for ${targetBiz}. Please add relevant FAQs or documentation in the Knowledge Base tab to ground AI responses.\n\n[Source: Unindexed Query]`,
-      isGrounded: true,
+app.post('/api/companies/:id/knowledge', async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
+    const companyId = req.params.id;
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    const command = req.body;
+    const saved = await mutateCompanyDataPayload(companyId, current => {
+      const knowledge = mutateKnowledgeRecords(current, command, new Date().toISOString());
+      return knowledge ? { ...current, knowledge_base: knowledge } : null;
     });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to query knowledge base' });
-  }
+    if (!saved) { res.status(409).json({ success: false, error: 'Invalid or conflicting knowledge mutation; reload before retrying.' }); return; }
+    res.json({ success: true, companyId, operation: command.operation, kind: command.kind, id: command.id, ...readKnowledgeBase(saved) });
+  } catch { res.status(503).json({ success: false, error: 'Knowledge mutation could not be confirmed; reload before retrying.' }); }
 });
 
 // AI Content Studio Generator (Protected with Auth + Rate Limiting + Zod Validation)

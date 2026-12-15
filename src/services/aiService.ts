@@ -178,19 +178,14 @@ export async function generateMarketingContent(
   };
 }
 
-export interface KnowledgeQueryPayload {
-  query: string;
-  businessName?: string;
-  category?: string;
-  services?: string[];
-  documents?: { name: string; category?: string; size?: string; textContent?: string }[];
-  faqs?: { question: string; answer: string; category?: string }[];
-}
-
+export interface KnowledgeQueryPayload { query: string; companyId: string; }
 export interface KnowledgeQueryResult {
   success: boolean;
   answer: string;
   isGrounded: boolean;
+  companyId?: string;
+  status?: 'MATCH' | 'NO_MATCH';
+  sources?: { id: string; label: string; excerpt: string }[];
   error?: string;
 }
 
@@ -220,7 +215,12 @@ export async function queryKnowledgeBaseApi(params: KnowledgeQueryPayload): Prom
     }
 
     if (res.ok) {
-      return await res.json();
+      const result = await res.json();
+      if (result.success === true && result.companyId === params.companyId &&
+          typeof result.answer === 'string' && Array.isArray(result.sources) &&
+          ((result.status === 'MATCH' && result.isGrounded === true && result.sources.length > 0) ||
+           (result.status === 'NO_MATCH' && result.isGrounded === false && result.sources.length === 0))) return result;
+      return { success: false, answer: 'Knowledge response could not be confirmed.', isGrounded: false };
     }
     const err = await res.json().catch(() => null);
     return {
