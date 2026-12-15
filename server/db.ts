@@ -5740,7 +5740,8 @@ export async function getAutonomousActionById(id: string): Promise<DbAutonomousA
 export async function finalizeAutonomousExecution(
   expected: DbAutonomousAction,
   outcome: { state: 'executed' | 'blocked' | 'failed'; verification: 'verified' | 'failed' | 'unavailable'; providerResponse?: any; error?: string; reviewReceipt?: ReviewDispatchReceipt; reconcile?: boolean },
-  actor: string
+  actor: string,
+  poolOverride?: mysql.Pool
 ): Promise<DbAutonomousAction | null> {
   if (!expected.id || !expected.company_id || !actor ||
       !['approved', 'auto_approved'].includes(expected.approval_status) ||
@@ -5750,6 +5751,11 @@ export async function finalizeAutonomousExecution(
     throw new Error('INVALID_AUTONOMOUS_OUTCOME');
   }
   const receipt = outcome.reviewReceipt;
+  if (outcome.state === 'executed' && expected.action_type === 'review_reply' && outcome.providerResponse?.provider === 'google_business_profile_oauth' && !receipt) throw new Error('REVIEW_RECEIPT_REQUIRED');
+  if (receipt && (outcome.providerResponse?.provider !== 'google_business_profile_oauth' || outcome.providerResponse?.reviewId !== receipt.reviewId ||
+      outcome.providerResponse?.actionId !== receipt.identity.actionId || outcome.providerResponse?.resource !== receipt.identity.resource ||
+      outcome.providerResponse?.providerUpdatedAt !== receipt.providerUpdatedAt || outcome.providerResponse?.replyStatus !== 'GOOGLE_PUBLISHED' ||
+      outcome.providerResponse?.providerPublicationConfirmed !== true)) throw new Error('REVIEW_RECEIPT_MISMATCH');
   if (receipt && (outcome.state !== 'executed' || !matchesDispatchAction(expected, expected.company_id, receipt, outcome.reconcile ? ['executing','failed'] : ['executing']) || !Number.isFinite(Date.parse(receipt.providerUpdatedAt)))) throw new Error('INVALID_REVIEW_RECEIPT');
   const states = receipt && outcome.reconcile ? ['executing','failed'] : ['executing'];
   const eligible = (row: any) => row && row.id === expected.id && row.company_id === expected.company_id &&
@@ -5772,7 +5778,7 @@ export async function finalizeAutonomousExecution(
   const validRec = (row: any) => row && row.id === expected.recommendation_id &&
     row.company_id === expected.company_id && row.action_type === expected.action_type &&
     ['pending', 'approved'].includes(row.status);
-  const db = await getDbPool();
+  const db = poolOverride || await getDbPool();
   if (db) {
     const conn = await db.getConnection();
     try {

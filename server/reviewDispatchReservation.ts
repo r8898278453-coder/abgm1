@@ -63,3 +63,21 @@ export async function finishReviewDispatchReservation(query: (sql: string, param
     [providerUpdatedAt, reviewId, companyId, externalId, REVIEW_DISPATCH_RESERVED, text, encoded]);
   return write?.affectedRows === 1;
 }
+
+export function confirmedBoundReview(row: any, companyId: string, reviewId: string, action?: any) {
+  const identity = decodeReviewDispatchIdentity(row?.dispatch_identity);
+  if (!identity || row.company_id !== companyId || row.id !== reviewId ||
+      !identityMatchesExternalId(identity, row.external_review_id) ||
+      row.provenance_status !== 'GOOGLE_VERIFIED' || !['google','google_verified'].includes(row.source) ||
+      row.reply_status !== 'GOOGLE_PUBLISHED' || (row.replied !== true && row.replied !== 1) ||
+      typeof row.reply_text !== 'string' || !row.reply_text.trim() || !Number.isFinite(Date.parse(row.reply_date))) return false;
+  if (identity.kind === 'manual') return true;
+  const receipt = { reviewId, externalId: row.external_review_id, text: row.reply_text, identity, providerUpdatedAt: row.reply_date };
+  let response;
+  try { response = typeof action?.provider_response === 'string' ? JSON.parse(action.provider_response) : action?.provider_response; } catch { return false; }
+  return matchesDispatchAction(action, companyId, receipt, ['executed']) && action.verification_state === 'verified' &&
+    response?.provider === 'google_business_profile_oauth' && response.actionId === identity.actionId &&
+    response.resource === identity.resource && response.reviewId === reviewId &&
+    response.providerUpdatedAt === row.reply_date && response.replyStatus === 'GOOGLE_PUBLISHED' &&
+    response.verified === true && response.providerPublicationConfirmed === true;
+}

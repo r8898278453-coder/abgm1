@@ -1,6 +1,6 @@
 import { readReservedGoogleReply } from './server/googleReviewReadback';
 import { completeGoogleReviewDispatch, finalizeAutonomousExecution } from './server/db';
-import { decodeReviewDispatchIdentity, type ReviewDispatchReceipt } from './server/reviewDispatchReservation';
+import { decodeReviewDispatchIdentity, confirmedBoundReview, type ReviewDispatchReceipt } from './server/reviewDispatchReservation';
 import { selectDraftReview, parseMarketingDraft, draftKnowledgeContext } from './server/aiDraftEvidence';
 import { reviewEvidenceState } from './server/reviewEvidence';
 import { readKnowledgeBase, mutateKnowledgeRecords, searchSavedKnowledge } from './server/knowledgeBase';
@@ -3522,11 +3522,20 @@ app.post('/api/reviews/:id/reconcile', aiRateLimiter, async (req, res) => {
     if (!review || review.company_id !== companyId || review.id !== reviewId) {
       res.status(404).json({ success: false, error: 'Review not found in workspace' }); return;
     }
+    // Idempotent response after a committed reconciliation, without another provider request or audit.
+    const alreadyBound = decodeReviewDispatchIdentity(review.dispatch_identity);
+    if (review.reply_status === 'GOOGLE_PUBLISHED' && alreadyBound) {
+      const existingAction = alreadyBound.kind === 'autonomous' ? await getAutonomousActionById(alreadyBound.actionId!) : undefined;
+      if (confirmedBoundReview(review, companyId, reviewId, existingAction)) {
+        res.json({ success: true, companyId, reviewId, review, code: 'CONFIRMED', providerUpdatedAt: review.reply_date }); return;
+      }
+      res.status(409).json({ success: false, code: 'ACTION_UNCONFIRMED', error: 'Stored receipt attribution is not confirmed.' }); return;
+    }
     const integration = await getCompanyIntegration(companyId, 'google_gmb_oauth');
     const result = await readReservedGoogleReply(integration, companyId, review);
     if (result.code !== 'CONFIRMED' || !review.external_review_id || !review.reply_text) {
       res.status(409).json({ success: false, companyId, reviewId, code: result.code,
-        error: 'Matching approved Google reply not confirmed. Reservation retained; do not resend.' }); return;
+        error: result.code === 'LEGACY_HOLD' ? 'Legacy reservation has no reliable original provider/action identity. Held for explicit review; do not resend.' : 'Matching approved Google reply not confirmed. Reservation retained; do not resend.' }); return;
     }
     const identity = decodeReviewDispatchIdentity(review.dispatch_identity);
     if (!identity || !result.identity || !result.providerUpdatedAt || identity.resource !== result.identity.resource) {
@@ -3539,16 +3548,23 @@ app.post('/api/reviews/:id/reconcile', aiRateLimiter, async (req, res) => {
       const finalized = await finalizeAutonomousExecution(action, { state: 'executed', verification: 'verified', reconcile: true, reviewReceipt: receipt,
         providerResponse: { provider: 'google_business_profile_oauth', reviewId, actionId: identity.actionId, resource: identity.resource,
           providerUpdatedAt: receipt.providerUpdatedAt, replyStatus: 'GOOGLE_PUBLISHED', liveGoogleSync: true, providerPublicationConfirmed: true, verified: true } }, user.id);
-      if (!finalized) { res.status(409).json({ success: false, code: 'ACTION_UNCONFIRMED', error: 'Matching action finalization not confirmed; refresh before retrying readback.' }); return; }
+      if (!finalized) {
+        const [committedReview, committedAction] = await Promise.all([getReviewById(reviewId), getAutonomousActionById(identity.actionId!)]);
+        if (!confirmedBoundReview(committedReview, companyId, reviewId, committedAction)) {
+          res.status(409).json({ success: false, code: 'ACTION_UNCONFIRMED', error: 'Matching action finalization not confirmed; refresh before retrying readback.' }); return;
+        }
+      }
     } else if (!await completeGoogleReviewDispatch(companyId, receipt)) {
-      res.status(409).json({ success: false, error: 'Manual reservation finalization not confirmed; refresh before retrying readback.' }); return;
+      if (!confirmedBoundReview(await getReviewById(reviewId), companyId, reviewId)) {
+        res.status(409).json({ success: false, error: 'Manual reservation finalization not confirmed; refresh before retrying readback.' }); return;
+      }
     }
     const saved = await getReviewById(reviewId);
     if (!saved || saved.id !== reviewId || saved.company_id !== companyId || saved.external_review_id !== review.external_review_id ||
         saved.reply_text !== review.reply_text || saved.dispatch_identity !== review.dispatch_identity || saved.replied !== true || saved.reply_status !== 'GOOGLE_PUBLISHED') {
       res.status(503).json({ success: false, error: 'Provider readback matched but persistence is unconfirmed; do not resend.' }); return;
     }
-    res.json({ success: true, companyId, reviewId, review: saved, code: 'CONFIRMED', providerUpdatedAt: result.providerUpdatedAt });
+    res.json({ success: true, companyId, reviewId, review: saved, code: 'CONFIRMED', providerUpdatedAt: saved.reply_date });
   } catch { res.status(503).json({ success: false, error: 'Review reconciliation unavailable; do not resend.' }); }
 });
 

@@ -200,7 +200,7 @@ export function planReviewEvidenceColumns(rows: any[]): string[] {
 export function planReviewDispatchIdentityColumn(rows: any[]): string[] {
   const found = rows.filter(row => row.COLUMN_NAME === 'dispatch_identity');
   if (!found.length) return ['ALTER TABLE reviews ADD COLUMN dispatch_identity VARCHAR(900) DEFAULT NULL'];
-  if (found.length !== 1 || found[0].DATA_TYPE !== 'varchar' || Number(found[0].CHARACTER_MAXIMUM_LENGTH) < 900 ||
+  if (found.length !== 1 || found[0].DATA_TYPE !== 'varchar' || !Number.isFinite(Number(found[0].CHARACTER_MAXIMUM_LENGTH)) || Number(found[0].CHARACTER_MAXIMUM_LENGTH) < 900 ||
       found[0].IS_NULLABLE !== 'YES') throw new Error('REVIEW_DISPATCH_IDENTITY_COLUMN_INVALID');
   return [];
 }
