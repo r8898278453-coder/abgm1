@@ -40,7 +40,12 @@ import { readRankMetricEvidence } from './growthScoreEngine';
 
 // Global emergency stop state, persisted atomically outside the public uploads directory
 // and durably mirrored in MySQL system_settings.
-const EMERGENCY_STOP_FILE = path.join(process.cwd(), '.runtime-state', 'emergency_stop.json');
+function getEmergencyStopFilePath(): string {
+  const customDir = process.env.EMERGENCY_STOP_RUNTIME_DIR?.trim();
+  const baseDir = customDir ? path.resolve(customDir) : path.join(process.cwd(), '.runtime-state');
+  return path.join(baseDir, 'emergency_stop.json');
+}
+const EMERGENCY_STOP_FILE = getEmergencyStopFilePath();
 const LEGACY_EMERGENCY_STOP_FILE = path.join(process.cwd(), 'uploads', '.emergency_stop.json');
 const EMERGENCY_STOP_SETTING_KEY = 'global_emergency_stop';
 let globalEmergencyStop = false;
@@ -51,6 +56,38 @@ let emergencyStopUpdatedAtMs = 0;
 let emergencyStopMutationSeq = 0;
 let emergencyStopLastStopSeq = 0;
 let emergencyStopMutationChain: Promise<unknown> = Promise.resolve();
+
+export interface EmergencyStopMemorySnapshot {
+  globalEmergencyStop: boolean;
+  emergencyStopPersistenceFailed: boolean;
+  emergencyStopHydrated: boolean;
+  emergencyStopRevision: number;
+  emergencyStopUpdatedAtMs: number;
+  emergencyStopMutationSeq: number;
+  emergencyStopLastStopSeq: number;
+}
+
+export function getEmergencyStopMemorySnapshot(): EmergencyStopMemorySnapshot {
+  return {
+    globalEmergencyStop,
+    emergencyStopPersistenceFailed,
+    emergencyStopHydrated,
+    emergencyStopRevision,
+    emergencyStopUpdatedAtMs,
+    emergencyStopMutationSeq,
+    emergencyStopLastStopSeq,
+  };
+}
+
+export function restoreEmergencyStopMemorySnapshot(snapshot: EmergencyStopMemorySnapshot): void {
+  globalEmergencyStop = snapshot.globalEmergencyStop;
+  emergencyStopPersistenceFailed = snapshot.emergencyStopPersistenceFailed;
+  emergencyStopHydrated = snapshot.emergencyStopHydrated;
+  emergencyStopRevision = snapshot.emergencyStopRevision;
+  emergencyStopUpdatedAtMs = snapshot.emergencyStopUpdatedAtMs;
+  emergencyStopMutationSeq = snapshot.emergencyStopMutationSeq;
+  emergencyStopLastStopSeq = snapshot.emergencyStopLastStopSeq;
+}
 
 interface EmergencyStopRecord {
   globalEmergencyStop: boolean;
@@ -226,8 +263,18 @@ export async function persistGlobalEmergencyStop(stopped: boolean): Promise<bool
         const currentDbRaw = await getSystemSetting(EMERGENCY_STOP_SETTING_KEY);
         if (currentDbRaw) {
           const currentDb = parseEmergencyStopRecord(currentDbRaw);
-          highestMs = Math.max(highestMs, Date.parse(currentDb.updatedAt) || 0);
-          highestRev = Math.max(highestRev, currentDb.revision ?? 0);
+          const dbMs = Date.parse(currentDb.updatedAt) || 0;
+          const dbRev = currentDb.revision ?? 0;
+          // Cross-instance protection: never let an older/stale resume overwrite a newer emergency stop in DB.
+          if (stopped === false && currentDb.globalEmergencyStop === true && dbMs > requestedAtMs) {
+            recordInMemoryState(currentDb);
+            writeEmergencyStopFileAtomic(true, currentDb.updatedAt, dbRev);
+            emergencyStopPersistenceFailed = false;
+            emergencyStopHydrated = true;
+            return true;
+          }
+          highestMs = Math.max(highestMs, dbMs);
+          highestRev = Math.max(highestRev, dbRev);
         }
       }
 

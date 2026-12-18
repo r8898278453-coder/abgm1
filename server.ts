@@ -203,7 +203,7 @@ import {
   testEmailConnection,
   sendTransactionalEmail,
 } from './server/emailService';
-import { startScheduler, stopScheduler } from './server/scheduler';
+import { startScheduler, stopScheduler, createSchedulerTickHandler } from './server/scheduler';
 import { executePublishingJob } from './server/publishingEngine';
 import { calculateMessageIntent } from './server/intentScoring';
 import { generateAuthToken, getAuthUserFromRequest, getAuthSecret } from './server/auth';
@@ -6957,34 +6957,10 @@ app.get('/api/system/status', async (req, res) => {
 // ---------------- HOSTINGER SHARED-SAFE UNIVERSAL SCHEDULER & DURABLE JOB QUEUE ---------------- //
 
 // Universal Scheduler & Durable Queue Tick (External Webhook Ping / Hostinger hPanel Cron)
-app.post(['/api/scheduler/tick', '/api/cron/tick'], async (req, res) => {
-  try {
-    const headerSecret = typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'].trim() : '';
-    const expectedSecret = process.env.CRON_SECRET?.trim() || '';
-
-    // Mandatory authorization in EVERY environment: valid CRON_SECRET header OR authenticated platform_admin.
-    const user = await getAuthUserFromRequest(req);
-    const authDecision = evaluateSchedulerAuthorization({
-      headerSecret,
-      expectedSecret,
-      isPlatformAdmin: Boolean(user && user.is_platform_admin),
-    });
-
-    if (!authDecision.authorized) {
-      res.status(authDecision.status).json({ success: false, error: authDecision.error });
-      return;
-    }
-
-    const result = await runSchedulerTick();
-    res.json({
-      success: true,
-      status: 'ok',
-      result,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
-  }
-});
+app.post(
+  ['/api/scheduler/tick', '/api/cron/tick'],
+  createSchedulerTickHandler({ getAuthUser: getAuthUserFromRequest })
+);
 
 // GET /api/companies/:id/jobs - Durable Job Queue Status & History
 app.get('/api/companies/:id/jobs', async (req, res) => {

@@ -20,6 +20,10 @@ import {
   upsertWebsiteConfig,
   findCompanyByPublicFormToken,
   getAllLeads,
+  enqueueJob,
+  deleteSystemSetting,
+  getSystemSetting,
+  setSystemSetting,
 } from '../server/db';
 import { createPublicLeadHandler, handlePublicFormContext } from '../server/publicLeads';
 import {
@@ -29,9 +33,22 @@ import {
   isGlobalEmergencyStopActiveAsync,
   hydrateGlobalEmergencyStopFromDb,
   executeAutonomousAction,
+  getEmergencyStopMemorySnapshot,
+  restoreEmergencyStopMemorySnapshot,
 } from '../server/autonomousEngine';
 import { evaluateSchedulerAuthorization } from '../server/security';
-import { runSchedulerTick, runAutoPublishJob, runDailyDigestJob, runHourlyReviewReminderJob } from '../server/scheduler';
+import {
+  runSchedulerTick,
+  runAutoPublishJob,
+  runDailyDigestJob,
+  runHourlyReviewReminderJob,
+  createSchedulerTickHandler,
+} from '../server/scheduler';
+import {
+  validateStagingDatabaseConfig,
+  verifyConnectedDatabaseIdentity,
+  validateStagingDatabaseTarget,
+} from '../server/scripts/stagingAcceptance';
 import {
   MIGRATIONS,
   CANONICAL_REQUIRED_TABLES,
@@ -81,12 +98,13 @@ function extractCookieValue(setCookies: string[], name: string): string | null {
 
 function httpJsonRequest(
   port: number,
-  options: { method: 'GET' | 'POST'; path: string; host: string; origin?: string; body?: any }
+  options: { method: 'GET' | 'POST'; path: string; host: string; origin?: string; headers?: Record<string, string>; body?: any }
 ): Promise<{ status: number; json: any }> {
   return new Promise((resolve, reject) => {
     const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined;
     const headers: Record<string, string | number> = {
       Host: options.host,
+      ...(options.headers || {}),
     };
     if (options.origin) headers.Origin = options.origin;
     if (payload !== undefined) {
@@ -257,7 +275,7 @@ async function runTests() {
     assert.strictEqual(mismatchRes.status, 403);
     assert.strictEqual(mismatchRes.json.code, 'TENANT_ROUTING_MISMATCH');
 
-    // 1h. Cross-tenant Origin mismatch -> strict 403
+    // 1h. Cross-tenant Origin mismatch -> strict 403 (host-routed AND token-routed root domain!)
     const originMismatch = await httpJsonRequest(port, {
       method: 'POST',
       path: '/api/public/leads',
@@ -267,6 +285,54 @@ async function runTests() {
     });
     assert.strictEqual(originMismatch.status, 403);
     assert.strictEqual(originMismatch.json.code, 'ORIGIN_TENANT_MISMATCH');
+
+    // DEF-007: Token-routed submission on platform root domain with cross-tenant active Origin -> 403
+    const tokenOriginMismatch = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      origin: `https://${hostBActive}`,
+      body: { name: 'Token Origin Spoof', phone: '+91 90000 77778', publicFormToken: tenantA.public_form_token },
+    });
+    assert.strictEqual(tokenOriginMismatch.status, 403);
+    assert.strictEqual(tokenOriginMismatch.json.code, 'ORIGIN_TENANT_MISMATCH');
+
+    // DEF-007: Token-routed submission on platform root domain with unverified registered Origin -> 403
+    const tokenUnverifiedOrigin = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      origin: `https://${hostBPending}`,
+      body: { name: 'Token Unverified Origin', phone: '+91 90000 77779', publicFormToken: tenantA.public_form_token },
+    });
+    assert.strictEqual(tokenUnverifiedOrigin.status, 403);
+    assert.strictEqual(tokenUnverifiedOrigin.json.code, 'ORIGIN_DOMAIN_NOT_VERIFIED');
+
+    // DEF-007 positive cases: matching tenant Origin, platform root Origin, and unregistered static export Origin
+    const tokenOwnOrigin = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      origin: `https://${hostA}`,
+      body: { name: 'Own Origin Lead', phone: '+91 90000 77780', publicFormToken: tenantA.public_form_token },
+    });
+    assert.strictEqual(tokenOwnOrigin.status, 201);
+    const tokenRootOrigin = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      origin: 'https://bga.aaditechs.in',
+      body: { name: 'Root Origin Lead', phone: '+91 90000 77781', publicFormToken: tenantA.public_form_token },
+    });
+    assert.strictEqual(tokenRootOrigin.status, 201);
+    const tokenStaticExportOrigin = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      origin: 'https://customer-static-export.example',
+      body: { name: 'Static Export Lead', phone: '+91 90000 77782', publicFormToken: tenantA.public_form_token },
+    });
+    assert.strictEqual(tokenStaticExportOrigin.status, 201);
 
     // 1i. Conflicting token aliases -> strict 400
     const conflictAliases = await httpJsonRequest(port, {
@@ -312,15 +378,17 @@ async function runTests() {
     assert.strictEqual(disabledToken.status, 403);
     assert.strictEqual(disabledToken.json.code, 'INQUIRY_FORM_DISABLED');
 
-    // 1l. Verify strict CRM tenant isolation
+    // 1l. Verify strict CRM tenant isolation (Tenant A: 2 original + 3 valid DEF-007 Origin leads = 5; Tenant B: 1)
     const leadsA = await getAllLeads(tenantA.id);
     const leadsB = await getAllLeads(tenantB.id);
-    assert.strictEqual(leadsA.length, 2, 'Tenant A should have exactly 2 leads');
+    assert.strictEqual(leadsA.length, 5, 'Tenant A should have exactly 5 leads');
     assert.strictEqual(leadsB.length, 1, 'Tenant B should have exactly 1 lead');
     assert.ok(leadsA.every((l) => l.company_id === tenantA.id));
     assert.ok(leadsB.every((l) => l.company_id === tenantB.id));
     assert.ok(!leadsA.some((l) => l.name === 'Customer B Sub'));
     assert.ok(!leadsB.some((l) => l.name === 'Customer A'));
+    assert.ok(!leadsA.some((l) => l.name === 'Token Origin Spoof'));
+    assert.ok(!leadsA.some((l) => l.name === 'Token Unverified Origin'));
   } finally {
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
   }
@@ -640,7 +708,9 @@ async function runTests() {
     { authorized: true, reason: 'PLATFORM_ADMIN', status: 200 }
   );
   assert.ok(!serverTs.includes('if (isProductionEnvironment() || expectedSecret)'));
-  assert.ok(serverTs.includes('evaluateSchedulerAuthorization('));
+  assert.ok(serverTs.includes('createSchedulerTickHandler('));
+  const schedulerTs = fs.readFileSync(path.join(process.cwd(), 'server', 'scheduler.ts'), 'utf-8');
+  assert.ok(schedulerTs.includes('evaluateSchedulerAuthorization('));
   console.log('  ✅ RISK-003 Passed: Scheduler authorization is mandatory in every environment.');
 
   // ------------------------------------------------------------------
@@ -669,6 +739,172 @@ async function runTests() {
     false
   );
   console.log('  ✅ Reconciliation matcher passed.');
+
+  // ------------------------------------------------------------------
+  // 7. DEF-003: Staging database isolation guard negative tests
+  // ------------------------------------------------------------------
+  console.log('DEF-003: Testing staging database isolation guard against unsafe targets...');
+  const validStgEnv = {
+    STAGING_ACCEPTANCE_ALLOWED: 'true',
+    NODE_ENV: 'test',
+    STAGING_DB_ALLOWLIST: 'abgm_staging_test,abgm_ci_disposable',
+    STAGING_EXPECTED_DB_NAME: 'abgm_staging_test',
+    STAGING_ALLOWED_DB_HOSTS: '127.0.0.1,localhost',
+    STAGING_EXPECTED_DB_USER: 'stg_runner',
+    DB_HOST: '127.0.0.1',
+    DB_NAME: 'abgm_staging_test',
+    DB_USER: 'stg_runner',
+  };
+  assert.strictEqual(validateStagingDatabaseConfig(validStgEnv).expectedDbName, 'abgm_staging_test');
+  assert.strictEqual(
+    verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'stg_runner@%' }, validStgEnv).dbName,
+    'abgm_staging_test'
+  );
+  // Negative checks: every unsafe target must throw BEFORE any migration or write runs
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_ACCEPTANCE_ALLOWED: 'false' }), /REFUSED/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, NODE_ENV: 'production' }), /production/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, IS_PRODUCTION: 'true' }), /production/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_DB_ALLOWLIST: '' }), /ALLOWLIST/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_ALLOWED_DB_HOSTS: '' }), /ALLOWED_DB_HOSTS/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, DB_HOST: 'prod.db.example.com' }), /STAGING_ALLOWED_DB_HOSTS/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_EXPECTED_DB_NAME: 'other_db' }), /ALLOWLIST/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_DB_ALLOWLIST: 'abgm_prod', STAGING_EXPECTED_DB_NAME: 'abgm_prod', DB_NAME: 'abgm_prod' }), /forbidden/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_DB_ALLOWLIST: 'mysql', STAGING_EXPECTED_DB_NAME: 'mysql', DB_NAME: 'mysql' }), /forbidden/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, PROD_DB_NAME: 'abgm_staging_test' }), /PROD_DB_NAME/);
+  assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'wrong_actual_db', serverHost: 'ci-mysql', currentUser: 'stg_runner@%' }, validStgEnv), /does not match/);
+  assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: null, serverHost: 'ci-mysql', currentUser: 'stg_runner@%' }, validStgEnv), /NULL/);
+  assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'root@localhost' }, { ...validStgEnv, STAGING_EXPECTED_DB_USER: undefined }), /Root MySQL/);
+  assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'other_user@%' }, validStgEnv), /STAGING_EXPECTED_DB_USER/);
+  let mockPoolQueries = 0;
+  const unsafeMockPool = {
+    query: async (sql: string) => {
+      mockPoolQueries += 1;
+      assert.ok(sql.includes('SELECT DATABASE()'), 'Guard must only inspect identity, never write');
+      return [[{ db_name: 'unexpected_prod_db', server_host: 'h1', current_user_name: 'stg_runner@%' }]];
+    },
+  } as any;
+  await assert.rejects(() => validateStagingDatabaseTarget(unsafeMockPool, validStgEnv), /does not match/);
+  assert.strictEqual(mockPoolQueries, 1);
+  console.log('  ✅ DEF-003 Passed: All unsafe staging database targets rejected prior to any migration or write.');
+
+  // ------------------------------------------------------------------
+  // 8. DEF-005: Complete emergency stop cleanup (absent & stopped states)
+  // ------------------------------------------------------------------
+  console.log('DEF-005: Testing emergency stop snapshot/restore & absent DB setting cleanup...');
+  const snapBefore = getEmergencyStopMemorySnapshot();
+  const estopKey = 'global_emergency_stop';
+  const origSetting = await getSystemSetting(estopKey);
+  try {
+    await deleteSystemSetting(estopKey);
+    assert.strictEqual(await getSystemSetting(estopKey), null, 'Originally absent setting must be null');
+    await setSystemSetting(estopKey, JSON.stringify({ globalEmergencyStop: true, updatedAt: new Date().toISOString(), revision: 5 }), { type: 'json' });
+    assert.ok(await getSystemSetting(estopKey));
+    await deleteSystemSetting(estopKey);
+    assert.strictEqual(await getSystemSetting(estopKey), null, 'Cleanup delete must restore absent setting state');
+
+    // Verify restoring an already-stopped snapshot keeps stopped=true (never accidentally resumes)
+    restoreEmergencyStopMemorySnapshot({ ...snapBefore, globalEmergencyStop: true, emergencyStopRevision: 42 });
+    assert.strictEqual(getEmergencyStopMemorySnapshot().globalEmergencyStop, true);
+    assert.strictEqual(getEmergencyStopMemorySnapshot().emergencyStopRevision, 42);
+  } finally {
+    if (origSetting === null) await deleteSystemSetting(estopKey);
+    else await setSystemSetting(estopKey, origSetting, { type: 'json' });
+    restoreEmergencyStopMemorySnapshot(snapBefore);
+  }
+  console.log('  ✅ DEF-005 Passed: Absent DB setting deletion and in-memory snapshot restoration verified.');
+
+  // ------------------------------------------------------------------
+  // 9. DEF-006: Real HTTP integration tests for POST /api/scheduler/tick & /api/cron/tick
+  // ------------------------------------------------------------------
+  console.log('DEF-006: Testing real HTTP scheduler endpoints, auth matrix, queue recovery, dedup, and emergency stop...');
+  const prevCron = process.env.CRON_SECRET;
+  const testCronSecret = `test_cron_${crypto.randomBytes(12).toString('hex')}`;
+  process.env.CRON_SECRET = testCronSecret;
+  const schedApp = express();
+  schedApp.use(express.json());
+  let realTickCalls = 0;
+  schedApp.post(
+    ['/api/scheduler/tick', '/api/cron/tick'],
+    createSchedulerTickHandler({
+      getAuthUser: async (req) => {
+        const auth = req.headers.authorization;
+        if (auth === 'Bearer admin_tok') return { id: 'usr_admin', is_platform_admin: true };
+        if (auth === 'Bearer user_tok') return { id: 'usr_basic', is_platform_admin: false };
+        return null;
+      },
+      runTick: async () => {
+        realTickCalls += 1;
+        return runSchedulerTick();
+      },
+    })
+  );
+  const schedServer = http.createServer(schedApp);
+  await new Promise<void>((resolve) => schedServer.listen(0, '127.0.0.1', resolve));
+  const schedPort = (schedServer.address() as { port: number }).port;
+
+  try {
+    // Rejections produce ZERO scheduler side effects on both endpoints
+    for (const ep of ['/api/scheduler/tick', '/api/cron/tick']) {
+      assert.strictEqual((await httpJsonRequest(schedPort, { method: 'POST', path: ep, host: 'bga.aaditechs.in' })).status, 403);
+      assert.strictEqual((await httpJsonRequest(schedPort, { method: 'POST', path: ep, host: 'bga.aaditechs.in', headers: { 'x-cron-secret': 'wrong-secret' } })).status, 403);
+      assert.strictEqual((await httpJsonRequest(schedPort, { method: 'POST', path: ep, host: 'bga.aaditechs.in', headers: { Authorization: 'Bearer user_tok' } })).status, 403);
+    }
+    assert.strictEqual(realTickCalls, 0, 'Rejected scheduler calls must produce zero executions');
+
+    // Queue recovery + duplicate prevention: enqueue one due job with idempotency key and race two authorized HTTP ticks
+    await persistGlobalEmergencyStop(false);
+    const idempKey = `def006_job_${Date.now()}`;
+    const job1 = await enqueueJob({
+      company_id: tenantA.id,
+      job_type: 'ai_summary',
+      payload: { trigger: 'def006_http_test' },
+      idempotency_key: idempKey,
+      scheduled_for: new Date(Date.now() - 5000).toISOString(),
+    });
+    const jobDup = await enqueueJob({
+      company_id: tenantA.id,
+      job_type: 'ai_summary',
+      payload: { trigger: 'def006_http_test' },
+      idempotency_key: idempKey,
+      scheduled_for: new Date(Date.now() - 5000).toISOString(),
+    });
+    assert.strictEqual(jobDup.id, job1.id, 'Duplicate idempotency_key must deduplicate to same queued job');
+
+    const [tickResA, tickResB] = await Promise.all([
+      httpJsonRequest(schedPort, { method: 'POST', path: '/api/scheduler/tick', host: 'bga.aaditechs.in', headers: { 'x-cron-secret': testCronSecret } }),
+      httpJsonRequest(schedPort, { method: 'POST', path: '/api/cron/tick', host: 'bga.aaditechs.in', headers: { Authorization: 'Bearer admin_tok' } }),
+    ]);
+    assert.strictEqual(tickResA.status, 200);
+    assert.strictEqual(tickResB.status, 200);
+    const totalProcessed = (tickResA.json.result.queue.processedCount || 0) + (tickResB.json.result.queue.processedCount || 0);
+    assert.strictEqual(totalProcessed, 1, 'Due job must be processed exactly once across concurrent authorized HTTP ticks');
+
+    // Emergency stop enforcement via real HTTP scheduler endpoints
+    await persistGlobalEmergencyStop(true);
+    await enqueueJob({
+      company_id: tenantA.id,
+      job_type: 'ai_summary',
+      payload: { trigger: 'def006_stopped' },
+      idempotency_key: `def006_stopped_${Date.now()}`,
+      scheduled_for: new Date(Date.now() - 5000).toISOString(),
+    });
+    const stoppedTick = await httpJsonRequest(schedPort, {
+      method: 'POST',
+      path: '/api/scheduler/tick',
+      host: 'bga.aaditechs.in',
+      headers: { 'x-cron-secret': testCronSecret },
+    });
+    assert.strictEqual(stoppedTick.status, 200);
+    assert.strictEqual(stoppedTick.json.result.queue.processedCount, 0, 'Emergency stop must halt queued job execution');
+    assert.strictEqual(stoppedTick.json.result.autoPublish.processed, 0, 'Emergency stop must halt auto-publish');
+    await persistGlobalEmergencyStop(false);
+  } finally {
+    if (prevCron === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = prevCron;
+    try { await persistGlobalEmergencyStop(false); } catch {}
+    await new Promise<void>((resolve) => schedServer.close(() => resolve()));
+  }
+  console.log('  ✅ DEF-006 Passed: Real HTTP scheduler auth matrix, dedup, queue recovery, and emergency stop verified.');
 
   console.log('\n🎉 ALL ABGM DEFECT REMEDIATION BEHAVIORAL TESTS PASSED!');
 }

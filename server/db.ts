@@ -6966,6 +6966,23 @@ export async function setSystemSetting(
   inMemorySystemSettings.set(key, value);
 }
 
+export async function deleteSystemSetting(key: string): Promise<boolean> {
+  if (!key) return false;
+  try {
+    const db = await getDbPool();
+    if (db) {
+      const [result]: any = await db.query('DELETE FROM system_settings WHERE setting_key = ?', [key]);
+      return Boolean(result && result.affectedRows > 0);
+    }
+  } catch (err: any) {
+    handleDbError('deleteSystemSetting', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('deleteSystemSetting');
+  return inMemorySystemSettings.delete(key);
+}
+
 // ---------------- DURABLE GOOGLE OAUTH STATES ---------------- //
 
 export interface DbGoogleOAuthState {

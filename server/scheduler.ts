@@ -13,6 +13,7 @@ import {
 } from './db';
 import { executePublishingJob } from './publishingEngine';
 import { isGlobalEmergencyStopActive, isGlobalEmergencyStopActiveAsync, runAutonomousCycle } from './autonomousEngine';
+import { evaluateSchedulerAuthorization } from './security';
 
 function getDashboardUrl(): string {
   const configured = process.env.APP_URL?.trim();
@@ -632,6 +633,41 @@ export async function runSchedulerTick(): Promise<{
     timestamp,
     autoPublish: autoPublishResult,
     queue: queueResult,
+  };
+}
+
+export function createSchedulerTickHandler(deps: {
+  getAuthUser: (req: any) => Promise<{ id: string; is_platform_admin?: boolean | number | null } | null>;
+  runTick?: () => Promise<{ timestamp: string; autoPublish: any; queue: QueueTickSummary }>;
+}) {
+  const executeTick = deps.runTick ?? runSchedulerTick;
+  return async function handleSchedulerTick(req: any, res: any): Promise<void> {
+    try {
+      const headerSecret = typeof req.headers?.['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'].trim() : '';
+      const expectedSecret = process.env.CRON_SECRET?.trim() || '';
+
+      // Mandatory authorization in EVERY environment: valid CRON_SECRET header OR authenticated platform_admin.
+      const user = await deps.getAuthUser(req);
+      const authDecision = evaluateSchedulerAuthorization({
+        headerSecret,
+        expectedSecret,
+        isPlatformAdmin: Boolean(user && user.is_platform_admin),
+      });
+
+      if (!authDecision.authorized) {
+        res.status(authDecision.status).json({ success: false, error: authDecision.error });
+        return;
+      }
+
+      const result = await executeTick();
+      res.json({
+        success: true,
+        status: 'ok',
+        result,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message });
+    }
   };
 }
 

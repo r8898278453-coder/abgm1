@@ -2,56 +2,48 @@
 
 Original baseline commit: `d1c222ade6e28920e6bd402c1c362223485ef519`  
 Turn 1 GitHub `main` HEAD: `bd1548157730a4dfaeedae02eadf067323583e2f`  
-Updated: `2026-12-18T23:06:00Z`
+Verified GitHub `main` HEAD (push-triggered CI green): `804d97c9d6517a8e7a2ae346f5cd269110c9942f`  
+Updated: `2026-12-18T23:20:00Z`
 
-## Turn 2 Completed Work (TASK-001 through TASK-007)
-1. **TASK-001 — Automatic Tenant Routing for Public Lead Capture (`DEF-001`)**
-   - Removed the manual `Workspace Public Form Token` input (`id="lead-form-token"`) from `index.html`.
-   - Added non-sensitive `GET /api/public/forms/context` and shared `createPublicLeadHandler` in `server/publicLeads.ts`, mounted in `server.ts`.
-   - Added `normalizeRoutingHostname`, `findCustomDomainByHost`, and `findCompanyByWebsiteSubdomain` in `server/db.ts` reusing existing `custom_domains`, `website_configs`, and `companies` tables (zero duplicate tables or workflows).
-   - Enforced strict rejection of missing root-host routing (`400`), unverified/pending/failed custom domains (`403`), disabled inquiry forms (`403`), host/token mismatch (`403`), cross-tenant `Origin` mismatch (`403`), conflicting token aliases (`400`), and invalid/revoked tokens (`400`).
-   - Preserved `publicFormToken` / `public_form_token` API and WebMCP compatibility in `index.html`, `src/main.tsx`, `server.ts`, and `public/.well-known/mcp/server-card.json`.
-   - Kept `DEF-001` **OPEN** until persistent CRM lead creation is executed against real isolated MySQL staging.
-2. **TASK-002 — Emergency Stop Deployment Safety (`RISK-001`)**
-   - Hardened `server/autonomousEngine.ts` with serialized mutation queue (`enqueueEmergencyStopMutation`), monotonic `revision` and `requestSeq`/`lastStopRequestSeq` ordering (preventing a queued `resume` from overwriting a concurrent/newer `stop`, while allowing clean sequential operator resumes after a stop completes), and safe legacy `uploads/.emergency_stop.json` migration.
-   - Note on `uploads/.emergency_stop.json`: confirmed the file is absent in the current workspace snapshot (deleted prior to Turn 1). Upgrade code safely migrates any existing deployment's legacy file into `.runtime-state/emergency_stop.json` (and mirrors `globalEmergencyStop: true` upward into `system_settings` if DB holds an empty or older `false`), only unlinking the legacy file after verified migration. Corrupt legacy files fail closed and are preserved for operator inspection.
-3. **TASK-003 — Genuine Clean Install, Advisory Remediation & Behavioral Tests**
-   - Added non-breaking scoped `overrides` in `package.json`: `satori` / `@shuding/opentype.js` -> `fflate@0.7.5`, `@remotion/studio` -> `semver@7.8.6`.
-   - Executed genuine `npm ci --no-audit --no-fund` (exit `0`, 476 packages).
-   - Confirmed `npm audit --omit=dev` reports **`found 0 vulnerabilities`** (down from 5 moderate advisories, zero breaking major upgrades).
-   - Replaced string-only checks in `test/defectRemediation.test.ts` with real Express HTTP two-tenant tests, real Node child-process restart verification, legacy migration tests, concurrency tests, DB outage tests, and execution-halting checks.
-   - Catch fixed during test run: replaced wall-clock `requestedAtMs` concurrency comparison with monotonic sequence counters after our behavioral test revealed that `effectiveMs = highestMs + 1` could cause a sequential `resume` in the same millisecond to be misinterpreted as concurrent with the prior `stop`.
-4. **TASK-004 — Minimal GitHub Actions CI Workflow**
-   - Created `.github/workflows/ci.yml` covering `push`/`pull_request`, Node 22, `npm ci`, `npm run lint`, `npm run build`, `npm test`, `npm run deploy:validate`, and `npm audit --omit=dev --audit-level=high`.
-5. **TASK-005 — Isolated Real MySQL Staging Acceptance Tooling**
-   - Created opt-in `server/scripts/stagingAcceptance.ts` (wired as `npm run db:staging:acceptance`). Refuses to run without `STAGING_ACCEPTANCE_ALLOWED=true` and refuses production mode or in-memory fallback.
-6. **TASK-006 — Controlled External Provider Staging Acceptance**
-   - Documented separated mock vs live provider checks in `docs/audit/STAGING_ACCEPTANCE.md` with exact callback URLs and no secret exposure.
-7. **TASK-007 — Audit Documentation**
-   - Updated all four files under `docs/audit/` with timestamps, commands, exit codes, changed files, remaining defects, external blockers, and rollback instructions.
+## Turn 3 Completed Work — Final Staging Safety Corrections (DEF-003..007)
+1. **DEF-003 — Database Isolation Guard (`server/scripts/stagingAcceptance.ts`)**
+   - Added `validateStagingDatabaseConfig()`, `verifyConnectedDatabaseIdentity()`, and `validateStagingDatabaseTarget()`.
+   - Verifies actual connected DB identity via `SELECT DATABASE()`, `@@hostname`, `CURRENT_USER()` before any migration or write.
+   - Requires explicit `STAGING_DB_ALLOWLIST`, `STAGING_EXPECTED_DB_NAME`, and `STAGING_ALLOWED_DB_HOSTS`, rejects system/prod DB patterns, rejects matches against `PROD_DB_NAME` / `PRODUCTION_DATABASE_URL`, and blocks `root` unless explicitly overridden.
+   - Added negative and positive unit tests in `test/defectRemediation.test.ts`.
+2. **DEF-004 — Actual Multi-Instance Emergency Stop Verification (`server/autonomousEngine.ts`, `server/scripts/stagingAcceptance.ts`)**
+   - Added `EMERGENCY_STOP_RUNTIME_DIR` support so independent Node.js processes use truly separate runtime state directories.
+   - Added cross-instance stale-resume protection so an older/stale resume never overwrites a newer emergency stop in DB.
+   - Upgraded `stagingAcceptance.ts` to spawn independent child processes (`tmpDirA`, `tmpDirB` seeded with stale `false`) verifying cross-process stop propagation, scheduler/action blocking, restart, DB outage fail-closed, stale-stop protection, concurrent stop/resume, and recovery.
+3. **DEF-005 — Complete Emergency Stop Cleanup (`server/db.ts`, `server/autonomousEngine.ts`, `server/scripts/stagingAcceptance.ts`)**
+   - Added `deleteSystemSetting()` in `server/db.ts` plus `getEmergencyStopMemorySnapshot()` and `restoreEmergencyStopMemorySnapshot()` in `server/autonomousEngine.ts`.
+   - `stagingAcceptance.ts` snapshots exact original DB setting presence/value, local file presence/content, and in-memory state; restores and reads back all state in `finally` on both success and failure; and exits non-zero on ANY cleanup failure (never warns-and-passes, never resumes a previously stopped environment).
+4. **DEF-006 — Real HTTP Scheduler Verification (`server/scheduler.ts`, `server.ts`, `test/defectRemediation.test.ts`, `server/scripts/stagingAcceptance.ts`)**
+   - Extracted shared `createSchedulerTickHandler()` in `server/scheduler.ts` and mounted it on both `POST /api/scheduler/tick` and `POST /api/cron/tick` in `server.ts`.
+   - Added real Express HTTP tests covering missing credentials, wrong secret, unauthorized user, valid secret, `platform_admin`, zero side effects on rejected calls, concurrent duplicate prevention, queue recovery (`enqueueJob`), and emergency stop enforcement.
+5. **DEF-007 — Unified Public Lead `Origin` Validation (`server/publicLeads.ts`, `test/defectRemediation.test.ts`, `server/scripts/stagingAcceptance.ts`)**
+   - Enforced `Origin`-vs-`targetCompany` validation for **both** host-routed and token-routed root-domain submissions: blocks cross-tenant active `Origin` (`403 ORIGIN_TENANT_MISMATCH`) and registered unverified `Origin` (`403 ORIGIN_DOMAIN_NOT_VERIFIED`) while preserving API clients (no `Origin`), platform root `Origin`, matching tenant `Origin`, and unregistered external static-export `Origin` with valid token.
+6. **Independent-Connection OAuth Race & Reverse-Proxy Review**
+   - Upgraded `stagingAcceptance.ts` OAuth atomic consume check to open two separate `mysql.createConnection()` connections.
+   - Documented Hostinger 1-hop `trust proxy` / `Host` / `X-Forwarded-Host` guidance and fresh-vs-upgrade MySQL verification steps in `docs/audit/STAGING_ACCEPTANCE.md`.
 
-## Turn 2 Changed Files
-- `index.html`
-- `src/main.tsx`
-- `public/.well-known/mcp/server-card.json`
-- `server.ts`
+## Turn 3 Changed Files
 - `server/db.ts`
-- `server/publicLeads.ts` (new single authoritative public lead routing & handler module)
 - `server/autonomousEngine.ts`
-- `server/scripts/stagingAcceptance.ts` (new explicit-opt-in real MySQL staging verifier)
-- `.github/workflows/ci.yml` (new minimal GitHub Actions CI workflow)
-- `package.json`
-- `package-lock.json`
+- `server/publicLeads.ts`
+- `server/scheduler.ts`
+- `server.ts`
+- `server/scripts/stagingAcceptance.ts`
 - `test/defectRemediation.test.ts`
 - `docs/audit/DEFECT_REGISTER.md`
 - `docs/audit/REMEDIATION_PROGRESS.md`
 - `docs/audit/REGRESSION_EVIDENCE.md`
 - `docs/audit/STAGING_ACCEPTANCE.md`
 
-*(Turn 1 files remain in place: `server/googleOAuth.ts`, `server/migrator.ts`, `server/scheduler.ts`, `server/security.ts`, `schema.sql`, `test/phase8SourceTruthAndFailClosed.test.ts`.)*
+*(Previous Turn 1–2 files retained: `index.html`, `src/main.tsx`, `public/.well-known/mcp/server-card.json`, `server/googleOAuth.ts`, `server/migrator.ts`, `server/security.ts`, `schema.sql`, `.github/workflows/ci.yml`, `package.json`, `package-lock.json`, `test/phase8SourceTruthAndFailClosed.test.ts`.)*
 
-## External Blockers (Genuine)
-1. **Git / GitHub Operations**: No `.git` directory exists in this container (`fatal: not a git repository`). Creating an isolated implementation branch, committing, pushing, generating a new successor commit SHA, and obtaining a live GitHub CI run URL must be performed from the git-connected repository checkout.
-2. **Real MySQL Staging Database**: `mysql`/`mysqld` binaries and DB env vars (`DB_HOST`, `DB_NAME`, `DB_USER`, `DATABASE_URL`, `MYSQL_URL`) are absent in this container (`npm run db:verify` exits `1`, `STATUS: UNAVAILABLE`). Real MySQL migrations, 34-table verification, atomic OAuth consume, multi-instance emergency stop persistence, and persistent CRM lead creation remain blocked pending an authorized isolated staging DB.
-3. **External Provider Credentials**: `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and live GBP/review staging bindings are unset.
-4. **Production Untouched**: No production deployment, hosting, live database, or cron job changes were performed.
+## Remaining External Blockers
+- **Isolated Real MySQL Database:** No MySQL server or staging DB credentials exist in this container (`npm run db:verify` unavailable). Required to execute fresh migrations, upgrade migration from pre-`018` schema, `018_google_oauth_states` + 34 canonical tables, independent-connection OAuth race, two-process emergency stop (`DEF-004`), persistent two-tenant lead creation (`DEF-001`), and MySQL-backed scheduler queue recovery (`DEF-006`).
+- **Live Google Provider Staging Credentials:** Required for live OAuth authorization/callback, replay prevention, GBP location binding, dispatch reservation, real review readback, and timeout/auth failure retry handling.
+- **Successor Commit SHA (Turn 3):** Previous GitHub commit `804d97c9d6517a8e7a2ae346f5cd269110c9942f` and push-triggered CI are confirmed green; this container has no `.git` directory, so committing/pushing Turn 3's edits must be run from the git-connected repository checkout.
+- **Production Readiness:** Remains **NO-GO** until isolated MySQL and real Google provider acceptance are verified.

@@ -175,19 +175,6 @@ export async function resolvePublicLeadTenant(params: {
     };
   }
 
-  // If browser Origin maps to an active tenant domain different from the resolved host, reject mismatch.
-  if (params.origin && hostCompany) {
-    const originResult = await resolveTenantByHost(params.origin);
-    if (originResult.status === 'matched' && originResult.company.id !== hostCompany.id) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'ORIGIN_TENANT_MISMATCH',
-        error: 'Request origin does not match the target domain workspace.',
-      };
-    }
-  }
-
   const targetCompany = tokenCompany || hostCompany;
   const method: TenantRoutingMethod | null = tokenCompany
     ? 'public_form_token'
@@ -202,6 +189,35 @@ export async function resolvePublicLeadTenant(params: {
       code: 'MISSING_TENANT_ROUTE',
       error: 'Unable to route this inquiry automatically. Submit from a verified business domain/storefront or provide a valid publicFormToken.',
     };
+  }
+
+  // Unified Origin-vs-target-tenant validation for BOTH host-routed and token-routed submissions:
+  // - No Origin header (server-to-server/API/curl) is allowed when routing is otherwise valid.
+  // - Platform root host Origin (e.g. bga.aaditechs.in) and unregistered external static-export
+  //   storefront Origins are allowed when paired with a valid publicFormToken.
+  // - An Origin belonging to a different active tenant is ALWAYS rejected (403).
+  // - An Origin belonging to a registered unverified/failed custom domain is ALWAYS rejected (403).
+  if (params.origin && typeof params.origin === 'string') {
+    const rawOrigin = params.origin.trim();
+    if (rawOrigin && rawOrigin.toLowerCase() !== 'null') {
+      const originResult = await resolveTenantByHost(rawOrigin);
+      if (originResult.status === 'unverified_domain') {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ORIGIN_DOMAIN_NOT_VERIFIED',
+          error: 'Request origin domain is not verified for public lead routing.',
+        };
+      }
+      if (originResult.status === 'matched' && originResult.company.id !== targetCompany.id) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ORIGIN_TENANT_MISMATCH',
+          error: 'Request origin does not match the target business workspace.',
+        };
+      }
+    }
   }
 
   const websiteConfig = await getWebsiteConfigByCompany(targetCompany.id);
