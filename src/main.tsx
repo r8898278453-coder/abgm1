@@ -94,7 +94,7 @@ if (typeof window !== 'undefined' && !(window as any).__abga_webmcp_registered) 
             budget: { type: 'string', description: 'Estimated budget (optional)' },
             source: { type: 'string', description: 'Acquisition channel (optional)' },
             notes: { type: 'string', description: 'Inquiry details (optional)' },
-            publicFormToken: { type: 'string', description: 'Workspace public form token for lead routing' },
+            publicFormToken: { type: 'string', description: 'Optional workspace public form token when submitting outside a verified tenant domain' },
             public_form_token: { type: 'string', description: 'Alias for publicFormToken' }
           },
           required: ['name', 'phone']
@@ -106,14 +106,18 @@ if (typeof window !== 'undefined' && !(window as any).__abga_webmcp_registered) 
             }
             const name = typeof args.name === 'string' ? args.name.trim() : '';
             const phone = typeof args.phone === 'string' ? args.phone.trim() : '';
-            const formToken = args.publicFormToken || args.public_form_token || args.formToken || args.form_token || args.token || '';
-            if (!name || !phone || typeof formToken !== 'string' || !formToken.trim()) {
-              return { success: false, status: 400, error: 'name, phone, and publicFormToken are required.' };
+            if (!name || !phone) {
+              return { success: false, status: 400, error: 'name and phone are required.' };
+            }
+            const rawToken = args.publicFormToken || args.public_form_token || args.formToken || args.form_token || args.token;
+            const payload: Record<string, any> = { ...args, name, phone };
+            if (typeof rawToken === 'string' && rawToken.trim()) {
+              payload.publicFormToken = rawToken.trim();
             }
             const res = await fetch('/api/public/leads', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ...args, publicFormToken: formToken.trim() })
+              body: JSON.stringify(payload)
             });
             const data = await readJsonSafely(res);
             if (!res.ok) {

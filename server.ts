@@ -208,6 +208,7 @@ import { executePublishingJob } from './server/publishingEngine';
 import { calculateMessageIntent } from './server/intentScoring';
 import { generateAuthToken, getAuthUserFromRequest, getAuthSecret } from './server/auth';
 import { renderTemplateToImage } from './server/templateRenderer';
+import { createPublicLeadHandler, handlePublicFormContext } from './server/publicLeads';
 import { getAllTemplates, getTemplateById } from './server/templates/definitions';
 import { pickThemeForCompany } from './server/themeSelector';
 import { getAllPalettes } from './server/templates/palettes';
@@ -4992,85 +4993,8 @@ app.get('/api/leads', async (req, res) => {
 });
 
 // Public Lead Ingestion Endpoint (Strict Token Validation, Honeypot Anti-Spam & Rate Limiting)
-app.post(['/api/public/leads', '/api/public/lead'], leadsRateLimiter, async (req, res) => {
-  try {
-    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
-      res.status(400).json({ success: false, error: 'Invalid inquiry payload' });
-      return;
-    }
-    // 1. Honeypot check
-    if (req.body._hp || req.body.website_url_hp || req.body._gotcha) {
-      // Silently drop bot submission
-      res.status(200).json({ success: true, message: 'Inquiry received' });
-      return;
-    }
-
-    const { name, company, phone, email, service, budget, source, notes, form_token, formToken, publicFormToken, public_form_token, token } = req.body;
-    const providedToken = form_token || formToken || publicFormToken || public_form_token || token;
-
-    if (typeof name !== 'string' || !name.trim() || name.trim().length > 128 ||
-        typeof phone !== 'string' || !phone.trim() || phone.trim().length > 64) {
-      res.status(400).json({ success: false, error: 'Name and phone number are required' });
-      return;
-    }
-
-    if (!providedToken || typeof providedToken !== 'string' || !providedToken.trim()) {
-      res.status(400).json({ success: false, error: 'A valid publicFormToken is strictly required to submit inquiries through the public lead endpoint.' });
-      return;
-    }
-
-    const optionalFields: [unknown, number][] = [
-      [company, 128], [email, 191], [service, 191], [budget, 64], [source, 64], [notes, 10000],
-    ];
-    if (providedToken.trim().length > 64 || optionalFields.some(([value, limit]) =>
-      value != null && (typeof value !== 'string' || value.trim().length > limit))) {
-      res.status(400).json({ success: false, error: 'Invalid inquiry fields' });
-      return;
-    }
-
-    const targetCompany = await findCompanyByPublicFormToken(String(providedToken).trim());
-    if (!targetCompany) {
-      res.status(400).json({ success: false, error: 'Invalid or unrecognized publicFormToken.' });
-      return;
-    }
-
-    const intentAnalysis = calculateMessageIntent(notes || service || '', {
-      service,
-      budget,
-      phone,
-      email,
-    });
-
-    const compName = targetCompany.name || 'Our Team';
-
-    const newLead = await createLead({
-      company_id: targetCompany.id,
-      name: String(name).trim(),
-      company: company ? String(company).trim() : 'Direct Client',
-      phone: String(phone).trim(),
-      email: email ? String(email).trim() : '',
-      service: service ? String(service).trim() : 'Inquiry',
-      budget: budget ? String(budget).trim() : 'Custom Proposal',
-      stage: 'new',
-      intent_score: intentAnalysis.score ?? null,
-      source: source ? String(source).trim() : `${targetCompany.name} Web Form`,
-      notes: notes ? String(notes).trim() : '',
-      ai_suggested_reply: `Namaste ${name}! Thank you for contacting ${compName}. We have received your inquiry for ${service || 'our services'}. Our team will connect with you shortly.`,
-    });
-
-    if (!newLead?.id || newLead.company_id !== targetCompany.id) {
-      throw new Error('LEAD_WRITE_NOT_CONFIRMED');
-    }
-
-    // Auto-dispatch tenant-scoped Telegram alert (never platform-wide channel)
-    const alertMsg = `NEW LEAD RECEIVED\n\nBusiness: ${compName}\nClient: ${newLead.name}\nOrg: ${newLead.company}\nPhone: ${newLead.phone}\nService: ${newLead.service}\nBudget: ${newLead.budget}\nIntent Score: ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\nSource: ${newLead.source}`;
-    notifyTenantTelegram(targetCompany.id, alertMsg).catch(() => {});
-
-    res.status(201).json({ success: true, lead: { id: newLead.id } });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: 'Failed to submit lead' });
-  }
-});
+app.get('/api/public/forms/context', handlePublicFormContext);
+app.post(['/api/public/leads', '/api/public/lead'], leadsRateLimiter, createPublicLeadHandler({ notifyTenantTelegram }));
 
 // Authenticated Lead Ingestion & Internal CRM Lead Management
 app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (req, res) => {
@@ -7371,13 +7295,13 @@ Aaditech BGA (bga.aaditechs.in) is an autonomous growth engine combining local S
         },
         {
           "name": "submit_lead_inquiry",
-          "description": "Submit a qualified customer lead or business inquiry to the CRM via POST /api/public/leads.",
+          "description": "Submit a qualified customer lead or business inquiry to the CRM via POST /api/public/leads. Automatically routes via verified custom domain/subdomain, or accepts an explicit publicFormToken (alias: public_form_token).",
           "inputSchema": {
             "type": "object",
             "properties": {
               "name": { "type": "string", "description": "Lead contact full name" },
               "phone": { "type": "string", "description": "Contact telephone number" },
-              "publicFormToken": { "type": "string", "description": "Workspace public form token for tenant-isolated lead routing" },
+              "publicFormToken": { "type": "string", "description": "Optional workspace public form token for cross-origin/API routing when not submitting from a verified tenant domain" },
               "public_form_token": { "type": "string", "description": "Alias for publicFormToken" },
               "email": { "type": "string", "description": "Lead business email address (optional)" },
               "company": { "type": "string", "description": "Business name (optional)" },
@@ -7386,7 +7310,7 @@ Aaditech BGA (bga.aaditechs.in) is an autonomous growth engine combining local S
               "source": { "type": "string", "description": "Acquisition channel (optional)" },
               "notes": { "type": "string", "description": "Inquiry context or requested services (optional)" }
             },
-            "required": ["name", "phone", "publicFormToken"]
+            "required": ["name", "phone"]
           }
         },
         {

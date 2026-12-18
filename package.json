@@ -11,6 +11,7 @@
     "db:verify": "tsx server/scripts/dbVerify.ts",
     "db:setup": "tsx server/scripts/dbSetup.ts",
     "db:status": "tsx server/scripts/dbStatus.ts",
+    "db:staging:acceptance": "tsx server/scripts/stagingAcceptance.ts",
     "db:seed:system": "tsx server/scripts/dbSeedSystem.ts",
     "db:seed:demo": "tsx server/scripts/dbSeedDemo.ts",
     "admin:create": "tsx server/scripts/adminCreate.ts",
@@ -69,5 +70,16 @@
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
     "vite": "^6.2.3"
+  },
+  "overrides": {
+    "satori": {
+      "fflate": "0.7.5",
+      "@shuding/opentype.js": {
+        "fflate": "0.7.5"
+      }
+    },
+    "@remotion/studio": {
+      "semver": "7.8.6"
+    }
   }
 }

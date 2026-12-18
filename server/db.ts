@@ -4634,6 +4634,77 @@ export async function getCustomDomainById(domainId: string): Promise<DbCustomDom
   return inMemoryCustomDomains.find((d) => d.id === domainId) || null;
 }
 
+export function normalizeRoutingHostname(rawHost?: string | null): string | null {
+  if (!rawHost || typeof rawHost !== 'string') return null;
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) return null;
+  // Strip protocol if caller passes an origin URL, then strip path/query/fragment and port.
+  let host = trimmed.replace(/^https?:\/\//, '').split(/[/?#]/)[0];
+  // Reject IPv6 bracket hosts or malformed strings containing whitespace/auth info.
+  if (!host || host.includes('@') || host.includes('[') || /\s/.test(host)) return null;
+  host = host.replace(/:\d+$/, '').replace(/\.$/, '');
+  if (!host || host.length > 253) return null;
+  const labels = host.split('.');
+  if (labels.length < 2) return null;
+  if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+  if (!/[a-z]/.test(labels[labels.length - 1])) return null;
+  return host;
+}
+
+export async function findCustomDomainByHost(host: string): Promise<DbCustomDomain | null> {
+  const normalized = normalizeRoutingHostname(host);
+  if (!normalized) return null;
+  try {
+    const db = await getDbPool();
+    if (db) {
+      const [rows]: any = await db.query(
+        'SELECT * FROM custom_domains WHERE LOWER(domain) = ? LIMIT 2',
+        [normalized]
+      );
+      if (!Array.isArray(rows) || rows.length !== 1) return null;
+      const r = rows[0];
+      return {
+        ...r,
+        verified_at: r.verified_at instanceof Date ? r.verified_at.toISOString() : r.verified_at ? String(r.verified_at) : null,
+        created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+        updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+      };
+    }
+  } catch (err: any) {
+    handleDbError('findCustomDomainByHost', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('findCustomDomainByHost');
+  const matches = inMemoryCustomDomains.filter((d) => normalizeRoutingHostname(d.domain) === normalized);
+  return matches.length === 1 ? { ...matches[0] } : null;
+}
+
+export async function findCompanyByWebsiteSubdomain(subdomain: string): Promise<DbCompany | null> {
+  if (!subdomain || typeof subdomain !== 'string') return null;
+  const normalized = subdomain.trim().toLowerCase();
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(normalized)) return null;
+  try {
+    const db = await getDbPool();
+    if (db) {
+      const [rows]: any = await db.query(
+        'SELECT company_id FROM website_configs WHERE LOWER(subdomain) = ? LIMIT 2',
+        [normalized]
+      );
+      if (!Array.isArray(rows) || rows.length !== 1 || !rows[0]?.company_id) return null;
+      return getCompanyById(String(rows[0].company_id));
+    }
+  } catch (err: any) {
+    handleDbError('findCompanyByWebsiteSubdomain', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('findCompanyByWebsiteSubdomain');
+  const matches = inMemoryWebsiteConfigs.filter((c) => (c.subdomain || '').trim().toLowerCase() === normalized);
+  if (matches.length !== 1) return null;
+  return getCompanyById(matches[0].company_id);
+}
+
 export async function createCustomDomain(
   data: Partial<DbCustomDomain> & { company_id: string; domain: string }
 ): Promise<DbCustomDomain> {

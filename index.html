@@ -228,7 +228,7 @@
             </p>
           </div>
 
-          <form action="/api/public/leads" method="POST" toolname="submit_lead_inquiry" tooldescription="Submit a business growth inquiry or qualified lead to Aaditech BGA (requires name, phone, and workspace publicFormToken)" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <form id="abga-public-lead-form" action="/api/public/leads" method="POST" toolname="submit_lead_inquiry" tooldescription="Submit a business growth inquiry or qualified lead to Aaditech BGA (routes automatically on verified tenant domains or accepts optional publicFormToken)" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label for="lead-name" class="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
               <input type="text" id="lead-name" name="name" placeholder="John Doe" required maxlength="128" class="w-full px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm" />
@@ -245,15 +245,11 @@
               <label for="lead-company" class="block text-xs font-bold text-slate-700 mb-1">Company / Business Name</label>
               <input type="text" id="lead-company" name="company" placeholder="Acme Services" maxlength="128" class="w-full px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm" />
             </div>
-            <div class="sm:col-span-2">
-              <label for="lead-form-token" class="block text-xs font-bold text-slate-700 mb-1">Workspace Public Form Token *</label>
-              <input type="text" id="lead-form-token" name="publicFormToken" placeholder="pft_..." required maxlength="64" autocomplete="off" class="w-full px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm font-mono" />
-              <p class="mt-1 text-[11px] text-slate-500">Routes this inquiry securely to the intended workspace. Obtain your token from Leads CRM settings.</p>
-            </div>
-            <div class="sm:col-span-2">
-              <button type="submit" class="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition">
+            <div class="sm:col-span-2 flex flex-col gap-2">
+              <button type="submit" id="lead-submit-btn" class="self-start px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm transition disabled:opacity-60">
                 Submit Growth Inquiry
               </button>
+              <p id="lead-form-status" class="text-xs font-medium text-slate-600" role="status" aria-live="polite"></p>
             </div>
           </form>
         </section>
@@ -393,7 +389,7 @@
                     budget: { type: 'string', description: 'Estimated budget (optional)' },
                     source: { type: 'string', description: 'Acquisition channel (optional)' },
                     notes: { type: 'string', description: 'Inquiry details (optional)' },
-                    publicFormToken: { type: 'string', description: 'Workspace public form token for lead routing' },
+                    publicFormToken: { type: 'string', description: 'Optional workspace public form token when submitting outside a verified tenant domain' },
                     public_form_token: { type: 'string', description: 'Alias for publicFormToken' }
                   },
                   required: ['name', 'phone']
@@ -405,11 +401,14 @@
                     }
                     var name = typeof args.name === 'string' ? args.name.trim() : '';
                     var phone = typeof args.phone === 'string' ? args.phone.trim() : '';
-                    var formToken = args.publicFormToken || args.public_form_token || args.formToken || args.form_token || args.token || '';
-                    if (!name || !phone || typeof formToken !== 'string' || !formToken.trim()) {
-                      return { success: false, status: 400, error: 'name, phone, and publicFormToken are required.' };
+                    if (!name || !phone) {
+                      return { success: false, status: 400, error: 'name and phone are required.' };
                     }
-                    var payload = Object.assign({}, args, { publicFormToken: formToken.trim() });
+                    var rawToken = args.publicFormToken || args.public_form_token || args.formToken || args.form_token || args.token;
+                    var payload = Object.assign({}, args, { name: name, phone: phone });
+                    if (typeof rawToken === 'string' && rawToken.trim()) {
+                      payload.publicFormToken = rawToken.trim();
+                    }
                     var res = await fetch('/api/public/leads', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
@@ -431,10 +430,69 @@
           }
         }
 
+        function initPublicLeadForm() {
+          var form = document.getElementById('abga-public-lead-form');
+          if (!form || form.dataset.abgaBound === '1') return;
+          form.dataset.abgaBound = '1';
+          var statusEl = document.getElementById('lead-form-status');
+          var btn = document.getElementById('lead-submit-btn');
+
+          fetch('/api/public/forms/context')
+            .then(function(r) { return readJsonSafely(r).then(function(d) { return { ok: r.ok, data: d }; }); })
+            .then(function(result) {
+              if (!statusEl) return;
+              if (result.ok && result.data && result.data.routed === true) {
+                if (result.data.inquiryEnabled === false) {
+                  statusEl.textContent = 'Public inquiries are currently paused for this business.';
+                  if (btn) btn.disabled = true;
+                } else if (result.data.businessName) {
+                  statusEl.textContent = 'Inquiries are routed directly to ' + result.data.businessName + '.';
+                }
+              }
+            })
+            .catch(function() {});
+
+          form.addEventListener('submit', function(e) {
+            e.preventDefault();
+            if (btn) btn.disabled = true;
+            if (statusEl) statusEl.textContent = 'Submitting inquiry...';
+            var payload = {
+              name: (form.querySelector('[name="name"]') || {}).value || '',
+              phone: (form.querySelector('[name="phone"]') || {}).value || '',
+              email: (form.querySelector('[name="email"]') || {}).value || '',
+              company: (form.querySelector('[name="company"]') || {}).value || ''
+            };
+            fetch('/api/public/leads', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            })
+              .then(function(res) { return readJsonSafely(res).then(function(data) { return { ok: res.ok, status: res.status, data: data }; }); })
+              .then(function(result) {
+                if (result.ok && result.data && result.data.success === true && result.data.lead && result.data.lead.id) {
+                  if (statusEl) statusEl.textContent = 'Thank you. Your inquiry has been received.';
+                  form.reset();
+                } else {
+                  if (statusEl) statusEl.textContent = (result.data && result.data.error) || 'Unable to confirm inquiry submission. Please use a verified business storefront or direct contact details.';
+                }
+              })
+              .catch(function() {
+                if (statusEl) statusEl.textContent = 'Unable to confirm inquiry submission right now. Please try again or contact us directly.';
+              })
+              .finally(function() {
+                if (btn) btn.disabled = false;
+              });
+          });
+        }
+
         if (document.readyState === 'loading') {
-          document.addEventListener('DOMContentLoaded', registerWebMCP);
+          document.addEventListener('DOMContentLoaded', function() {
+            registerWebMCP();
+            initPublicLeadForm();
+          });
         } else {
           registerWebMCP();
+          initPublicLeadForm();
         }
       })();
     </script>

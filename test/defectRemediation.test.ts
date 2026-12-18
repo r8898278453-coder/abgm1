@@ -2,8 +2,10 @@ import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 import vm from 'vm';
+import http from 'http';
 import crypto from 'crypto';
-import type { Request, Response } from 'express';
+import { execFileSync } from 'child_process';
+import express, { type Request, type Response } from 'express';
 import {
   createGoogleOAuthAuthorizationUrl,
   consumeGoogleOAuthState,
@@ -13,16 +15,20 @@ import {
   createGoogleOAuthStateRecord,
   consumeGoogleOAuthStateRecord,
   createCompany,
-  createLead,
+  createCustomDomain,
+  updateCustomDomainStatus,
+  upsertWebsiteConfig,
   findCompanyByPublicFormToken,
   getAllLeads,
 } from '../server/db';
+import { createPublicLeadHandler, handlePublicFormContext } from '../server/publicLeads';
 import {
   setGlobalEmergencyStop,
   persistGlobalEmergencyStop,
   isGlobalEmergencyStopActive,
   isGlobalEmergencyStopActiveAsync,
   hydrateGlobalEmergencyStopFromDb,
+  executeAutonomousAction,
 } from '../server/autonomousEngine';
 import { evaluateSchedulerAuthorization } from '../server/security';
 import { runSchedulerTick, runAutoPublishJob, runDailyDigestJob, runHourlyReviewReminderJob } from '../server/scheduler';
@@ -73,8 +79,49 @@ function extractCookieValue(setCookies: string[], name: string): string | null {
   return null;
 }
 
+function httpJsonRequest(
+  port: number,
+  options: { method: 'GET' | 'POST'; path: string; host: string; origin?: string; body?: any }
+): Promise<{ status: number; json: any }> {
+  return new Promise((resolve, reject) => {
+    const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined;
+    const headers: Record<string, string | number> = {
+      Host: options.host,
+    };
+    if (options.origin) headers.Origin = options.origin;
+    if (payload !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: options.path,
+        method: options.method,
+        headers,
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (chunk) => { raw += chunk; });
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode || 0, json: JSON.parse(raw) });
+          } catch {
+            resolve({ status: res.statusCode || 0, json: { raw } });
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
+}
+
 async function runTests() {
-  console.log('🧪 Starting ABGM Defect Remediation Regression Tests (DEF-001, DEF-002, RISK-001..003)...\n');
+  console.log('🧪 Starting ABGM Defect Remediation Behavioral Tests (DEF-001, DEF-002, RISK-001..003)...\n');
 
   const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf-8');
   const mainTsx = fs.readFileSync(path.join(process.cwd(), 'src', 'main.tsx'), 'utf-8');
@@ -82,58 +129,202 @@ async function runTests() {
   const mcpCard = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'public', '.well-known', 'mcp', 'server-card.json'), 'utf-8'));
 
   // ------------------------------------------------------------------
-  // 1. DEF-001: Public lead capture form + server token alias parity
+  // 1. DEF-001: Real HTTP multi-tenant automatic public lead routing
   // ------------------------------------------------------------------
-  console.log('DEF-001: Testing public lead capture form and token contract alignment...');
+  console.log('DEF-001: Testing real HTTP multi-tenant automatic public lead capture...');
   assert.ok(/<form[^>]+action=["']\/api\/public\/leads["'][^>]+method=["']POST["']/i.test(indexHtml), 'Form must POST to /api/public/leads');
   assert.ok(/<input[^>]+name=["']phone["'][^>]+required/i.test(indexHtml), 'Phone input must be required in index.html');
-  assert.ok(/<input[^>]+name=["']publicFormToken["'][^>]+required/i.test(indexHtml), 'publicFormToken input must be required in index.html');
-  assert.ok(!/<input[^>]+name=["']email["'][^>]+required/i.test(indexHtml), 'Email input should be optional to match /api/public/leads contract');
-  assert.ok(serverTs.includes('public_form_token'), 'server.ts /api/public/leads must accept public_form_token alias');
-  assert.ok(
-    /const providedToken\s*=\s*form_token\s*\|\|\s*formToken\s*\|\|\s*publicFormToken\s*\|\|\s*public_form_token\s*\|\|\s*token/.test(serverTs),
-    'server.ts must resolve public_form_token alias alongside publicFormToken'
-  );
+  assert.ok(!/<input[^>]+name=["']email["'][^>]+required/i.test(indexHtml), 'Email input should be optional');
+  assert.ok(!/<input[^>]+name=["']publicFormToken["']/i.test(indexHtml), 'Ordinary customers must NOT be asked to enter publicFormToken in index.html');
+  assert.ok(!indexHtml.includes('id="lead-form-token"'), 'Manual token input field must be removed from index.html');
+
   const submitToolCard = mcpCard.tools.find((t: any) => t.name === 'submit_lead_inquiry');
   assert.ok(submitToolCard, 'MCP server card must declare submit_lead_inquiry');
-  assert.deepStrictEqual(submitToolCard.inputSchema.required, ['name', 'phone', 'publicFormToken']);
+  assert.deepStrictEqual(submitToolCard.inputSchema.required, ['name', 'phone']);
   assert.ok(submitToolCard.inputSchema.properties.public_form_token, 'MCP card must document public_form_token alias');
 
-  // Verify tenant-isolated token routing for public lead creation
-  const leadTenantA = await createCompany({
-    id: `comp_def001_a_${Date.now()}`,
-    user_id: 'usr_def001_a',
-    name: 'DEF001 Tenant A',
-    category: 'Services',
+  const suffix = `${Date.now()}`;
+  const tenantA = await createCompany({
+    id: `comp_def001_a_${suffix}`,
+    user_id: `usr_def001_a_${suffix}`,
+    name: 'Tenant A Clinic',
+    category: 'Healthcare',
     city: 'Mumbai',
     autopilot_enabled: 0,
     score: 0,
   });
-  const leadTenantB = await createCompany({
-    id: `comp_def001_b_${Date.now()}`,
-    user_id: 'usr_def001_b',
-    name: 'DEF001 Tenant B',
-    category: 'Services',
+  const tenantB = await createCompany({
+    id: `comp_def001_b_${suffix}`,
+    user_id: `usr_def001_b_${suffix}`,
+    name: 'Tenant B Salon',
+    category: 'Beauty',
     city: 'Pune',
     autopilot_enabled: 0,
     score: 0,
   });
-  const matchedA = await findCompanyByPublicFormToken(leadTenantA.public_form_token!);
-  assert.strictEqual(matchedA?.id, leadTenantA.id);
-  assert.strictEqual(await findCompanyByPublicFormToken('invalid_token_xyz'), null);
-  const createdLead = await createLead({
-    company_id: matchedA!.id,
-    name: 'Regression Lead',
-    company: 'Acme',
-    phone: '+91 90000 11111',
-    service: 'Growth Audit',
-    stage: 'new',
-    intent_score: 70,
-    source: 'WebMCP Form',
-  });
-  assert.strictEqual(createdLead.company_id, leadTenantA.id);
-  assert.strictEqual((await getAllLeads(leadTenantB.id)).length, 0, 'Lead must never leak to another tenant');
-  console.log('  ✅ DEF-001 Passed: Public lead form, token alias, MCP schema, and tenant routing verified.');
+  const subA = `tenanta${suffix.slice(-5)}`;
+  const subB = `tenantb${suffix.slice(-5)}`;
+  await upsertWebsiteConfig({ company_id: tenantA.id, subdomain: subA, enable_inquiry_form: true });
+  await upsertWebsiteConfig({ company_id: tenantB.id, subdomain: subB, enable_inquiry_form: true });
+
+  const hostA = `clinic-a-${suffix}.example.test`;
+  const hostBActive = `salon-b-${suffix}.example.test`;
+  const hostBPending = `pending-b-${suffix}.example.test`;
+  const domA = await createCustomDomain({ company_id: tenantA.id, domain: hostA, status: 'pending_verification' });
+  await updateCustomDomainStatus(domA.id, 'active', 'active', tenantA.id);
+  const domBActive = await createCustomDomain({ company_id: tenantB.id, domain: hostBActive, status: 'pending_verification' });
+  await updateCustomDomainStatus(domBActive.id, 'active', 'active', tenantB.id);
+  await createCustomDomain({ company_id: tenantB.id, domain: hostBPending, status: 'pending_verification' });
+
+  const testApp = express();
+  testApp.use(express.json());
+  testApp.use(express.urlencoded({ extended: true }));
+  testApp.get('/api/public/forms/context', handlePublicFormContext);
+  testApp.post(['/api/public/leads', '/api/public/lead'], createPublicLeadHandler());
+
+  const httpServer = http.createServer(testApp);
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const port = (httpServer.address() as { port: number }).port;
+
+  try {
+    // 1a. Non-sensitive context check on verified domain (no ID/token leaked)
+    const ctxA = await httpJsonRequest(port, { method: 'GET', path: '/api/public/forms/context', host: hostA });
+    assert.strictEqual(ctxA.status, 200);
+    assert.strictEqual(ctxA.json.routed, true);
+    assert.strictEqual(ctxA.json.businessName, 'Tenant A Clinic');
+    assert.strictEqual(ctxA.json.inquiryEnabled, true);
+    assert.strictEqual(ctxA.json.company_id, undefined, 'Context must not expose company_id');
+    assert.strictEqual(ctxA.json.publicFormToken, undefined, 'Context must not expose publicFormToken');
+
+    // 1b. Automatic verified custom-domain routing (NO token entered by customer)
+    const autoDomainRes = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: hostA,
+      body: { name: 'Customer A', phone: '+91 90000 11111', service: 'Consultation' },
+    });
+    assert.strictEqual(autoDomainRes.status, 201);
+    assert.strictEqual(autoDomainRes.json.routingMethod, 'custom_domain');
+    assert.ok(autoDomainRes.json.lead?.id);
+
+    // 1c. Automatic tenant subdomain routing (NO token entered by customer)
+    const autoSubRes = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: `${subB}.bga.aaditechs.in`,
+      body: { name: 'Customer B Sub', phone: '+91 90000 22222' },
+    });
+    assert.strictEqual(autoSubRes.status, 201);
+    assert.strictEqual(autoSubRes.json.routingMethod, 'subdomain');
+
+    // 1d. API / WebMCP token + snake_case alias compatibility
+    const tokenRes = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      body: { name: 'API Lead A', phone: '+91 90000 33333', public_form_token: tenantA.public_form_token },
+    });
+    assert.strictEqual(tokenRes.status, 201);
+    assert.strictEqual(tokenRes.json.routingMethod, 'public_form_token');
+
+    // 1e. Missing route on root platform host -> strict 400 (NO default tenant fallback)
+    const rootNoToken = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      body: { name: 'Unrouted', phone: '+91 90000 44444' },
+    });
+    assert.strictEqual(rootNoToken.status, 400);
+    assert.strictEqual(rootNoToken.json.code, 'MISSING_TENANT_ROUTE');
+
+    // 1f. Unverified custom domain -> strict 403
+    const unverifiedRes = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: hostBPending,
+      body: { name: 'Pending Host', phone: '+91 90000 55555' },
+    });
+    assert.strictEqual(unverifiedRes.status, 403);
+    assert.strictEqual(unverifiedRes.json.code, 'DOMAIN_NOT_VERIFIED');
+
+    // 1g. Token + host mismatch -> strict 403
+    const mismatchRes = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: hostA,
+      body: { name: 'Spoofed', phone: '+91 90000 66666', publicFormToken: tenantB.public_form_token },
+    });
+    assert.strictEqual(mismatchRes.status, 403);
+    assert.strictEqual(mismatchRes.json.code, 'TENANT_ROUTING_MISMATCH');
+
+    // 1h. Cross-tenant Origin mismatch -> strict 403
+    const originMismatch = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: hostA,
+      origin: `https://${hostBActive}`,
+      body: { name: 'Bad Origin', phone: '+91 90000 77777' },
+    });
+    assert.strictEqual(originMismatch.status, 403);
+    assert.strictEqual(originMismatch.json.code, 'ORIGIN_TENANT_MISMATCH');
+
+    // 1i. Conflicting token aliases -> strict 400
+    const conflictAliases = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      body: {
+        name: 'Conflict',
+        phone: '+91 90000 88888',
+        publicFormToken: tenantA.public_form_token,
+        public_form_token: tenantB.public_form_token,
+      },
+    });
+    assert.strictEqual(conflictAliases.status, 400);
+
+    // 1j. Invalid token -> strict 400
+    const badToken = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      body: { name: 'Bad Tok', phone: '+91 90000 99999', publicFormToken: 'pft_invalid_does_not_exist' },
+    });
+    assert.strictEqual(badToken.status, 400);
+    assert.strictEqual(badToken.json.code, 'UNKNOWN_OR_REVOKED_TOKEN');
+    assert.strictEqual(await findCompanyByPublicFormToken('pft_invalid_does_not_exist'), null);
+
+    // 1k. Disabled / revoked inquiry form -> strict 403 for BOTH domain & token routing
+    await upsertWebsiteConfig({ company_id: tenantB.id, enable_inquiry_form: false });
+    const disabledDomain = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: hostBActive,
+      body: { name: 'After Disable Domain', phone: '+91 91111 00001' },
+    });
+    assert.strictEqual(disabledDomain.status, 403);
+    assert.strictEqual(disabledDomain.json.code, 'INQUIRY_FORM_DISABLED');
+    const disabledToken = await httpJsonRequest(port, {
+      method: 'POST',
+      path: '/api/public/leads',
+      host: 'bga.aaditechs.in',
+      body: { name: 'After Disable Token', phone: '+91 91111 00002', publicFormToken: tenantB.public_form_token },
+    });
+    assert.strictEqual(disabledToken.status, 403);
+    assert.strictEqual(disabledToken.json.code, 'INQUIRY_FORM_DISABLED');
+
+    // 1l. Verify strict CRM tenant isolation
+    const leadsA = await getAllLeads(tenantA.id);
+    const leadsB = await getAllLeads(tenantB.id);
+    assert.strictEqual(leadsA.length, 2, 'Tenant A should have exactly 2 leads');
+    assert.strictEqual(leadsB.length, 1, 'Tenant B should have exactly 1 lead');
+    assert.ok(leadsA.every((l) => l.company_id === tenantA.id));
+    assert.ok(leadsB.every((l) => l.company_id === tenantB.id));
+    assert.ok(!leadsA.some((l) => l.name === 'Customer B Sub'));
+    assert.ok(!leadsB.some((l) => l.name === 'Customer A'));
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+  }
+  console.log('  ✅ DEF-001 Passed: Real HTTP automatic domain/subdomain routing, rejections, and zero cross-tenant leakage verified.');
 
   // ------------------------------------------------------------------
   // 2. DEF-002: WebMCP idempotency & hardened execute handlers
@@ -161,14 +352,17 @@ async function runTests() {
   const sandbox = {
     window: sandboxWindow,
     navigator: { modelContext: sandboxWindow.modelContext },
-    document: { readyState: 'complete', addEventListener: () => {} },
+    document: {
+      readyState: 'complete',
+      addEventListener: () => {},
+      getElementById: () => null,
+    },
     localStorage: { getItem: () => 'test-jwt-token' },
     fetch: (url: string, init?: any) => mockFetchImpl(url, init),
     console,
   };
   vm.runInNewContext(webmcpScript, sandbox);
   assert.strictEqual(registeredTools.length, 3, 'Must register exactly 3 WebMCP tools');
-  // Execute again to verify duplicate registration guard
   vm.runInNewContext(webmcpScript, sandbox);
   assert.strictEqual(registeredTools.length, 3, 'Re-running WebMCP script must not register duplicate tools');
 
@@ -177,37 +371,36 @@ async function runTests() {
   const statusTool = registeredTools.find((t) => t.name === 'get_business_growth_status');
   assert.ok(submitTool && scanTool && statusTool);
 
-  // Client-side missing field rejection
-  const missingTokenRes = await submitTool.execute({ name: 'Test', phone: '+91 98765 43210' });
-  assert.strictEqual(missingTokenRes.success, false);
-  assert.strictEqual(missingTokenRes.status, 400);
+  // Missing required name/phone rejected client-side
+  const missingPhone = await submitTool.execute({ name: 'Test' });
+  assert.strictEqual(missingPhone.success, false);
+  assert.strictEqual(missingPhone.status, 400);
 
-  // Alias normalization: public_form_token -> publicFormToken
+  // Host-routed call without token forwards cleanly (server decides routing)
   let capturedBody: any = null;
   mockFetchImpl = async (_url, init) => {
     capturedBody = JSON.parse(init.body);
-    return { ok: true, status: 201, text: async () => JSON.stringify({ success: true, lead: { id: 'ld_1' } }) };
+    return { ok: true, status: 201, text: async () => JSON.stringify({ success: true, lead: { id: 'ld_host' } }) };
   };
+  const hostRoutedRes = await submitTool.execute({ name: 'Host User', phone: '+91 98765 43210' });
+  assert.strictEqual(hostRoutedRes.success, true);
+  assert.strictEqual(capturedBody.publicFormToken, undefined);
+
+  // Alias normalization: public_form_token -> publicFormToken
   const aliasRes = await submitTool.execute({ name: 'Test', phone: '+91 98765 43210', public_form_token: 'pft_abc123' });
   assert.strictEqual(aliasRes.success, true);
   assert.strictEqual(capturedBody.publicFormToken, 'pft_abc123');
 
-  // Non-JSON 500 error handling (never throws or claims success)
-  mockFetchImpl = async () => ({
-    ok: false,
-    status: 500,
-    text: async () => '<html>Internal Server Error</html>',
-  });
+  // Non-JSON 500 error handling
+  mockFetchImpl = async () => ({ ok: false, status: 500, text: async () => '<html>Internal Server Error</html>' });
   const errRes = await submitTool.execute({ name: 'Test', phone: '+91 98765 43210', publicFormToken: 'pft_abc123' });
   assert.strictEqual(errRes.success, false);
   assert.strictEqual(errRes.status, 500);
-
-  // Health non-OK handling
   const healthErr = await statusTool.execute();
   assert.strictEqual(healthErr.success, false);
   assert.strictEqual(healthErr.status, 500);
 
-  // Rank scan validation + bearer token forwarding
+  // Rank scan validation + bearer forwarding
   const badScan = await scanTool.execute({ keyword: 'dentist' });
   assert.strictEqual(badScan.success, false);
   assert.strictEqual(badScan.status, 400);
@@ -220,56 +413,95 @@ async function runTests() {
   assert.strictEqual(capturedAuth, 'Bearer test-jwt-token');
   assert.strictEqual(unauthScan.success, false);
   assert.strictEqual(unauthScan.status, 401);
-  console.log('  ✅ DEF-002 Passed: WebMCP idempotency, token normalization, auth forwarding, and error handling verified.');
+  console.log('  ✅ DEF-002 Passed: WebMCP idempotency, host routing, token normalization, auth forwarding, and error handling verified.');
 
   // ------------------------------------------------------------------
-  // 3. RISK-001: Durable, fail-closed emergency stop persistence
+  // 3. RISK-001: Emergency stop deployment safety (all 7 scenarios)
   // ------------------------------------------------------------------
-  console.log('RISK-001: Testing durable fail-closed emergency stop persistence...');
+  console.log('RISK-001: Testing emergency stop upgrade safety, restart, concurrency, corruption, and DB outage...');
   const estopFile = path.join(process.cwd(), '.runtime-state', 'emergency_stop.json');
+  const legacyEstopFile = path.join(process.cwd(), 'uploads', '.emergency_stop.json');
   const originalEstopContent = fs.existsSync(estopFile) ? fs.readFileSync(estopFile, 'utf-8') : null;
+  const originalLegacyContent = fs.existsSync(legacyEstopFile) ? fs.readFileSync(legacyEstopFile, 'utf-8') : null;
   const origNodeEnv = process.env.NODE_ENV;
   const origIsProd = process.env.IS_PRODUCTION;
 
   try {
-    await persistGlobalEmergencyStop(true);
-    assert.strictEqual(isGlobalEmergencyStopActive(), true);
-    assert.strictEqual(await isGlobalEmergencyStopActiveAsync(), true);
-    const savedOn = JSON.parse(fs.readFileSync(estopFile, 'utf-8'));
-    assert.strictEqual(savedOn.globalEmergencyStop, true);
+    // 3a. Legacy uploads/.emergency_stop.json stopped state preserved across upgrade
+    await persistGlobalEmergencyStop(false);
+    fs.mkdirSync(path.dirname(legacyEstopFile), { recursive: true });
+    fs.writeFileSync(
+      legacyEstopFile,
+      JSON.stringify({ globalEmergencyStop: true, updatedAt: new Date(Date.now() - 10_000).toISOString() }),
+      'utf-8'
+    );
+    await hydrateGlobalEmergencyStopFromDb();
+    assert.strictEqual(isGlobalEmergencyStopActive(), true, 'Upgrade must preserve stopped=true from legacy uploads/.emergency_stop.json');
+    assert.strictEqual(fs.existsSync(legacyEstopFile), false, 'Migrated valid legacy file should be cleaned up after durable write');
+    assert.strictEqual(JSON.parse(fs.readFileSync(estopFile, 'utf-8')).globalEmergencyStop, true);
 
-    // Ensure no leftover .tmp files exist
+    // 3b. Real process restart verification via fresh Node/tsx child process
+    const restartOut = execFileSync(
+      process.execPath,
+      [
+        '--import', 'tsx',
+        '-e',
+        "import { isGlobalEmergencyStopActiveAsync } from './server/autonomousEngine'; const v = await isGlobalEmergencyStopActiveAsync(); console.log('STOPPED=' + v);",
+      ],
+      { encoding: 'utf-8', env: { ...process.env, NODE_ENV: 'test' } }
+    );
+    assert.ok(restartOut.includes('STOPPED=true'), `Fresh process restart must observe stopped=true, got: ${restartOut}`);
+
+    // 3c. Corrupt legacy file stays fail-closed and is NOT silently deleted
+    fs.writeFileSync(legacyEstopFile, '{broken-legacy', 'utf-8');
+    await hydrateGlobalEmergencyStopFromDb();
+    assert.strictEqual(isGlobalEmergencyStopActive(), true, 'Corrupt legacy file must fail closed');
+    assert.strictEqual(fs.existsSync(legacyEstopFile), true, 'Corrupt legacy file must be preserved for operator inspection');
+    fs.unlinkSync(legacyEstopFile);
+
+    // 3d. Atomic write leaves no leftover .tmp files + scheduler & autonomous execution halt
+    await persistGlobalEmergencyStop(true);
     const leftoverTmp = fs.readdirSync(path.dirname(estopFile)).filter((f) => f.endsWith('.tmp'));
     assert.strictEqual(leftoverTmp.length, 0, 'Atomic write must clean up temporary files');
-
-    // Scheduler jobs and tick must skip when emergency stop is active
     const tickPaused = await runSchedulerTick();
     assert.strictEqual(tickPaused.autoPublish.processed, 0);
     assert.strictEqual(tickPaused.queue.processedCount, 0);
     assert.strictEqual((await runAutoPublishJob()).processed, 0);
     assert.strictEqual((await runDailyDigestJob()).companiesProcessed, 0);
     assert.strictEqual((await runHourlyReviewReminderJob()).companiesChecked, 0);
+    const blockedAction = await executeAutonomousAction('nonexistent_action_while_stopped');
+    assert.strictEqual(blockedAction.status, 'BLOCKED', 'Autonomous action execution must halt while emergency stop is active');
 
-    // Production unawaited sync resume must fail closed
+    // 3e. Production DB outage fails closed on sync resume, persist, check, and hydration
     process.env.NODE_ENV = 'production';
     assert.throws(() => setGlobalEmergencyStop(false), /persistGlobalEmergencyStop/);
     assert.strictEqual(isGlobalEmergencyStopActive(), true);
+    await assert.rejects(() => persistGlobalEmergencyStop(false), /Emergency stop durable persistence failed/);
+    assert.strictEqual(await isGlobalEmergencyStopActiveAsync(), true, 'DB outage in prod must fail closed');
+    await assert.rejects(() => hydrateGlobalEmergencyStopFromDb(), /DATABASE_UNAVAILABLE/);
     delete process.env.NODE_ENV;
     delete process.env.IS_PRODUCTION;
 
-    // Corrupt file must fail closed on both sync and async checks
+    // 3f. Corrupt local runtime file fails closed across sync, async, and hydration
     fs.writeFileSync(estopFile, '{corrupt json', 'utf-8');
     assert.strictEqual(isGlobalEmergencyStopActive(), true);
     assert.strictEqual(await isGlobalEmergencyStopActiveAsync(), true);
     await hydrateGlobalEmergencyStopFromDb();
     assert.strictEqual(isGlobalEmergencyStopActive(), true, 'Hydration must stay fail-closed when local file is corrupt');
 
-    // Explicit durable recovery resets cleanly
+    // 3g. Concurrent stop vs resume race (serialized queue + stop wins)
+    await persistGlobalEmergencyStop(false);
+    await Promise.all([
+      persistGlobalEmergencyStop(false),
+      persistGlobalEmergencyStop(true),
+    ]);
+    assert.strictEqual(await isGlobalEmergencyStopActiveAsync(), true, 'Concurrent stop/resume must leave system stopped');
+
+    // Clean recovery back to false
     await persistGlobalEmergencyStop(false);
     assert.strictEqual(isGlobalEmergencyStopActive(), false);
     assert.strictEqual(await isGlobalEmergencyStopActiveAsync(), false);
 
-    // Server wiring verification
     assert.ok(serverTs.includes('await persistGlobalEmergencyStop(emergencyStop)'), 'kill-switch route must await durable persistence');
     assert.ok(!serverTs.includes('await hydrateGlobalEmergencyStopFromDb().catch(() => {})'), 'startup must not silently swallow hydration errors');
   } finally {
@@ -277,14 +509,13 @@ async function runTests() {
     else process.env.NODE_ENV = origNodeEnv;
     if (origIsProd === undefined) delete process.env.IS_PRODUCTION;
     else process.env.IS_PRODUCTION = origIsProd;
-    if (originalEstopContent !== null) {
-      fs.writeFileSync(estopFile, originalEstopContent, 'utf-8');
-    } else if (fs.existsSync(estopFile)) {
-      fs.unlinkSync(estopFile);
-    }
+    if (originalEstopContent !== null) fs.writeFileSync(estopFile, originalEstopContent, 'utf-8');
+    else if (fs.existsSync(estopFile)) fs.unlinkSync(estopFile);
+    if (originalLegacyContent !== null) fs.writeFileSync(legacyEstopFile, originalLegacyContent, 'utf-8');
+    else if (fs.existsSync(legacyEstopFile)) fs.unlinkSync(legacyEstopFile);
     try { await persistGlobalEmergencyStop(false); } catch {}
   }
-  console.log('  ✅ RISK-001 Passed: Atomic fsync persistence, corrupt-state fail-closed, prod sync-resume block, and scheduler pause verified.');
+  console.log('  ✅ RISK-001 Passed: Legacy migration, process restart, concurrency, corruption, DB outage, and execution gating verified.');
 
   // ------------------------------------------------------------------
   // 4. RISK-002: Durable Google OAuth state, expiration, replay, tenant binding
@@ -304,30 +535,20 @@ async function runTests() {
       companyId: 'comp_oauth_tenant_a',
       userId: 'usr_oauth_owner_a',
     });
-    assert.ok(created && created.url, 'Must build Google OAuth authorization URL');
+    assert.ok(created && created.url);
     const state = new URL(created.url).searchParams.get('state')!;
-    assert.ok(state && state.length >= 32, 'State token must be high-entropy');
+    assert.ok(state && state.length >= 32);
 
     const setCookies = initMock.res._getSetCookies();
     const nonceCookieHeader = setCookies.find((c) => c.startsWith('abga_gbp_oauth_nonce='));
-    assert.ok(nonceCookieHeader, 'Must issue browser-binding nonce cookie');
-    assert.ok(/HttpOnly/i.test(nonceCookieHeader), 'Nonce cookie must be HttpOnly');
-    assert.ok(/SameSite=None/i.test(nonceCookieHeader), 'Nonce cookie must be SameSite=None');
-    assert.ok(/Secure/i.test(nonceCookieHeader), 'Nonce cookie must be Secure');
-    assert.ok(!/Partitioned/i.test(nonceCookieHeader), 'Nonce cookie must not be Partitioned for iframe/popup compatibility');
-
+    assert.ok(nonceCookieHeader && /HttpOnly/i.test(nonceCookieHeader) && /SameSite=None/i.test(nonceCookieHeader) && /Secure/i.test(nonceCookieHeader) && !/Partitioned/i.test(nonceCookieHeader));
     const nonce = extractCookieValue(setCookies, 'abga_gbp_oauth_nonce')!;
-    assert.ok(nonce);
 
-    // Mismatched nonce cookie must fail AND consume state (single-use burn)
     const badNonceMock = createMockReqRes({ cookie: 'abga_gbp_oauth_nonce=wrong_nonce_value' });
-    const badNonceResult = await consumeGoogleOAuthState(badNonceMock.req, badNonceMock.res, state);
-    assert.strictEqual(badNonceResult, null, 'Mismatched nonce must be rejected');
-
+    assert.strictEqual(await consumeGoogleOAuthState(badNonceMock.req, badNonceMock.res, state), null);
     const replayAfterBad = createMockReqRes({ cookie: `abga_gbp_oauth_nonce=${encodeURIComponent(nonce)}` });
-    assert.strictEqual(await consumeGoogleOAuthState(replayAfterBad.req, replayAfterBad.res, state), null, 'State burned after failed nonce check');
+    assert.strictEqual(await consumeGoogleOAuthState(replayAfterBad.req, replayAfterBad.res, state), null);
 
-    // Happy path + replay prevention
     const init2 = createMockReqRes({ secure: true });
     const created2 = await createGoogleOAuthAuthorizationUrl(init2.req, init2.res, {
       companyId: 'comp_oauth_tenant_a',
@@ -336,15 +557,14 @@ async function runTests() {
     const state2 = new URL(created2!.url).searchParams.get('state')!;
     const nonce2 = extractCookieValue(init2.res._getSetCookies(), 'abga_gbp_oauth_nonce')!;
     const validMock = createMockReqRes({ cookie: `abga_gbp_oauth_nonce=${encodeURIComponent(nonce2)}` });
-    const session = await consumeGoogleOAuthState(validMock.req, validMock.res, state2);
-    assert.deepStrictEqual(session, { companyId: 'comp_oauth_tenant_a', userId: 'usr_oauth_owner_a' });
-
+    assert.deepStrictEqual(await consumeGoogleOAuthState(validMock.req, validMock.res, state2), {
+      companyId: 'comp_oauth_tenant_a',
+      userId: 'usr_oauth_owner_a',
+    });
     const replayMock = createMockReqRes({ cookie: `abga_gbp_oauth_nonce=${encodeURIComponent(nonce2)}` });
-    assert.strictEqual(await consumeGoogleOAuthState(replayMock.req, replayMock.res, state2), null, 'Replayed state must be rejected');
+    assert.strictEqual(await consumeGoogleOAuthState(replayMock.req, replayMock.res, state2), null);
 
-    // Expiration & concurrent race single-use check at DB layer
-    const raceState = crypto.randomBytes(32).toString('base64url');
-    const raceHash = sha256Hex(raceState);
+    const raceHash = sha256Hex(crypto.randomBytes(32).toString('base64url'));
     const nowMs = Date.now();
     await createGoogleOAuthStateRecord({
       stateHash: raceHash,
@@ -359,7 +579,7 @@ async function runTests() {
       consumeGoogleOAuthStateRecord(raceHash, nowMs),
       consumeGoogleOAuthStateRecord(raceHash, nowMs),
     ]);
-    assert.strictEqual([race1, race2].filter(Boolean).length, 1, 'Concurrent consume must succeed strictly once');
+    assert.strictEqual([race1, race2].filter(Boolean).length, 1);
 
     const expHash = sha256Hex(crypto.randomBytes(32).toString('base64url'));
     await createGoogleOAuthStateRecord({
@@ -371,9 +591,8 @@ async function runTests() {
       expiresAtMs: nowMs + 1000,
       createdAtMs: nowMs,
     });
-    assert.strictEqual(await consumeGoogleOAuthStateRecord(expHash, nowMs + 2000), null, 'Expired state must be rejected');
+    assert.strictEqual(await consumeGoogleOAuthStateRecord(expHash, nowMs + 2000), null);
 
-    // Redirect URI mismatch protection
     const init3 = createMockReqRes({ secure: true });
     const created3 = await createGoogleOAuthAuthorizationUrl(init3.req, init3.res, {
       companyId: 'comp_oauth_tenant_a',
@@ -383,17 +602,17 @@ async function runTests() {
     const nonce3 = extractCookieValue(init3.res._getSetCookies(), 'abga_gbp_oauth_nonce')!;
     process.env.APP_URL = 'https://other.example.com';
     const mismatchMock = createMockReqRes({ cookie: `abga_gbp_oauth_nonce=${encodeURIComponent(nonce3)}` });
-    assert.strictEqual(await consumeGoogleOAuthState(mismatchMock.req, mismatchMock.res, state3), null, 'Redirect URI mismatch must be rejected');
+    assert.strictEqual(await consumeGoogleOAuthState(mismatchMock.req, mismatchMock.res, state3), null);
 
-    // Migration & schema registration check
-    assert.ok(MIGRATIONS.some((m) => m.name === '018_google_oauth_states'), 'Migration 018_google_oauth_states must exist');
+    assert.ok(MIGRATIONS.some((m) => m.name === '018_google_oauth_states'));
     assert.ok(CANONICAL_REQUIRED_TABLES.includes('google_oauth_states'));
+    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 34);
     assert.ok(CANONICAL_EXPECTED_INDEXES.google_oauth_states.includes('idx_gos_company_user'));
     assert.ok(CANONICAL_EXPECTED_CONSTRAINTS.google_oauth_states.includes('PRIMARY'));
     const schemaSql = fs.readFileSync(path.join(process.cwd(), 'schema.sql'), 'utf-8');
     assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS `google_oauth_states`'));
-    assert.ok(serverTs.includes('user.id !== session.userId'), 'Callback must enforce user ID binding');
-    assert.ok(serverTs.includes('company.id !== session.companyId'), 'Callback must enforce company ID binding');
+    assert.ok(serverTs.includes('user.id !== session.userId'));
+    assert.ok(serverTs.includes('company.id !== session.companyId'));
   } finally {
     if (origClientId === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_ID;
     else process.env.GOOGLE_OAUTH_CLIENT_ID = origClientId;
@@ -405,7 +624,7 @@ async function runTests() {
   console.log('  ✅ RISK-002 Passed: Durable hashed state, expiration, replay/race prevention, redirect URI & tenant binding verified.');
 
   // ------------------------------------------------------------------
-  // 5. RISK-003: Mandatory scheduler authorization in every environment
+  // 5. RISK-003: Mandatory scheduler authorization in all environments
   // ------------------------------------------------------------------
   console.log('RISK-003: Testing mandatory scheduler authorization in all environments...');
   assert.strictEqual(evaluateSchedulerAuthorization({}).authorized, false);
@@ -420,8 +639,8 @@ async function runTests() {
     evaluateSchedulerAuthorization({ headerSecret: '', expectedSecret: '', isPlatformAdmin: true }),
     { authorized: true, reason: 'PLATFORM_ADMIN', status: 200 }
   );
-  assert.ok(!serverTs.includes('if (isProductionEnvironment() || expectedSecret)'), 'Scheduler auth must not be skipped in non-production');
-  assert.ok(serverTs.includes('evaluateSchedulerAuthorization('), 'Scheduler endpoint must use evaluateSchedulerAuthorization');
+  assert.ok(!serverTs.includes('if (isProductionEnvironment() || expectedSecret)'));
+  assert.ok(serverTs.includes('evaluateSchedulerAuthorization('));
   console.log('  ✅ RISK-003 Passed: Scheduler authorization is mandatory in every environment.');
 
   // ------------------------------------------------------------------
@@ -449,12 +668,12 @@ async function runTests() {
     ),
     false
   );
-  console.log('  ✅ Reconciliation sanity check passed.');
+  console.log('  ✅ Reconciliation matcher passed.');
 
-  console.log('\n🎉 ALL DEFECT REMEDIATION REGRESSION TESTS PASSED!');
+  console.log('\n🎉 ALL ABGM DEFECT REMEDIATION BEHAVIORAL TESTS PASSED!');
 }
 
 runTests().catch((err) => {
-  console.error('❌ Defect remediation regression test failed:', err);
+  console.error('❌ DEFECT REMEDIATION TESTS FAILED:', err);
   process.exit(1);
 });

@@ -53,7 +53,7 @@
     },
     {
       "name": "submit_lead_inquiry",
-      "description": "Submit a qualified customer lead or business inquiry to the CRM via POST /api/public/leads.",
+      "description": "Submit a qualified customer lead or business inquiry to the CRM via POST /api/public/leads. Automatically routes via verified custom domain/subdomain, or accepts an explicit publicFormToken (alias: public_form_token).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -67,7 +67,7 @@
           },
           "publicFormToken": {
             "type": "string",
-            "description": "Workspace public form token for tenant-isolated lead routing"
+            "description": "Optional workspace public form token for cross-origin/API routing when not submitting from a verified tenant domain"
           },
           "public_form_token": {
             "type": "string",
@@ -98,7 +98,7 @@
             "description": "Inquiry context or requested services (optional)"
           }
         },
-        "required": ["name", "phone", "publicFormToken"]
+        "required": ["name", "phone"]
       }
     },
     {

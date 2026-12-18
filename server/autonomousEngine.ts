@@ -46,10 +46,16 @@ const EMERGENCY_STOP_SETTING_KEY = 'global_emergency_stop';
 let globalEmergencyStop = false;
 let emergencyStopPersistenceFailed = false;
 let emergencyStopHydrated = false;
+let emergencyStopRevision = 0;
+let emergencyStopUpdatedAtMs = 0;
+let emergencyStopMutationSeq = 0;
+let emergencyStopLastStopSeq = 0;
+let emergencyStopMutationChain: Promise<unknown> = Promise.resolve();
 
 interface EmergencyStopRecord {
   globalEmergencyStop: boolean;
   updatedAt: string;
+  revision?: number;
 }
 
 // Per-company action execution rate limiter (max 10 actions per minute per company)
@@ -63,16 +69,32 @@ function parseEmergencyStopRecord(raw: string): EmergencyStopRecord {
   const updatedAt = typeof parsed.updatedAt === 'string' && Number.isFinite(Date.parse(parsed.updatedAt))
     ? parsed.updatedAt
     : new Date(0).toISOString();
+  const revision = typeof parsed.revision === 'number' && Number.isInteger(parsed.revision) && parsed.revision >= 0
+    ? parsed.revision
+    : 0;
   return {
     globalEmergencyStop: parsed.globalEmergencyStop,
     updatedAt,
+    revision,
   };
 }
 
-function writeEmergencyStopFileAtomic(stopped: boolean, updatedAt: string): void {
+function compareEmergencyStopRecords(a: EmergencyStopRecord, b: EmergencyStopRecord): number {
+  const aMs = Date.parse(a.updatedAt) || 0;
+  const bMs = Date.parse(b.updatedAt) || 0;
+  if (aMs !== bMs) return aMs - bMs;
+  const aRev = a.revision ?? 0;
+  const bRev = b.revision ?? 0;
+  if (aRev !== bRev) return aRev - bRev;
+  // Tie-breaker: emergency stop (true) always wins over resume (false).
+  if (a.globalEmergencyStop === b.globalEmergencyStop) return 0;
+  return a.globalEmergencyStop ? 1 : -1;
+}
+
+function writeEmergencyStopFileAtomic(stopped: boolean, updatedAt: string, revision = 0): void {
   const dir = path.dirname(EMERGENCY_STOP_FILE);
   const temporaryFile = EMERGENCY_STOP_FILE + '.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
-  const payload = JSON.stringify({ globalEmergencyStop: stopped, updatedAt });
+  const payload = JSON.stringify({ globalEmergencyStop: stopped, updatedAt, revision });
   let fd: number | null = null;
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -89,7 +111,11 @@ function writeEmergencyStopFileAtomic(stopped: boolean, updatedAt: string): void
     } catch {}
     // Read-back confirmation
     const verified = parseEmergencyStopRecord(fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8'));
-    if (verified.globalEmergencyStop !== stopped || verified.updatedAt !== updatedAt) {
+    if (
+      verified.globalEmergencyStop !== stopped ||
+      verified.updatedAt !== updatedAt ||
+      (verified.revision ?? 0) !== revision
+    ) {
       throw new Error('Emergency stop file read-back mismatch');
     }
   } catch (err) {
@@ -106,6 +132,18 @@ function markEmergencyStopFailClosed(): void {
   emergencyStopPersistenceFailed = true;
 }
 
+function recordInMemoryState(record: EmergencyStopRecord): void {
+  globalEmergencyStop = record.globalEmergencyStop;
+  emergencyStopUpdatedAtMs = Math.max(emergencyStopUpdatedAtMs, Date.parse(record.updatedAt) || 0);
+  emergencyStopRevision = Math.max(emergencyStopRevision, record.revision ?? 0);
+}
+
+function enqueueEmergencyStopMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = emergencyStopMutationChain.then(fn, fn);
+  emergencyStopMutationChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
 export function setGlobalEmergencyStop(stopped: boolean): boolean {
   if (typeof stopped !== 'boolean') {
     markEmergencyStopFailClosed();
@@ -116,18 +154,24 @@ export function setGlobalEmergencyStop(stopped: boolean): boolean {
     markEmergencyStopFailClosed();
     throw Object.assign(new Error('Use persistGlobalEmergencyStop() to resume execution durably in production.'), { status: 503 });
   }
-  const updatedAt = new Date().toISOString();
+  const nowMs = Math.max(Date.now(), emergencyStopUpdatedAtMs + 1);
+  const updatedAt = new Date(nowMs).toISOString();
+  const nextRevision = emergencyStopRevision + 1;
   // Fail closed if persisting either an emergency stop or a resume fails.
   try {
-    writeEmergencyStopFileAtomic(stopped, updatedAt);
-    globalEmergencyStop = stopped;
+    writeEmergencyStopFileAtomic(stopped, updatedAt, nextRevision);
+    recordInMemoryState({ globalEmergencyStop: stopped, updatedAt, revision: nextRevision });
     emergencyStopPersistenceFailed = false;
     emergencyStopHydrated = true;
     // Best-effort mirror for non-production callers; production routes MUST await persistGlobalEmergencyStop().
-    setSystemSetting(EMERGENCY_STOP_SETTING_KEY, JSON.stringify({ globalEmergencyStop: stopped, updatedAt }), {
-      type: 'json',
-      description: 'Global emergency kill switch state for autonomous execution',
-    }).catch((dbErr: any) => {
+    setSystemSetting(
+      EMERGENCY_STOP_SETTING_KEY,
+      JSON.stringify({ globalEmergencyStop: stopped, updatedAt, revision: nextRevision }),
+      {
+        type: 'json',
+        description: 'Global emergency kill switch state for autonomous execution',
+      }
+    ).catch((dbErr: any) => {
       console.warn('[EmergencyStop] system_settings mirror notice:', dbErr?.message);
       if (isProductionDatabaseMode()) {
         markEmergencyStopFailClosed();
@@ -142,50 +186,97 @@ export function setGlobalEmergencyStop(stopped: boolean): boolean {
 
 /**
  * Durably persists global emergency stop state to MySQL system_settings (when configured or in production)
- * and the atomic local runtime file, with read-back verification. Fails closed on any error.
+ * and the atomic local runtime file, with serialized ordering, monotonic revisioning, and read-back verification.
+ * Fails closed on any error.
  */
 export async function persistGlobalEmergencyStop(stopped: boolean): Promise<boolean> {
   if (typeof stopped !== 'boolean') {
     markEmergencyStopFailClosed();
     throw Object.assign(new Error('Emergency stop value must be boolean.'), { status: 400 });
   }
-  const updatedAt = new Date().toISOString();
-  const serialized = JSON.stringify({ globalEmergencyStop: stopped, updatedAt });
-  const isProd = isProductionDatabaseMode();
-
-  try {
-    const db = await getDbPool();
-    if (!db && isProd) {
-      throw new Error('DATABASE_UNAVAILABLE: Cannot persist emergency stop durably without MySQL in production.');
-    }
-
-    if (db) {
-      await setSystemSetting(EMERGENCY_STOP_SETTING_KEY, serialized, {
-        type: 'json',
-        description: 'Global emergency kill switch state for autonomous execution',
-      });
-      const readBackRaw = await getSystemSetting(EMERGENCY_STOP_SETTING_KEY);
-      if (!readBackRaw) {
-        throw new Error('Emergency stop database read-back returned empty value.');
-      }
-      const readBack = parseEmergencyStopRecord(readBackRaw);
-      if (readBack.globalEmergencyStop !== stopped || readBack.updatedAt !== updatedAt) {
-        throw new Error('Emergency stop database read-back did not match written state.');
-      }
-    }
-
-    writeEmergencyStopFileAtomic(stopped, updatedAt);
-    globalEmergencyStop = stopped;
-    emergencyStopPersistenceFailed = false;
-    emergencyStopHydrated = true;
-    return stopped;
-  } catch (err: any) {
-    markEmergencyStopFailClosed();
-    throw Object.assign(
-      new Error(`Emergency stop durable persistence failed; execution remains paused. (${err?.message || 'unknown error'})`),
-      { status: 503 }
-    );
+  const requestSeq = ++emergencyStopMutationSeq;
+  if (stopped === true) {
+    emergencyStopLastStopSeq = requestSeq;
   }
+  const requestedAtMs = Date.now();
+  return enqueueEmergencyStopMutation(async () => {
+    const isProd = isProductionDatabaseMode();
+    try {
+      let highestMs = Math.max(requestedAtMs, emergencyStopUpdatedAtMs);
+      let highestRev = emergencyStopRevision;
+
+      // Read existing local record (ignore ENOENT; fail closed on unreadable/corrupt when attempting resume).
+      let localCorrupt = false;
+      try {
+        const localRecord = parseEmergencyStopRecord(fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8'));
+        highestMs = Math.max(highestMs, Date.parse(localRecord.updatedAt) || 0);
+        highestRev = Math.max(highestRev, localRecord.revision ?? 0);
+      } catch (localErr: any) {
+        if (localErr?.code !== 'ENOENT') {
+          localCorrupt = true;
+        }
+      }
+
+      const db = await getDbPool();
+      if (!db && isProd) {
+        throw new Error('DATABASE_UNAVAILABLE: Cannot persist emergency stop durably without MySQL in production.');
+      }
+
+      if (db) {
+        const currentDbRaw = await getSystemSetting(EMERGENCY_STOP_SETTING_KEY);
+        if (currentDbRaw) {
+          const currentDb = parseEmergencyStopRecord(currentDbRaw);
+          highestMs = Math.max(highestMs, Date.parse(currentDb.updatedAt) || 0);
+          highestRev = Math.max(highestRev, currentDb.revision ?? 0);
+        }
+      }
+
+      // If a concurrent or newer stop was requested while this resume waited in queue, stop wins.
+      if (stopped === false && emergencyStopLastStopSeq > requestSeq) {
+        return true;
+      }
+
+      const effectiveMs = Math.max(Date.now(), highestMs + (highestMs >= Date.now() ? 1 : 0));
+      const updatedAt = new Date(effectiveMs).toISOString();
+      const nextRevision = highestRev + 1;
+      const serialized = JSON.stringify({ globalEmergencyStop: stopped, updatedAt, revision: nextRevision });
+
+      if (localCorrupt && stopped === false && isProd) {
+        throw new Error('Local emergency stop state file is corrupt; explicit operator cleanup required before resuming in production.');
+      }
+
+      if (db) {
+        await setSystemSetting(EMERGENCY_STOP_SETTING_KEY, serialized, {
+          type: 'json',
+          description: 'Global emergency kill switch state for autonomous execution',
+        });
+        const readBackRaw = await getSystemSetting(EMERGENCY_STOP_SETTING_KEY);
+        if (!readBackRaw) {
+          throw new Error('Emergency stop database read-back returned empty value.');
+        }
+        const readBack = parseEmergencyStopRecord(readBackRaw);
+        if (
+          readBack.globalEmergencyStop !== stopped ||
+          readBack.updatedAt !== updatedAt ||
+          (readBack.revision ?? 0) !== nextRevision
+        ) {
+          throw new Error('Emergency stop database read-back did not match written state.');
+        }
+      }
+
+      writeEmergencyStopFileAtomic(stopped, updatedAt, nextRevision);
+      recordInMemoryState({ globalEmergencyStop: stopped, updatedAt, revision: nextRevision });
+      emergencyStopPersistenceFailed = false;
+      emergencyStopHydrated = true;
+      return stopped;
+    } catch (err: any) {
+      markEmergencyStopFailClosed();
+      throw Object.assign(
+        new Error(`Emergency stop durable persistence failed; execution remains paused. (${err?.message || 'unknown error'})`),
+        { status: 503 }
+      );
+    }
+  });
 }
 
 export function isGlobalEmergencyStopActive(): boolean {
@@ -194,7 +285,7 @@ export function isGlobalEmergencyStopActive(): boolean {
   try {
     const raw = fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8');
     const parsed = parseEmergencyStopRecord(raw);
-    globalEmergencyStop = parsed.globalEmergencyStop;
+    recordInMemoryState(parsed);
   } catch (err: any) {
     // Missing file is normal for a fresh non-production installation. Corruption or unreadable state fails closed.
     if (err?.code !== 'ENOENT') {
@@ -221,7 +312,7 @@ export async function isGlobalEmergencyStopActiveAsync(): Promise<boolean> {
   try {
     const raw = fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8');
     localState = parseEmergencyStopRecord(raw);
-    globalEmergencyStop = localState.globalEmergencyStop;
+    recordInMemoryState(localState);
   } catch (err: any) {
     if (err?.code !== 'ENOENT') {
       localCorrupt = true;
@@ -247,34 +338,32 @@ export async function isGlobalEmergencyStopActiveAsync(): Promise<boolean> {
     }
 
     const dbState = parseEmergencyStopRecord(dbRaw);
-    const localUpdatedMs = localState ? (Date.parse(localState.updatedAt) || 0) : 0;
-    const dbUpdatedMs = Date.parse(dbState.updatedAt) || 0;
 
     if (dbState.globalEmergencyStop === true) {
-      globalEmergencyStop = true;
+      recordInMemoryState(dbState);
       emergencyStopHydrated = true;
       try {
         if (!localState || localState.globalEmergencyStop !== true) {
-          writeEmergencyStopFileAtomic(true, dbState.updatedAt);
+          writeEmergencyStopFileAtomic(true, dbState.updatedAt, dbState.revision ?? 0);
         }
       } catch {
-        // Still fail closed in memory when mirroring locally fails.
         markEmergencyStopFailClosed();
       }
       return true;
     }
 
-    if (localState?.globalEmergencyStop === true && localUpdatedMs > dbUpdatedMs) {
-      globalEmergencyStop = true;
+    // Never let an older or tied DB false overwrite a stopped local file.
+    if (localState?.globalEmergencyStop === true && compareEmergencyStopRecords(localState, dbState) >= 0) {
+      recordInMemoryState(localState);
       emergencyStopHydrated = true;
       return true;
     }
 
-    globalEmergencyStop = dbState.globalEmergencyStop;
+    recordInMemoryState(dbState);
     emergencyStopHydrated = true;
     try {
-      if (dbUpdatedMs >= localUpdatedMs && (!localState || localState.updatedAt !== dbState.updatedAt)) {
-        writeEmergencyStopFileAtomic(dbState.globalEmergencyStop, dbState.updatedAt);
+      if (!localState || compareEmergencyStopRecords(dbState, localState) > 0) {
+        writeEmergencyStopFileAtomic(dbState.globalEmergencyStop, dbState.updatedAt, dbState.revision ?? 0);
       }
     } catch {
       markEmergencyStopFailClosed();
@@ -290,17 +379,39 @@ export async function isGlobalEmergencyStopActiveAsync(): Promise<boolean> {
 
 export async function hydrateGlobalEmergencyStopFromDb(): Promise<void> {
   let legacyMigrationError: Error | null = null;
-  // One-time migration from legacy public uploads/ location if present.
+  let legacyMigratedStopped = false;
+  let legacyRecord: EmergencyStopRecord | null = null;
+
+  // One-time safe migration from legacy public uploads/.emergency_stop.json if present.
+  // Never deletes a corrupt legacy file and never allows an upgrade to silently reset a stopped state.
   try {
     if (fs.existsSync(LEGACY_EMERGENCY_STOP_FILE)) {
       const legacyRaw = fs.readFileSync(LEGACY_EMERGENCY_STOP_FILE, 'utf-8');
-      const parsed = parseEmergencyStopRecord(legacyRaw);
-      const shouldWrite = !fs.existsSync(EMERGENCY_STOP_FILE) || parsed.globalEmergencyStop === true;
-      if (shouldWrite) {
-        writeEmergencyStopFileAtomic(parsed.globalEmergencyStop, parsed.updatedAt || new Date().toISOString());
-        globalEmergencyStop = parsed.globalEmergencyStop;
+      legacyRecord = parseEmergencyStopRecord(legacyRaw);
+
+      let existingLocal: EmergencyStopRecord | null = null;
+      if (fs.existsSync(EMERGENCY_STOP_FILE)) {
+        existingLocal = parseEmergencyStopRecord(fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8'));
       }
-      fs.unlinkSync(LEGACY_EMERGENCY_STOP_FILE);
+
+      const mustPreserveLegacy =
+        !existingLocal ||
+        legacyRecord.globalEmergencyStop === true ||
+        compareEmergencyStopRecords(legacyRecord, existingLocal) > 0;
+
+      if (mustPreserveLegacy) {
+        const effectiveRev = Math.max(legacyRecord.revision ?? 0, existingLocal?.revision ?? 0) + (legacyRecord.globalEmergencyStop ? 1 : 0);
+        const effectiveUpdatedAt = legacyRecord.updatedAt || new Date().toISOString();
+        writeEmergencyStopFileAtomic(legacyRecord.globalEmergencyStop, effectiveUpdatedAt, effectiveRev);
+        recordInMemoryState({
+          globalEmergencyStop: legacyRecord.globalEmergencyStop,
+          updatedAt: effectiveUpdatedAt,
+          revision: effectiveRev,
+        });
+        if (legacyRecord.globalEmergencyStop === true) {
+          legacyMigratedStopped = true;
+        }
+      }
     }
   } catch (err: any) {
     console.error('[EmergencyStop] Legacy state migration failed; failing closed:', err?.message);
@@ -313,7 +424,7 @@ export async function hydrateGlobalEmergencyStopFromDb(): Promise<void> {
   try {
     const localRaw = fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8');
     localState = parseEmergencyStopRecord(localRaw);
-    globalEmergencyStop = localState.globalEmergencyStop;
+    recordInMemoryState(localState);
   } catch (err: any) {
     if (err?.code !== 'ENOENT') {
       localCorrupt = true;
@@ -330,6 +441,10 @@ export async function hydrateGlobalEmergencyStopFromDb(): Promise<void> {
         markEmergencyStopFailClosed();
         throw new Error('DATABASE_UNAVAILABLE: Unable to hydrate emergency stop state in production.');
       }
+      // Clean up legacy file only after safe atomic write succeeded and no DB mirror is required in non-prod.
+      if (!legacyMigrationError && legacyRecord && fs.existsSync(LEGACY_EMERGENCY_STOP_FILE)) {
+        try { fs.unlinkSync(LEGACY_EMERGENCY_STOP_FILE); } catch {}
+      }
       if (!localCorrupt && !legacyMigrationError) {
         emergencyStopHydrated = true;
       }
@@ -338,31 +453,68 @@ export async function hydrateGlobalEmergencyStopFromDb(): Promise<void> {
 
     const raw = await getSystemSetting(EMERGENCY_STOP_SETTING_KEY);
     if (!raw) {
+      // Upgrade preservation: mirror an existing stopped local/legacy state upward to DB instead of leaving DB empty.
+      if (!localCorrupt && !legacyMigrationError && localState?.globalEmergencyStop === true) {
+        await setSystemSetting(
+          EMERGENCY_STOP_SETTING_KEY,
+          JSON.stringify(localState),
+          { type: 'json', description: 'Global emergency kill switch state for autonomous execution' }
+        );
+      }
+      if (!legacyMigrationError && legacyRecord && fs.existsSync(LEGACY_EMERGENCY_STOP_FILE)) {
+        try { fs.unlinkSync(LEGACY_EMERGENCY_STOP_FILE); } catch {}
+      }
       if (!localCorrupt && !legacyMigrationError) {
         emergencyStopHydrated = true;
       }
       return;
     }
-    const parsed = parseEmergencyStopRecord(raw);
-    const localUpdatedMs = localState ? (Date.parse(localState.updatedAt) || 0) : 0;
-    const dbUpdatedMs = Date.parse(parsed.updatedAt) || 0;
 
-    if (parsed.globalEmergencyStop === true) {
-      writeEmergencyStopFileAtomic(true, parsed.updatedAt);
-      globalEmergencyStop = true;
-      emergencyStopHydrated = true;
-      return;
-    }
+    const dbState = parseEmergencyStopRecord(raw);
 
     if (localCorrupt || legacyMigrationError) {
-      // Never allow DB false to overwrite corrupt local state during hydration; require explicit operator reset.
+      // Never allow DB false to overwrite corrupt local/legacy state during hydration; require explicit operator reset.
       markEmergencyStopFailClosed();
       return;
     }
 
-    if (dbUpdatedMs >= localUpdatedMs) {
-      writeEmergencyStopFileAtomic(parsed.globalEmergencyStop, parsed.updatedAt);
-      globalEmergencyStop = parsed.globalEmergencyStop;
+    if (dbState.globalEmergencyStop === true) {
+      writeEmergencyStopFileAtomic(true, dbState.updatedAt, dbState.revision ?? 0);
+      recordInMemoryState(dbState);
+      if (legacyRecord && fs.existsSync(LEGACY_EMERGENCY_STOP_FILE)) {
+        try { fs.unlinkSync(LEGACY_EMERGENCY_STOP_FILE); } catch {}
+      }
+      emergencyStopHydrated = true;
+      return;
+    }
+
+    // Preserve a stopped legacy/local state even if DB holds an older or un-migrated false value.
+    if (legacyMigratedStopped || (localState?.globalEmergencyStop === true && compareEmergencyStopRecords(localState, dbState) >= 0)) {
+      const preserved: EmergencyStopRecord = {
+        globalEmergencyStop: true,
+        updatedAt: new Date(Math.max(Date.now(), (localState ? Date.parse(localState.updatedAt) : 0), (Date.parse(dbState.updatedAt) || 0) + 1)).toISOString(),
+        revision: Math.max(localState?.revision ?? 0, dbState.revision ?? 0) + 1,
+      };
+      await setSystemSetting(
+        EMERGENCY_STOP_SETTING_KEY,
+        JSON.stringify(preserved),
+        { type: 'json', description: 'Global emergency kill switch state for autonomous execution' }
+      );
+      writeEmergencyStopFileAtomic(true, preserved.updatedAt, preserved.revision ?? 0);
+      recordInMemoryState(preserved);
+      if (legacyRecord && fs.existsSync(LEGACY_EMERGENCY_STOP_FILE)) {
+        try { fs.unlinkSync(LEGACY_EMERGENCY_STOP_FILE); } catch {}
+      }
+      emergencyStopHydrated = true;
+      return;
+    }
+
+    if (!localState || compareEmergencyStopRecords(dbState, localState) >= 0) {
+      writeEmergencyStopFileAtomic(dbState.globalEmergencyStop, dbState.updatedAt, dbState.revision ?? 0);
+      recordInMemoryState(dbState);
+    }
+    if (legacyRecord && fs.existsSync(LEGACY_EMERGENCY_STOP_FILE)) {
+      try { fs.unlinkSync(LEGACY_EMERGENCY_STOP_FILE); } catch {}
     }
     emergencyStopHydrated = true;
   } catch (err: any) {
