@@ -1440,6 +1440,21 @@ async function autoInitializeTables(dbPool: mysql.Pool) {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
 
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS google_oauth_states (
+          state_hash VARCHAR(64) PRIMARY KEY,
+          company_id VARCHAR(64) NOT NULL,
+          user_id VARCHAR(64) NOT NULL,
+          nonce_hash VARCHAR(64) NOT NULL,
+          redirect_uri VARCHAR(512) NOT NULL,
+          expires_at_ms BIGINT UNSIGNED NOT NULL,
+          consumed_at_ms BIGINT UNSIGNED DEFAULT NULL,
+          created_at_ms BIGINT UNSIGNED NOT NULL,
+          INDEX idx_gos_company_user (company_id, user_id),
+          INDEX idx_gos_expires (expires_at_ms)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+
       // 23. Autonomous Recommendations Table
       await connection.query(`
         CREATE TABLE IF NOT EXISTS autonomous_recommendations (
@@ -6878,6 +6893,201 @@ export async function setSystemSetting(
 
   assertNotProductionFallback('setSystemSetting');
   inMemorySystemSettings.set(key, value);
+}
+
+// ---------------- DURABLE GOOGLE OAUTH STATES ---------------- //
+
+export interface DbGoogleOAuthState {
+  state_hash: string;
+  company_id: string;
+  user_id: string;
+  nonce_hash: string;
+  redirect_uri: string;
+  expires_at_ms: number;
+  consumed_at_ms: number | null;
+  created_at_ms: number;
+}
+
+const inMemoryGoogleOAuthStates = new Map<string, DbGoogleOAuthState>();
+const MAX_IN_MEMORY_OAUTH_STATES = 500;
+const OAUTH_STATE_RETENTION_MS = 60 * 60 * 1000;
+
+export async function pruneExpiredGoogleOAuthStates(nowMs = Date.now()): Promise<void> {
+  const cutoffMs = nowMs - OAUTH_STATE_RETENTION_MS;
+  try {
+    const db = await getDbPool();
+    if (db) {
+      await db.query(
+        'DELETE FROM google_oauth_states WHERE expires_at_ms < ? OR (consumed_at_ms IS NOT NULL AND consumed_at_ms < ?)',
+        [cutoffMs, cutoffMs]
+      );
+      return;
+    }
+  } catch (err: any) {
+    handleDbError('pruneExpiredGoogleOAuthStates', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('pruneExpiredGoogleOAuthStates');
+  for (const [key, entry] of inMemoryGoogleOAuthStates.entries()) {
+    if (entry.expires_at_ms < cutoffMs || (entry.consumed_at_ms !== null && entry.consumed_at_ms < cutoffMs)) {
+      inMemoryGoogleOAuthStates.delete(key);
+    }
+  }
+}
+
+export async function createGoogleOAuthStateRecord(record: {
+  stateHash: string;
+  companyId: string;
+  userId: string;
+  nonceHash: string;
+  redirectUri: string;
+  expiresAtMs: number;
+  createdAtMs?: number;
+}): Promise<void> {
+  const createdAtMs = typeof record.createdAtMs === 'number' && Number.isFinite(record.createdAtMs)
+    ? Math.floor(record.createdAtMs)
+    : Date.now();
+  const expiresAtMs = Math.floor(record.expiresAtMs);
+
+  if (
+    !/^[a-f0-9]{64}$/i.test(record.stateHash) ||
+    !/^[a-f0-9]{64}$/i.test(record.nonceHash) ||
+    !record.companyId.trim() ||
+    !record.userId.trim() ||
+    !record.redirectUri.trim() ||
+    !Number.isFinite(expiresAtMs) ||
+    expiresAtMs <= createdAtMs
+  ) {
+    throw new Error('INVALID_GOOGLE_OAUTH_STATE_RECORD');
+  }
+
+  try {
+    const db = await getDbPool();
+    if (db) {
+      await db.query(
+        `DELETE FROM google_oauth_states WHERE expires_at_ms < ?`,
+        [createdAtMs - OAUTH_STATE_RETENTION_MS]
+      );
+      await db.query(
+        `INSERT INTO google_oauth_states
+         (state_hash, company_id, user_id, nonce_hash, redirect_uri, expires_at_ms, consumed_at_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+        [
+          record.stateHash.toLowerCase(),
+          record.companyId.trim(),
+          record.userId.trim(),
+          record.nonceHash.toLowerCase(),
+          record.redirectUri.trim(),
+          expiresAtMs,
+          createdAtMs,
+        ]
+      );
+      return;
+    }
+  } catch (err: any) {
+    handleDbError('createGoogleOAuthStateRecord', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('createGoogleOAuthStateRecord');
+  for (const [key, entry] of inMemoryGoogleOAuthStates.entries()) {
+    if (entry.expires_at_ms <= createdAtMs) {
+      inMemoryGoogleOAuthStates.delete(key);
+    }
+  }
+  while (inMemoryGoogleOAuthStates.size >= MAX_IN_MEMORY_OAUTH_STATES) {
+    const oldest = inMemoryGoogleOAuthStates.keys().next().value;
+    if (!oldest) break;
+    inMemoryGoogleOAuthStates.delete(oldest);
+  }
+  inMemoryGoogleOAuthStates.set(record.stateHash.toLowerCase(), {
+    state_hash: record.stateHash.toLowerCase(),
+    company_id: record.companyId.trim(),
+    user_id: record.userId.trim(),
+    nonce_hash: record.nonceHash.toLowerCase(),
+    redirect_uri: record.redirectUri.trim(),
+    expires_at_ms: expiresAtMs,
+    consumed_at_ms: null,
+    created_at_ms: createdAtMs,
+  });
+}
+
+/**
+ * Atomically consumes a single-use Google OAuth state row by SHA-256 state hash.
+ * Returns null if missing, expired, or already consumed (replay blocked).
+ */
+export async function consumeGoogleOAuthStateRecord(
+  stateHash: string,
+  nowMs = Date.now()
+): Promise<DbGoogleOAuthState | null> {
+  if (!/^[a-f0-9]{64}$/i.test(stateHash)) return null;
+  const normalizedHash = stateHash.toLowerCase();
+  const safeNow = Math.floor(nowMs);
+
+  try {
+    const db = await getDbPool();
+    if (db) {
+      const connection = await db.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [rows]: any = await connection.query(
+          `SELECT state_hash, company_id, user_id, nonce_hash, redirect_uri, expires_at_ms, consumed_at_ms, created_at_ms
+           FROM google_oauth_states
+           WHERE state_hash = ?
+           LIMIT 1
+           FOR UPDATE`,
+          [normalizedHash]
+        );
+        if (!Array.isArray(rows) || rows.length === 0) {
+          await connection.commit();
+          return null;
+        }
+        const row = rows[0];
+        if (row.consumed_at_ms !== null && row.consumed_at_ms !== undefined) {
+          await connection.commit();
+          return null;
+        }
+        const expiresAtMs = Number(row.expires_at_ms);
+        const [updateRes]: any = await connection.query(
+          `UPDATE google_oauth_states
+           SET consumed_at_ms = ?
+           WHERE state_hash = ? AND consumed_at_ms IS NULL`,
+          [safeNow, normalizedHash]
+        );
+        await connection.commit();
+        if (!updateRes || Number(updateRes.affectedRows) !== 1) return null;
+        if (!Number.isFinite(expiresAtMs) || expiresAtMs <= safeNow) return null;
+
+        return {
+          state_hash: String(row.state_hash),
+          company_id: String(row.company_id),
+          user_id: String(row.user_id),
+          nonce_hash: String(row.nonce_hash),
+          redirect_uri: String(row.redirect_uri),
+          expires_at_ms: expiresAtMs,
+          consumed_at_ms: safeNow,
+          created_at_ms: Number(row.created_at_ms),
+        };
+      } catch (txErr) {
+        try { await connection.rollback(); } catch {}
+        throw txErr;
+      } finally {
+        connection.release();
+      }
+    }
+  } catch (err: any) {
+    handleDbError('consumeGoogleOAuthStateRecord', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('consumeGoogleOAuthStateRecord');
+  const entry = inMemoryGoogleOAuthStates.get(normalizedHash);
+  if (!entry) return null;
+  if (entry.consumed_at_ms !== null) return null;
+  entry.consumed_at_ms = safeNow;
+  if (entry.expires_at_ms <= safeNow) return null;
+  return { ...entry };
 }
 
 

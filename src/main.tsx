@@ -4,23 +4,36 @@ import App from './App.tsx';
 import './index.css';
 
 // Register WebMCP tools for in-browser agents (navigator.modelContext)
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !(window as any).__abga_webmcp_registered) {
+  const readJsonSafely = async (res: Response) => {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { raw: text };
+    }
+  };
+
   try {
     const modelContext = (navigator as any)?.modelContext || (window as any)?.modelContext;
     if (modelContext && typeof modelContext.registerTool === 'function') {
+      (window as any).__abga_webmcp_registered = true;
+
       modelContext.registerTool({
         name: 'get_business_growth_status',
-        description: 'Get current autonomous marketing, local SEO rankings, review status, and lead pipeline for Aaditech BGA.',
+        description: 'Fetch platform service health and readiness status for Aaditech BGA.',
         inputSchema: {
           type: 'object',
-          properties: {
-            companyId: { type: 'string', description: 'Optional company ID or slug' }
-          }
+          properties: {}
         },
         execute: async () => {
           try {
             const res = await fetch('/api/health');
-            return await res.json();
+            const data = await readJsonSafely(res);
+            if (!res.ok) {
+              return { success: false, status: res.status, error: data?.error || `HTTP ${res.status}` };
+            }
+            return data;
           } catch (err: any) {
             return { success: false, error: String(err?.message || err) };
           }
@@ -34,21 +47,33 @@ if (typeof window !== 'undefined') {
           type: 'object',
           properties: {
             keyword: { type: 'string', description: 'Target keyword' },
-            companyId: { type: 'string', description: 'Target company ID' }
+            companyId: { type: 'string', description: 'Target company ID' },
+            city: { type: 'string', description: 'Optional city override' }
           },
           required: ['keyword', 'companyId']
         },
         execute: async (args: any) => {
           try {
+            const companyId = typeof args?.companyId === 'string' ? args.companyId.trim() : '';
+            const keyword = typeof args?.keyword === 'string' ? args.keyword.trim() : '';
+            if (!companyId || !keyword) {
+              return { success: false, status: 400, error: 'companyId and keyword are required.' };
+            }
             const token = typeof localStorage !== 'undefined' ? localStorage.getItem('abga_auth_token') : null;
             const headers: Record<string, string> = { 'Content-Type': 'application/json' };
             if (token) headers['Authorization'] = `Bearer ${token}`;
-            const res = await fetch(`/api/companies/${encodeURIComponent(args.companyId)}/rank-radar/scan`, {
+            const payload: Record<string, string> = { keyword };
+            if (typeof args?.city === 'string' && args.city.trim()) payload.city = args.city.trim();
+            const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/rank-radar/scan`, {
               method: 'POST',
               headers,
-              body: JSON.stringify({ keyword: args.keyword })
+              body: JSON.stringify(payload)
             });
-            return await res.json();
+            const data = await readJsonSafely(res);
+            if (!res.ok) {
+              return { success: false, status: res.status, error: data?.error || `HTTP ${res.status}` };
+            }
+            return data;
           } catch (err: any) {
             return { success: false, error: String(err?.message || err) };
           }
@@ -57,26 +82,44 @@ if (typeof window !== 'undefined') {
 
       modelContext.registerTool({
         name: 'submit_lead_inquiry',
-        description: 'Submit a new business growth inquiry or qualified customer lead to Aaditech BGA.',
+        description: 'Submit a new business growth inquiry or qualified customer lead to Aaditech BGA via /api/public/leads.',
         inputSchema: {
           type: 'object',
           properties: {
             name: { type: 'string', description: 'Lead contact name' },
-            email: { type: 'string', description: 'Lead contact email' },
             phone: { type: 'string', description: 'Contact phone number' },
-            company: { type: 'string', description: 'Business name' },
-            public_form_token: { type: 'string', description: 'Workspace public form token for lead routing' }
+            email: { type: 'string', description: 'Lead contact email (optional)' },
+            company: { type: 'string', description: 'Business name (optional)' },
+            service: { type: 'string', description: 'Requested service (optional)' },
+            budget: { type: 'string', description: 'Estimated budget (optional)' },
+            source: { type: 'string', description: 'Acquisition channel (optional)' },
+            notes: { type: 'string', description: 'Inquiry details (optional)' },
+            publicFormToken: { type: 'string', description: 'Workspace public form token for lead routing' },
+            public_form_token: { type: 'string', description: 'Alias for publicFormToken' }
           },
-          required: ['name', 'phone', 'public_form_token']
+          required: ['name', 'phone']
         },
         execute: async (args: any) => {
           try {
+            if (!args || typeof args !== 'object') {
+              return { success: false, status: 400, error: 'Inquiry payload object is required.' };
+            }
+            const name = typeof args.name === 'string' ? args.name.trim() : '';
+            const phone = typeof args.phone === 'string' ? args.phone.trim() : '';
+            const formToken = args.publicFormToken || args.public_form_token || args.formToken || args.form_token || args.token || '';
+            if (!name || !phone || typeof formToken !== 'string' || !formToken.trim()) {
+              return { success: false, status: 400, error: 'name, phone, and publicFormToken are required.' };
+            }
             const res = await fetch('/api/public/leads', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(args)
+              body: JSON.stringify({ ...args, publicFormToken: formToken.trim() })
             });
-            return await res.json();
+            const data = await readJsonSafely(res);
+            if (!res.ok) {
+              return { success: false, status: res.status, error: data?.error || `HTTP ${res.status}` };
+            }
+            return data;
           } catch (err: any) {
             return { success: false, error: String(err?.message || err) };
           }

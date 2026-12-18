@@ -3649,11 +3649,12 @@ async function main() {
   console.log('\n--- 6. Canonical Table & Index Registry Verification ---');
 
   await runTest('CANONICAL_REQUIRED_TABLES includes durable provider watermark schema', async () => {
-    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 33);
+    assert.strictEqual(CANONICAL_REQUIRED_TABLES.length, 34);
     assert(CANONICAL_REQUIRED_TABLES.includes('whatsapp_service_windows'));
     assert(CANONICAL_REQUIRED_TABLES.includes('autonomous_whatsapp_dispatch_claims'));
     assert(CANONICAL_REQUIRED_TABLES.includes('whatsapp_delivery_receipts'));
     assert(CANONICAL_REQUIRED_TABLES.includes('external_ad_sync_watermarks'));
+    assert(CANONICAL_REQUIRED_TABLES.includes('google_oauth_states'));
     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations'));
     assert(CANONICAL_REQUIRED_TABLES.includes('schema_migrations_lock'));
     assert(CANONICAL_REQUIRED_TABLES.includes('system_settings'));

@@ -1,48 +1,20 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
-import { getCompanyIntegration, saveCompanyIntegration, type DbIntegration } from './db';
+import {
+  getCompanyIntegration,
+  saveCompanyIntegration,
+  createGoogleOAuthStateRecord,
+  consumeGoogleOAuthStateRecord,
+  type DbIntegration,
+} from './db';
 
 const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const GBP_OAUTH_SCOPE = 'https://www.googleapis.com/auth/business.manage';
 export const GBP_OAUTH_CALLBACK_PATH = '/api/google/oauth/callback';
 const OAUTH_NONCE_COOKIE = 'abga_gbp_oauth_nonce';
-const STATE_TTL_MS = 10 * 60 * 1000;
-const MAX_PENDING_STATES = 500;
+export const GOOGLE_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const REFRESH_SKEW_MS = 2 * 60 * 1000;
-
-interface PendingOAuthState {
-  companyId: string;
-  userId: string;
-  nonceHash: string;
-  createdAt: number;
-}
-
-declare global {
-  // eslint-disable-next-line no-var
-  var __abga_gbp_oauth_states: Map<string, PendingOAuthState> | undefined;
-}
-
-function getStateStore(): Map<string, PendingOAuthState> {
-  if (!global.__abga_gbp_oauth_states) {
-    global.__abga_gbp_oauth_states = new Map<string, PendingOAuthState>();
-  }
-  return global.__abga_gbp_oauth_states;
-}
-
-function pruneExpiredStates(store: Map<string, PendingOAuthState>): void {
-  const now = Date.now();
-  for (const [key, value] of store.entries()) {
-    if (now - value.createdAt > STATE_TTL_MS) {
-      store.delete(key);
-    }
-  }
-  while (store.size >= MAX_PENDING_STATES) {
-    const oldest = store.keys().next().value;
-    if (!oldest) break;
-    store.delete(oldest);
-  }
-}
 
 export function getGoogleOAuthClientConfig(): { clientId: string; clientSecret: string } | null {
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() || '';
@@ -67,7 +39,7 @@ export function getGoogleOAuthRedirectUri(): string {
   return `http://localhost:${port}${GBP_OAUTH_CALLBACK_PATH}`;
 }
 
-function sha256Hex(value: string): string {
+export function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
@@ -119,25 +91,33 @@ function appendSetCookie(res: Response, cookieValue: string): void {
   }
 }
 
-export function createGoogleOAuthAuthorizationUrl(
+export async function createGoogleOAuthAuthorizationUrl(
   req: Request,
   res: Response,
   params: { companyId: string; userId: string }
-): { url: string; redirectUri: string } | null {
+): Promise<{ url: string; redirectUri: string } | null> {
   const client = getGoogleOAuthClientConfig();
   if (!client) return null;
 
-  const redirectUri = getGoogleOAuthRedirectUri();
-  const state = crypto.randomBytes(24).toString('base64url');
-  const nonce = crypto.randomBytes(24).toString('base64url');
+  const companyId = typeof params?.companyId === 'string' ? params.companyId.trim() : '';
+  const userId = typeof params?.userId === 'string' ? params.userId.trim() : '';
+  if (!companyId || !userId) {
+    throw new Error('companyId and userId are required to initiate Google OAuth.');
+  }
 
-  const store = getStateStore();
-  pruneExpiredStates(store);
-  store.set(state, {
-    companyId: params.companyId,
-    userId: params.userId,
+  const redirectUri = getGoogleOAuthRedirectUri();
+  const state = crypto.randomBytes(32).toString('base64url');
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const nowMs = Date.now();
+
+  await createGoogleOAuthStateRecord({
+    stateHash: sha256Hex(state),
+    companyId,
+    userId,
     nonceHash: sha256Hex(nonce),
-    createdAt: Date.now(),
+    redirectUri,
+    expiresAtMs: nowMs + GOOGLE_OAUTH_STATE_TTL_MS,
+    createdAtMs: nowMs,
   });
 
   const secure = isSecureCookieContext(req, redirectUri);
@@ -146,7 +126,7 @@ export function createGoogleOAuthAuthorizationUrl(
     `${OAUTH_NONCE_COOKIE}=${encodeURIComponent(nonce)}`,
     'HttpOnly',
     `Path=${GBP_OAUTH_CALLBACK_PATH}`,
-    `Max-Age=${Math.floor(STATE_TTL_MS / 1000)}`,
+    `Max-Age=${Math.floor(GOOGLE_OAUTH_STATE_TTL_MS / 1000)}`,
     secure ? 'SameSite=None' : 'SameSite=Lax',
     ...(secure ? ['Secure'] : []),
   ];
@@ -165,11 +145,11 @@ export function createGoogleOAuthAuthorizationUrl(
   return { url: authUrl.toString(), redirectUri };
 }
 
-export function consumeGoogleOAuthState(
+export async function consumeGoogleOAuthState(
   req: Request,
   res: Response,
   state: string
-): { companyId: string; userId: string } | null {
+): Promise<{ companyId: string; userId: string } | null> {
   const redirectUri = getGoogleOAuthRedirectUri();
   const secure = isSecureCookieContext(req, redirectUri);
   const clearAttrs = [
@@ -182,20 +162,21 @@ export function consumeGoogleOAuthState(
   ];
   appendSetCookie(res, clearAttrs.join('; '));
 
-  if (!state || typeof state !== 'string') return null;
-  const store = getStateStore();
-  const entry = store.get(state);
-  store.delete(state);
-  if (!entry) return null;
-  if (Date.now() - entry.createdAt > STATE_TTL_MS) return null;
-
-  const cookies = parseCookieHeader(req.headers.cookie);
-  const nonce = cookies[OAUTH_NONCE_COOKIE];
-  if (!nonce || !constantTimeEqualHex(sha256Hex(nonce), entry.nonceHash)) {
+  if (!state || typeof state !== 'string' || state.length < 16 || state.length > 256 || !/^[A-Za-z0-9_-]+$/.test(state)) {
     return null;
   }
 
-  return { companyId: entry.companyId, userId: entry.userId };
+  const entry = await consumeGoogleOAuthStateRecord(sha256Hex(state), Date.now());
+  if (!entry) return null;
+  if (entry.redirect_uri !== redirectUri) return null;
+
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const nonce = cookies[OAUTH_NONCE_COOKIE];
+  if (!nonce || !constantTimeEqualHex(sha256Hex(nonce), entry.nonce_hash)) {
+    return null;
+  }
+
+  return { companyId: entry.company_id, userId: entry.user_id };
 }
 
 export async function exchangeGoogleOAuthCode(

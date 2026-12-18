@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 
@@ -206,4 +207,50 @@ export function requestAuditLogger(req: Request, res: Response, next: NextFuncti
   });
 
   next();
+}
+
+// ====================================================================
+// 4. Mandatory Scheduler Authorization (All Environments)
+// ====================================================================
+
+export interface SchedulerAuthInput {
+  headerSecret?: string | null;
+  expectedSecret?: string | null;
+  isPlatformAdmin?: boolean;
+}
+
+export interface SchedulerAuthResult {
+  authorized: boolean;
+  reason: 'CRON_SECRET' | 'PLATFORM_ADMIN' | 'UNAUTHORIZED';
+  status: 200 | 403;
+  error?: string;
+}
+
+/**
+ * Evaluates scheduler tick authorization unconditionally in every environment.
+ * Grants access only to a matching non-empty CRON_SECRET header (constant-time digest compare)
+ * or an authenticated platform administrator.
+ */
+export function evaluateSchedulerAuthorization(input: SchedulerAuthInput): SchedulerAuthResult {
+  const headerSecret = typeof input.headerSecret === 'string' ? input.headerSecret.trim() : '';
+  const expectedSecret = typeof input.expectedSecret === 'string' ? input.expectedSecret.trim() : '';
+
+  if (expectedSecret && headerSecret) {
+    const a = crypto.createHash('sha256').update(headerSecret, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(expectedSecret, 'utf8').digest();
+    if (crypto.timingSafeEqual(a, b)) {
+      return { authorized: true, reason: 'CRON_SECRET', status: 200 };
+    }
+  }
+
+  if (input.isPlatformAdmin === true) {
+    return { authorized: true, reason: 'PLATFORM_ADMIN', status: 200 };
+  }
+
+  return {
+    authorized: false,
+    reason: 'UNAUTHORIZED',
+    status: 403,
+    error: 'Unauthorized: Valid x-cron-secret header (CRON_SECRET) or platform_admin authorization required',
+  };
 }

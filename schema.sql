@@ -650,5 +650,22 @@ CREATE TABLE IF NOT EXISTS `schema_migrations_lock` (
   PRIMARY KEY (`lock_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- --------------------------------------------------------
+-- Table structure for `google_oauth_states`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `google_oauth_states` (
+  `state_hash` varchar(64) NOT NULL,
+  `company_id` varchar(64) NOT NULL,
+  `user_id` varchar(64) NOT NULL,
+  `nonce_hash` varchar(64) NOT NULL,
+  `redirect_uri` varchar(512) NOT NULL,
+  `expires_at_ms` bigint(20) unsigned NOT NULL,
+  `consumed_at_ms` bigint(20) unsigned DEFAULT NULL,
+  `created_at_ms` bigint(20) unsigned NOT NULL,
+  PRIMARY KEY (`state_hash`),
+  KEY `idx_gos_company_user` (`company_id`, `user_id`),
+  KEY `idx_gos_expires` (`expires_at_ms`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 COMMIT;
 SET FOREIGN_KEY_CHECKS=1;

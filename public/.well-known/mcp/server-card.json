@@ -53,7 +53,7 @@
     },
     {
       "name": "submit_lead_inquiry",
-      "description": "Submit a qualified customer lead or business inquiry to the CRM.",
+      "description": "Submit a qualified customer lead or business inquiry to the CRM via POST /api/public/leads.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -61,24 +61,44 @@
             "type": "string",
             "description": "Lead contact full name"
           },
-          "email": {
-            "type": "string",
-            "description": "Lead business email address"
-          },
           "phone": {
             "type": "string",
             "description": "Contact telephone number"
           },
+          "publicFormToken": {
+            "type": "string",
+            "description": "Workspace public form token for tenant-isolated lead routing"
+          },
+          "public_form_token": {
+            "type": "string",
+            "description": "Alias for publicFormToken"
+          },
+          "email": {
+            "type": "string",
+            "description": "Lead business email address (optional)"
+          },
+          "company": {
+            "type": "string",
+            "description": "Business name (optional)"
+          },
+          "service": {
+            "type": "string",
+            "description": "Requested service (optional)"
+          },
+          "budget": {
+            "type": "string",
+            "description": "Estimated budget (optional)"
+          },
           "source": {
             "type": "string",
-            "description": "Acquisition channel"
+            "description": "Acquisition channel (optional)"
           },
           "notes": {
             "type": "string",
-            "description": "Inquiry context or requested services"
+            "description": "Inquiry context or requested services (optional)"
           }
         },
-        "required": ["name", "email"]
+        "required": ["name", "phone", "publicFormToken"]
       }
     },
     {

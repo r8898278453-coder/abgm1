@@ -71,6 +71,7 @@ export const CANONICAL_REQUIRED_TABLES = [
   'autonomous_audit_logs',
   'system_settings',
   'job_queue',
+  'google_oauth_states',
 ];
 
 // Canonical List of Expected Critical Table Indexes
@@ -104,6 +105,7 @@ export const CANONICAL_EXPECTED_INDEXES: Record<string, string[]> = {
   schema_migrations_lock: ['PRIMARY'],
   system_settings: ['PRIMARY'],
   job_queue: ['PRIMARY', 'idx_jq_status_sched', 'idx_jq_company', 'uq_jq_company_idempotency'],
+  google_oauth_states: ['PRIMARY', 'idx_gos_company_user', 'idx_gos_expires'],
 };
 
 // Canonical index alias mapping (legacy schema.sql / runtime names vs canonical names)
@@ -138,6 +140,7 @@ export const CANONICAL_EXPECTED_CONSTRAINTS: Record<string, string[]> = {
   schema_migrations_lock: ['PRIMARY'],
   system_settings: ['PRIMARY'],
   job_queue: ['PRIMARY', 'uq_jq_company_idempotency'],
+  google_oauth_states: ['PRIMARY'],
 };
 
 // Canonical, runtime-independent SHA-256 checksums for each schema migration
@@ -159,6 +162,7 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '015_whatsapp_service_windows': crypto.createHash('sha256').update('015_whatsapp_service_windows:tenant-sender-recipient:inbound-lead:sticky-opt-out:v1').digest('hex'),
   '016_review_evidence_columns': crypto.createHash('sha256').update('016_review_evidence_columns:nullable-date:provider-id:retrieved-at:provenance:reply-status:v1').digest('hex'),
   '017_legacy_autonomous_actions_and_canonical_indexes': crypto.createHash('sha256').update('017_legacy_autonomous_actions_and_canonical_indexes:autonomous-cols:canonical-idx:v1').digest('hex'),
+  '018_google_oauth_states': crypto.createHash('sha256').update('018_google_oauth_states:state-hash-pk:company-user:nonce-hash:redirect-uri:epoch-ms:v1').digest('hex'),
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -1012,6 +1016,26 @@ export const MIGRATIONS: MigrationDefinition[] = [
           if (err?.code !== 'ER_DUP_KEYNAME' && err?.errno !== 1061) throw err;
         }
       }
+    },
+  },
+  {
+    name: '018_google_oauth_states',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['018_google_oauth_states'],
+    up: async (db) => {
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS google_oauth_states (
+          state_hash VARCHAR(64) PRIMARY KEY,
+          company_id VARCHAR(64) NOT NULL,
+          user_id VARCHAR(64) NOT NULL,
+          nonce_hash VARCHAR(64) NOT NULL,
+          redirect_uri VARCHAR(512) NOT NULL,
+          expires_at_ms BIGINT UNSIGNED NOT NULL,
+          consumed_at_ms BIGINT UNSIGNED DEFAULT NULL,
+          created_at_ms BIGINT UNSIGNED NOT NULL,
+          INDEX idx_gos_company_user (company_id, user_id),
+          INDEX idx_gos_expires (expires_at_ms)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
     },
   },
 ];

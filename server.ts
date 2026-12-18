@@ -135,8 +135,9 @@ import {
 import {
   runAutonomousCycle,
   executeAutonomousAction,
-  setGlobalEmergencyStop,
+  persistGlobalEmergencyStop,
   isGlobalEmergencyStopActive,
+  isGlobalEmergencyStopActiveAsync,
   hydrateGlobalEmergencyStopFromDb,
 } from './server/autonomousEngine';
 import {
@@ -226,6 +227,7 @@ import {
   corsMiddleware,
   securityHeadersMiddleware,
   requestAuditLogger,
+  evaluateSchedulerAuthorization,
 } from './server/security';
 import {
   registerSchema,
@@ -5003,8 +5005,8 @@ app.post(['/api/public/leads', '/api/public/lead'], leadsRateLimiter, async (req
       return;
     }
 
-    const { name, company, phone, email, service, budget, source, notes, form_token, formToken, publicFormToken, token } = req.body;
-    const providedToken = form_token || formToken || publicFormToken || token;
+    const { name, company, phone, email, service, budget, source, notes, form_token, formToken, publicFormToken, public_form_token, token } = req.body;
+    const providedToken = form_token || formToken || publicFormToken || public_form_token || token;
 
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 128 ||
         typeof phone !== 'string' || !phone.trim() || phone.trim().length > 64) {
@@ -6273,7 +6275,7 @@ app.get('/api/google/oauth/url', async (req, res) => {
       });
       return;
     }
-    const generated = createGoogleOAuthAuthorizationUrl(req, res, { companyId, userId: user.id });
+    const generated = await createGoogleOAuthAuthorizationUrl(req, res, { companyId, userId: user.id });
     if (!generated) {
       res.status(503).json({ success: false, error: 'Unable to build Google authorization URL.' });
       return;
@@ -6292,12 +6294,12 @@ app.get([GBP_OAUTH_CALLBACK_PATH, `${GBP_OAUTH_CALLBACK_PATH}/`], async (req, re
     const code = typeof req.query.code === 'string' ? req.query.code : '';
 
     if (oauthError) {
-      consumeGoogleOAuthState(req, res, state);
+      await consumeGoogleOAuthState(req, res, state);
       res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: `Google denied authorization (${oauthError}).` }));
       return;
     }
 
-    const session = consumeGoogleOAuthState(req, res, state);
+    const session = await consumeGoogleOAuthState(req, res, state);
     if (!session || !code) {
       res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: 'Invalid or expired authorization session. Please retry from Integrations.' }));
       return;
@@ -6307,7 +6309,13 @@ app.get([GBP_OAUTH_CALLBACK_PATH, `${GBP_OAUTH_CALLBACK_PATH}/`], async (req, re
       findUserById(session.userId),
       getCompanyById(session.companyId),
     ]);
-    if (!user || !company || (company.user_id !== user.id && !user.is_platform_admin)) {
+    if (
+      !user ||
+      !company ||
+      user.id !== session.userId ||
+      company.id !== session.companyId ||
+      (company.user_id !== user.id && !user.is_platform_admin)
+    ) {
       res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: 'Workspace authorization could not be verified.' }));
       return;
     }
@@ -6370,13 +6378,14 @@ app.get('/api/autonomous/status', async (req, res) => {
     const holidayPaused = holidayPauseState(await getCompanyDataPayload(companyId));
     if (holidayPaused === null) { res.status(503).json({ success: false, error: 'Holiday policy unavailable' }); return; }
 
+    const globalStopped = await isGlobalEmergencyStopActiveAsync();
     res.json({
       success: true,
       companyId,
       autopilotEnabled: Boolean(company.autopilot_enabled),
-      globalEmergencyStop: isGlobalEmergencyStopActive(),
+      globalEmergencyStop: globalStopped,
       holidayPaused,
-      activeKillSwitch: isGlobalEmergencyStopActive() || !company.autopilot_enabled || holidayPaused,
+      activeKillSwitch: globalStopped || !company.autopilot_enabled || holidayPaused,
       totalRecommendations: recommendations.length,
       totalActions: actions.length,
       pendingApprovals,
@@ -6412,7 +6421,7 @@ app.post('/api/autonomous/kill-switch', async (req, res) => {
         res.status(403).json({ success: false, error: 'Only platform administrators can trigger global emergency stop.' });
         return;
       }
-      const confirmed = setGlobalEmergencyStop(emergencyStop);
+      const confirmed = await persistGlobalEmergencyStop(emergencyStop);
       if (confirmed !== emergencyStop) throw new Error('Emergency stop state was not confirmed.');
       res.json({ success: true, globalEmergencyStop: confirmed });
       return;
@@ -6432,7 +6441,7 @@ app.post('/api/autonomous/kill-switch', async (req, res) => {
       res.status(409).json({ success: false, error: 'Autopilot state changed concurrently. Refresh before retrying.' });
       return;
     }
-    res.json({ success: true, autopilotEnabled: confirmed, globalEmergencyStop: isGlobalEmergencyStopActive() });
+    res.json({ success: true, autopilotEnabled: confirmed, globalEmergencyStop: await isGlobalEmergencyStopActiveAsync() });
   } catch (err: any) {
     res.status(err?.status || 500).json({ success: false, error: err?.message || 'Switch update failed.' });
   }
@@ -7029,16 +7038,17 @@ app.post(['/api/scheduler/tick', '/api/cron/tick'], async (req, res) => {
     const headerSecret = typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'].trim() : '';
     const expectedSecret = process.env.CRON_SECRET?.trim() || '';
 
-    // Require valid x-cron-secret header (CRON_SECRET only) OR authenticated platform_admin
-    if (isProductionEnvironment() || expectedSecret) {
-      const user = await getAuthUserFromRequest(req);
-      const isAuthorizedSecret = Boolean(expectedSecret && headerSecret && timingSafeEqualString(headerSecret, expectedSecret));
-      const isAuthorizedAdmin = Boolean(user && user.is_platform_admin);
+    // Mandatory authorization in EVERY environment: valid CRON_SECRET header OR authenticated platform_admin.
+    const user = await getAuthUserFromRequest(req);
+    const authDecision = evaluateSchedulerAuthorization({
+      headerSecret,
+      expectedSecret,
+      isPlatformAdmin: Boolean(user && user.is_platform_admin),
+    });
 
-      if (!isAuthorizedSecret && !isAuthorizedAdmin) {
-        res.status(403).json({ success: false, error: 'Unauthorized: Valid x-cron-secret header (CRON_SECRET) or platform_admin authorization required' });
-        return;
-      }
+    if (!authDecision.authorized) {
+      res.status(authDecision.status).json({ success: false, error: authDecision.error });
+      return;
     }
 
     const result = await runSchedulerTick();
@@ -7361,17 +7371,22 @@ Aaditech BGA (bga.aaditechs.in) is an autonomous growth engine combining local S
         },
         {
           "name": "submit_lead_inquiry",
-          "description": "Submit a qualified customer lead or business inquiry to the CRM.",
+          "description": "Submit a qualified customer lead or business inquiry to the CRM via POST /api/public/leads.",
           "inputSchema": {
             "type": "object",
             "properties": {
               "name": { "type": "string", "description": "Lead contact full name" },
-              "email": { "type": "string", "description": "Lead business email address" },
               "phone": { "type": "string", "description": "Contact telephone number" },
-              "source": { "type": "string", "description": "Acquisition channel" },
-              "notes": { "type": "string", "description": "Inquiry context or requested services" }
+              "publicFormToken": { "type": "string", "description": "Workspace public form token for tenant-isolated lead routing" },
+              "public_form_token": { "type": "string", "description": "Alias for publicFormToken" },
+              "email": { "type": "string", "description": "Lead business email address (optional)" },
+              "company": { "type": "string", "description": "Business name (optional)" },
+              "service": { "type": "string", "description": "Requested service (optional)" },
+              "budget": { "type": "string", "description": "Estimated budget (optional)" },
+              "source": { "type": "string", "description": "Acquisition channel (optional)" },
+              "notes": { "type": "string", "description": "Inquiry context or requested services (optional)" }
             },
-            "required": ["name", "email"]
+            "required": ["name", "phone", "publicFormToken"]
           }
         },
         {
@@ -7604,7 +7619,11 @@ Aaditech BGA (bga.aaditechs.in) is an autonomous growth engine combining local S
       });
     }
 
-    await hydrateGlobalEmergencyStopFromDb().catch(() => {});
+    try {
+      await hydrateGlobalEmergencyStopFromDb();
+    } catch (estopErr: any) {
+      console.error('[Server] Emergency stop hydration failed; autonomous execution remains paused (fail-closed):', estopErr?.message);
+    }
 
     const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`Server running on http://localhost:${PORT}`);

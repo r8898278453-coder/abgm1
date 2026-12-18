@@ -12,7 +12,7 @@ import {
   getCompanyIntegration,
 } from './db';
 import { executePublishingJob } from './publishingEngine';
-import { isGlobalEmergencyStopActive, runAutonomousCycle } from './autonomousEngine';
+import { isGlobalEmergencyStopActive, isGlobalEmergencyStopActiveAsync, runAutonomousCycle } from './autonomousEngine';
 
 function getDashboardUrl(): string {
   const configured = process.env.APP_URL?.trim();
@@ -137,7 +137,7 @@ export async function runAutoPublishJob(): Promise<{
   schedulerStatus.lastPublishRun = timestamp;
   console.log(`[Scheduler:AutoPublish] [${timestamp}] Checking scheduled content posts...`);
 
-  if (isGlobalEmergencyStopActive()) {
+  if (await isGlobalEmergencyStopActiveAsync()) {
     console.warn('[Scheduler:AutoPublish] Auto-publishing skipped: Global Emergency Kill Switch is ACTIVE.');
     return {
       processed: 0,
@@ -243,7 +243,7 @@ export async function runDailyDigestJob(): Promise<{
   schedulerStatus.lastDailyDigestRun = timestamp;
   console.log(`[Scheduler:DailyDigest] [${timestamp}] Generating morning business digests...`);
 
-  if (isGlobalEmergencyStopActive()) {
+  if (await isGlobalEmergencyStopActiveAsync()) {
     console.warn('[Scheduler:DailyDigest] Skipped: Global Emergency Kill Switch is ACTIVE.');
     return { companiesProcessed: 0, digestsSent: 0 };
   }
@@ -372,7 +372,7 @@ export async function runHourlyReviewReminderJob(): Promise<{
   schedulerStatus.lastHourlyReminderRun = timestamp;
   console.log(`[Scheduler:HourlyReviewReminder] [${timestamp}] Checking unanswered reviews older than 24h...`);
 
-  if (isGlobalEmergencyStopActive()) {
+  if (await isGlobalEmergencyStopActiveAsync()) {
     console.warn('[Scheduler:HourlyReviewReminder] Skipped: Global Emergency Kill Switch is ACTIVE.');
     return { companiesChecked: 0, remindersSent: 0, totalPendingReviews: 0 };
   }
@@ -607,6 +607,21 @@ export async function runSchedulerTick(): Promise<{
   queue: QueueTickSummary;
 }> {
   const timestamp = new Date().toISOString();
+  if (await isGlobalEmergencyStopActiveAsync()) {
+    console.warn('[Scheduler:Tick] Skipped: Global Emergency Kill Switch is ACTIVE.');
+    return {
+      timestamp,
+      autoPublish: { processed: 0, publishedCount: 0, publishedPosts: [] },
+      queue: {
+        workerId: `scheduler_${process.pid}`,
+        processedCount: 0,
+        succeededCount: 0,
+        failedCount: 0,
+        jobs: [],
+        timestamp,
+      },
+    };
+  }
   // 1. Process due jobs in persistent job queue
   const queueResult = await tickJobQueue(`scheduler_${process.pid}`);
 
