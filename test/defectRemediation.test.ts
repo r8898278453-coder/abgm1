@@ -48,6 +48,8 @@ import {
   validateStagingDatabaseConfig,
   verifyConnectedDatabaseIdentity,
   validateStagingDatabaseTarget,
+  assertLeastPrivilegeGrants,
+  readOriginalEmergencyStopSettingSafely,
 } from '../server/scripts/stagingAcceptance';
 import {
   MIGRATIONS,
@@ -741,51 +743,195 @@ async function runTests() {
   console.log('  ✅ Reconciliation matcher passed.');
 
   // ------------------------------------------------------------------
-  // 7. DEF-003: Staging database isolation guard negative tests
+  // 7. DEF-003 & DEF-008: Staging database isolation, @@hostname, least-privilege & fresh-DB guard
   // ------------------------------------------------------------------
-  console.log('DEF-003: Testing staging database isolation guard against unsafe targets...');
+  console.log('DEF-003 & DEF-008: Testing staging database isolation, @@hostname, least-privilege grants & fresh-DB guard...');
   const validStgEnv = {
     STAGING_ACCEPTANCE_ALLOWED: 'true',
     NODE_ENV: 'test',
     STAGING_DB_ALLOWLIST: 'abgm_staging_test,abgm_ci_disposable',
     STAGING_EXPECTED_DB_NAME: 'abgm_staging_test',
     STAGING_ALLOWED_DB_HOSTS: '127.0.0.1,localhost',
+    STAGING_ALLOWED_SERVER_HOSTS: 'ci-mysql,stg-mysql-01',
     STAGING_EXPECTED_DB_USER: 'stg_runner',
     DB_HOST: '127.0.0.1',
     DB_NAME: 'abgm_staging_test',
     DB_USER: 'stg_runner',
   };
-  assert.strictEqual(validateStagingDatabaseConfig(validStgEnv).expectedDbName, 'abgm_staging_test');
-  assert.strictEqual(
-    verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'stg_runner@%' }, validStgEnv).dbName,
-    'abgm_staging_test'
+  const parsedCfg = validateStagingDatabaseConfig(validStgEnv);
+  assert.strictEqual(parsedCfg.expectedDbName, 'abgm_staging_test');
+  assert.strictEqual(parsedCfg.configuredHost, '127.0.0.1');
+  assert.strictEqual(parsedCfg.expectedDbUser, 'stg_runner');
+
+  const verifiedIdentity = verifyConnectedDatabaseIdentity(
+    { dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'stg_runner@%' },
+    validStgEnv
   );
+  assert.strictEqual(verifiedIdentity.dbName, 'abgm_staging_test');
+  assert.strictEqual(verifiedIdentity.configuredHost, '127.0.0.1');
+  assert.strictEqual(verifiedIdentity.serverHost, 'ci-mysql');
+
   // Negative checks: every unsafe target must throw BEFORE any migration or write runs
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_ACCEPTANCE_ALLOWED: 'false' }), /REFUSED/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, NODE_ENV: 'production' }), /production/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, IS_PRODUCTION: 'true' }), /production/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_DB_ALLOWLIST: '' }), /ALLOWLIST/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_ALLOWED_DB_HOSTS: '' }), /ALLOWED_DB_HOSTS/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_ALLOWED_SERVER_HOSTS: '' }), /STAGING_ALLOWED_SERVER_HOSTS/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, DB_HOST: 'prod.db.example.com' }), /STAGING_ALLOWED_DB_HOSTS/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_EXPECTED_DB_NAME: 'other_db' }), /ALLOWLIST/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_DB_ALLOWLIST: 'abgm_prod', STAGING_EXPECTED_DB_NAME: 'abgm_prod', DB_NAME: 'abgm_prod' }), /forbidden/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_DB_ALLOWLIST: 'mysql', STAGING_EXPECTED_DB_NAME: 'mysql', DB_NAME: 'mysql' }), /forbidden/);
   assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, PROD_DB_NAME: 'abgm_staging_test' }), /PROD_DB_NAME/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, STAGING_EXPECTED_DB_USER: '' }), /STAGING_EXPECTED_DB_USER is required/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, DB_USER: '' }), /Configured DB user is missing/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, DB_USER: 'different_user' }), /does not match STAGING_EXPECTED_DB_USER/);
+  assert.throws(() => validateStagingDatabaseConfig({ ...validStgEnv, PROD_DB_USER: 'stg_runner' }), /PROD_DB_USER/);
+  // Root user must ALWAYS be rejected with NO bypass env var accepted
+  assert.throws(
+    () =>
+      validateStagingDatabaseConfig({
+        ...validStgEnv,
+        STAGING_EXPECTED_DB_USER: 'root',
+        DB_USER: 'root',
+        ...({ STAGING_ALLOW_ROOT_USER: 'true' } as any),
+      }),
+    /forbidden/
+  );
+  assert.throws(
+    () =>
+      verifyConnectedDatabaseIdentity(
+        { dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'root@localhost' },
+        { ...validStgEnv, ...({ STAGING_ALLOW_ROOT_USER: 'true' } as any) }
+      ),
+    /forbidden/
+  );
+  assert.throws(
+    () => verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'mysql.sys@localhost' }, validStgEnv),
+    /forbidden/
+  );
+  // Mismatched DB name, NULL DB name, mismatched @@hostname (e.g. tunneled prod server), NULL @@hostname, mismatched user
   assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'wrong_actual_db', serverHost: 'ci-mysql', currentUser: 'stg_runner@%' }, validStgEnv), /does not match/);
   assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: null, serverHost: 'ci-mysql', currentUser: 'stg_runner@%' }, validStgEnv), /NULL/);
-  assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'root@localhost' }, { ...validStgEnv, STAGING_EXPECTED_DB_USER: undefined }), /Root MySQL/);
+  assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'prod-mysql-primary', currentUser: 'stg_runner@%' }, validStgEnv), /@@hostname/);
+  assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: null, currentUser: 'stg_runner@%' }, validStgEnv), /@@hostname/);
   assert.throws(() => verifyConnectedDatabaseIdentity({ dbName: 'abgm_staging_test', serverHost: 'ci-mysql', currentUser: 'other_user@%' }, validStgEnv), /STAGING_EXPECTED_DB_USER/);
+
+  // Least-privilege grant verification (positive & negative)
+  assert.doesNotThrow(() =>
+    assertLeastPrivilegeGrants(
+      [
+        "GRANT USAGE ON *.* TO `stg_runner`@`%`",
+        "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES ON `abgm\\_staging\\_test`.* TO `stg_runner`@`%`",
+      ],
+      'abgm_staging_test'
+    )
+  );
+  assert.throws(() => assertLeastPrivilegeGrants([], 'abgm_staging_test'), /no grant rows/);
+  assert.throws(
+    () => assertLeastPrivilegeGrants(["GRANT ALL PRIVILEGES ON *.* TO `stg_runner`@`%`"], 'abgm_staging_test'),
+    /excessive global privileges/
+  );
+  assert.throws(
+    () => assertLeastPrivilegeGrants(["GRANT SUPER ON *.* TO `stg_runner`@`%`"], 'abgm_staging_test'),
+    /excessive global privileges/
+  );
+  assert.throws(
+    () =>
+      assertLeastPrivilegeGrants(
+        ["GRANT USAGE ON *.* TO `stg_runner`@`%`", "GRANT SELECT ON `abgm_prod`.* TO `stg_runner`@`%`"],
+        'abgm_staging_test'
+      ),
+    /non-target database/
+  );
+  assert.throws(
+    () =>
+      assertLeastPrivilegeGrants(
+        ["GRANT SELECT ON `abgm\\_staging\\_test`.* TO `stg_runner`@`%` WITH GRANT OPTION"],
+        'abgm_staging_test'
+      ),
+    /WITH GRANT OPTION/
+  );
+  assert.throws(
+    () => assertLeastPrivilegeGrants(["GRANT SELECT ON `abgm%`.* TO `stg_runner`@`%`"], 'abgm_staging_test'),
+    /non-target database/
+  );
+
+  // Mock pool: identity mismatch stops after 1 read-only query; broad grants stop before any write; least-privilege passes
   let mockPoolQueries = 0;
   const unsafeMockPool = {
     query: async (sql: string) => {
       mockPoolQueries += 1;
       assert.ok(sql.includes('SELECT DATABASE()'), 'Guard must only inspect identity, never write');
-      return [[{ db_name: 'unexpected_prod_db', server_host: 'h1', current_user_name: 'stg_runner@%' }]];
+      return [[{ db_name: 'unexpected_prod_db', server_host: 'ci-mysql', current_user_name: 'stg_runner@%' }]];
     },
   } as any;
   await assert.rejects(() => validateStagingDatabaseTarget(unsafeMockPool, validStgEnv), /does not match/);
   assert.strictEqual(mockPoolQueries, 1);
-  console.log('  ✅ DEF-003 Passed: All unsafe staging database targets rejected prior to any migration or write.');
+
+  const broadGrantPool = {
+    query: async (sql: string) => {
+      if (sql.includes('SELECT DATABASE()')) {
+        return [[{ db_name: 'abgm_staging_test', server_host: 'ci-mysql', current_user_name: 'stg_runner@%' }]];
+      }
+      if (sql.includes('SHOW GRANTS')) {
+        return [[{ grant: "GRANT ALL PRIVILEGES ON *.* TO `stg_runner`@`%`" }]];
+      }
+      throw new Error(`Unexpected write/query before grant verification: ${sql}`);
+    },
+  } as any;
+  await assert.rejects(() => validateStagingDatabaseTarget(broadGrantPool, validStgEnv), /excessive global privileges/);
+
+  let validPoolQueries = 0;
+  const validMockPool = {
+    query: async (sql: string) => {
+      validPoolQueries += 1;
+      if (sql.includes('SELECT DATABASE()')) {
+        return [[{ db_name: 'abgm_staging_test', server_host: 'stg-mysql-01', current_user_name: 'stg_runner@10.0.%' }]];
+      }
+      if (sql.includes('SHOW GRANTS')) {
+        return [
+          [
+            { g: "GRANT USAGE ON *.* TO `stg_runner`@`10.0.%`" },
+            { g: "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES ON `abgm\\_staging\\_test`.* TO `stg_runner`@`10.0.%`" },
+          ],
+        ];
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  } as any;
+  const okTarget = await validateStagingDatabaseTarget(validMockPool, validStgEnv);
+  assert.strictEqual(okTarget.serverHost, 'stg-mysql-01');
+  assert.strictEqual(okTarget.configuredHost, '127.0.0.1');
+  assert.strictEqual(validPoolQueries, 2);
+
+  // Fresh empty DB: missing system_settings table (ER_NO_SUCH_TABLE / errno 1146) must NOT fail initial snapshot;
+  // real connectivity/auth errors must still throw (fail closed).
+  const freshSnap = await readOriginalEmergencyStopSettingSafely(async () => {
+    const err: any = new Error("Table 'abgm_staging_test.system_settings' doesn't exist");
+    err.code = 'ER_NO_SUCH_TABLE';
+    err.errno = 1146;
+    throw err;
+  });
+  assert.deepStrictEqual(freshSnap, { present: false, value: null, tableExisted: false });
+
+  const absentRowSnap = await readOriginalEmergencyStopSettingSafely(async () => null);
+  assert.deepStrictEqual(absentRowSnap, { present: false, value: null, tableExisted: true });
+
+  const stoppedRowSnap = await readOriginalEmergencyStopSettingSafely(async () => '{"globalEmergencyStop":true}');
+  assert.deepStrictEqual(stoppedRowSnap, { present: true, value: '{"globalEmergencyStop":true}', tableExisted: true });
+
+  await assert.rejects(
+    () =>
+      readOriginalEmergencyStopSettingSafely(async () => {
+        const err: any = new Error('Access denied for user');
+        err.code = 'ER_ACCESS_DENIED_ERROR';
+        err.errno = 1045;
+        throw err;
+      }),
+    /Access denied/
+  );
+  console.log('  ✅ DEF-003 & DEF-008 Passed: @@hostname identity, required non-root user, least-privilege grants & fresh-DB missing-table handling verified.');
 
   // ------------------------------------------------------------------
   // 8. DEF-005: Complete emergency stop cleanup (absent & stopped states)

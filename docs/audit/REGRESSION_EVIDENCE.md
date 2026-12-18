@@ -1,7 +1,7 @@
 # ABGM Regression & Verification Evidence
 
-Verified GitHub `main` baseline commit (push-triggered CI green): `804d97c9d6517a8e7a2ae346f5cd269110c9942f`  
-Turn 3 execution date: `2026-12-18` (UTC window `23:18:05Z` – `23:20:35Z`, Node `v22.24.0`, npm `10.9.9`).
+Verified GitHub `main` baseline commit (push-triggered CI green): `e66ad08c3cf57f1b14f07c504ff41ee26d3987e2` (CI run: https://github.com/r8898278453-coder/abgm1/actions/runs/50409766606, SUCCESS)  
+Turn 5 execution date: `2026-12-18` (CODE FREEZE — full 33-suite regression verification, Node `v22.24.0`, npm `10.9.9`).
 
 ## Turn 3 Commands, Timestamps & Exact Exit Codes
 
@@ -15,6 +15,23 @@ Turn 3 execution date: `2026-12-18` (UTC window `23:18:05Z` – `23:20:35Z`, Nod
 | `npm test` (run 1) | `2026-12-18T23:18:53Z`–`23:19:26Z` | `1` | 32 suites + DEF-001/002/RISK-001/002 passed; caught stale string assertion `serverTs.includes('evaluateSchedulerAuthorization(')` after moving shared handler into `server/scheduler.ts`. Fixed assertion. |
 | `npx tsx test/defectRemediation.test.ts` | `2026-12-18T23:19:40Z`–`23:19:43Z` | `0` | Passed all DEF-001, DEF-002, RISK-001..003, Reconciliation, DEF-003, DEF-005, DEF-006, and DEF-007 checks. |
 | `npm test` (final 33 suites) | `2026-12-18T23:19:50Z`–`23:20:35Z` | `0` | All 33 regression suites passed after test assertion fix. |
+
+## Turn 4 Targeted Commands (DEF-008 — NOT Real MySQL)
+
+| Command | Timestamp (UTC) | Exit Code | Result |
+| :--- | :--- | :--- | :--- |
+| `npx tsx test/defectRemediation.test.ts` | `2026-12-18T23:29:39Z`–`23:29:43Z` | `0` | PASS: DEF-001, DEF-002, RISK-001..003, Reconciliation, DEF-003, **DEF-008** (`@@hostname`, required non-root user, least-privilege grants, fresh-DB missing-table handling), DEF-005, DEF-006, and DEF-007. |
+| `compile_applet` & `lint_applet` (`tsc --noEmit`) | `2026-12-18` (Turn 4 final check) | `0` | Build and TypeScript check passed after DEF-008 edits. |
+
+## Turn 5 Code Freeze — Complete Regression Suite (NOT Real MySQL)
+
+| Command | Timestamp (UTC) | Exit Code | Result |
+| :--- | :--- | :--- | :--- |
+| `npm test` (all 33 suites) | `2026-12-18T23:34:38Z`–`23:35:12Z` | `0` | All 33 configured regression suites passed on final frozen DEF-008 code (including `googleReviewReadback`, `reviewDispatchReservation`, `hostingerDatabaseMigration`, `e2eUserJourneyAudit`, `agentHttpProtocols`, `agentReadiness`, and `defectRemediation` covering `DEF-001`..`DEF-008` & `RISK-001`..`RISK-003`). |
+| `compile_applet` & `lint_applet` (`tsc --noEmit`) | `2026-12-18` (Turn 5 final check) | `0` (verified in tool output) | Final code-freeze build and TypeScript check. |
+
+## Behavioral Coverage Added in Turn 4 (Unit / Mock Pool — NOT Real MySQL)
+- **DEF-008:** Verified `STAGING_ALLOWED_SERVER_HOSTS` checks actual `@@hostname` separately from `STAGING_ALLOWED_DB_HOSTS` (configured connection host); verified `STAGING_EXPECTED_DB_USER` is mandatory and matches configured `DB_USER`/URL user and `CURRENT_USER()` without `PROD_DB_USER` collision; verified `root` and `mysql.sys` are always rejected even when `STAGING_ALLOW_ROOT_USER=true` is passed; verified `assertLeastPrivilegeGrants()` allows database-scoped grants + `USAGE ON *.*` while rejecting empty grants, global privileges, `WITH GRANT OPTION`, cross-database grants, and wildcard DB scopes; verified `readOriginalEmergencyStopSettingSafely()` handles `ER_NO_SUCH_TABLE` (errno `1146`) on fresh DBs while re-throwing `ER_ACCESS_DENIED_ERROR` (errno `1045`).
 
 ## Behavioral Coverage Added in Turn 3 (Mock/In-Memory vs Real HTTP)
 - **DEF-003 (Unit / Mock Pool — NOT real MySQL):** Verified `validateStagingDatabaseConfig`, `verifyConnectedDatabaseIdentity`, and `validateStagingDatabaseTarget` reject missing `STAGING_ACCEPTANCE_ALLOWED`, `NODE_ENV=production`, `IS_PRODUCTION=true`, empty allowlists, disallowed hosts, mismatched `STAGING_EXPECTED_DB_NAME`, forbidden/prod DB names (`abgm_prod`, `mysql`), `PROD_DB_NAME` collisions, `NULL` `SELECT DATABASE()`, disallowed `root` user, and mismatched `CURRENT_USER()` — strictly before any migration or write query executes.

@@ -2,8 +2,45 @@
 
 Original baseline commit: `d1c222ade6e28920e6bd402c1c362223485ef519`  
 Turn 1 GitHub `main` HEAD: `bd1548157730a4dfaeedae02eadf067323583e2f`  
-Verified GitHub `main` HEAD (push-triggered CI green): `804d97c9d6517a8e7a2ae346f5cd269110c9942f`  
-Updated: `2026-12-18T23:20:00Z`
+Verified GitHub `main` HEAD (push-triggered CI green): `e66ad08c3cf57f1b14f07c504ff41ee26d3987e2` (CI run: https://github.com/r8898278453-coder/abgm1/actions/runs/50409766606, SUCCESS)  
+Previous verified `main` HEADs: `804d97c9d6517a8e7a2ae346f5cd269110c9942f`, `bd1548157730a4dfaeedae02eadf067323583e2f`  
+Updated: `2026-12-18T23:35:12Z`  
+Status: **CODE FREEZE ACTIVE** (feature development and refactoring halted until isolated staging acceptance completes)
+
+## Turn 5 — Code Freeze & Staging Transition
+1. **Consolidated Staging Environment Template (`.env.example`, `docs/audit/STAGING_ACCEPTANCE.md`)**
+   - Extended existing `.env.example` (no duplicate file) with credential-free `STOREFRONT_ROOT_DOMAIN`, `EMERGENCY_STOP_RUNTIME_DIR`, `STAGING_ACCEPTANCE_ALLOWED`, `STAGING_DB_ALLOWLIST`, `STAGING_EXPECTED_DB_NAME`, `STAGING_ALLOWED_DB_HOSTS`, `STAGING_ALLOWED_SERVER_HOSTS`, `STAGING_EXPECTED_DB_USER`, `PROD_DB_NAME`, `PROD_DB_USER`, and `PRODUCTION_DATABASE_URL` placeholders.
+   - Added copy-ready staging deployment configuration & credential-free `.env` template inside `docs/audit/STAGING_ACCEPTANCE.md`.
+2. **Complete Regression Suite Executed**
+   - Ran full `npm test` (all 33 suites) on the final frozen code (`2026-12-18T23:34:38Z`–`23:35:12Z`, exit `0`).
+3. **GitHub Synchronization Note**
+   - Container checkout has no `.git` directory; GitHub `main` remains at `e66ad08c3cf57f1b14f07c504ff41ee26d3987e2` (CI run `50409766606`, `SUCCESS`) until synced via the AI Studio GitHub panel. Once pushed, verify the resulting successor SHA and green GitHub CI run.
+
+## Turn 5 Changed Files (on top of Turn 4 DEF-008)
+- `.env.example`
+- `docs/audit/DEFECT_REGISTER.md`
+- `docs/audit/REMEDIATION_PROGRESS.md`
+- `docs/audit/REGRESSION_EVIDENCE.md`
+- `docs/audit/STAGING_ACCEPTANCE.md`
+
+## Turn 4 Completed Work — DEF-008 Final Database Safety Correction & Staging Spec
+1. **DEF-008 — Server Identity, Least-Privilege User & Fresh-DB Guard (`server/scripts/stagingAcceptance.ts`, `test/defectRemediation.test.ts`)**
+   - Required `STAGING_ALLOWED_SERVER_HOSTS` to validate actual `@@hostname` separately from `STAGING_ALLOWED_DB_HOSTS` (configured connection hostname).
+   - Made `STAGING_EXPECTED_DB_USER` mandatory across configured `DB_USER`/URL username and `CURRENT_USER()`, and rejected collisions with `PROD_DB_USER`.
+   - Removed `STAGING_ALLOW_ROOT_USER` bypass completely and blocked `root` and built-in MySQL system accounts unconditionally.
+   - Added `assertLeastPrivilegeGrants()` executing `SHOW GRANTS FOR CURRENT_USER()` before any migration or write: rejects empty grants, global privileges other than `USAGE`, `WITH GRANT OPTION`, cross-database grants, and wildcard DB patterns.
+   - Added `isMissingTableError()` and `readOriginalEmergencyStopSettingSafely()` so fresh empty databases tolerate absent `system_settings` (`ER_NO_SUCH_TABLE` / errno `1146`) before schema creation while re-throwing all real DB/auth/network errors. Cleanup likewise tolerates `ER_NO_SUCH_TABLE` only if the table did not exist prior to the run.
+   - Added positive and negative regression tests in `test/defectRemediation.test.ts` (`2026-12-18T23:29:39Z`–`23:29:43Z`, exit `0`).
+2. **Staging Environment Requirements (`docs/audit/STAGING_ACCEPTANCE.md`)**
+   - Consolidated exact non-production infrastructure requirements (isolated staging app, fresh DB, pre-`018` upgrade DB, dedicated least-privilege users, independent runtime dirs, staging-only Google OAuth credentials/callbacks, staging-only `CRON_SECRET`, and disabled external publishing/outreach by default).
+
+## Turn 4 Changed Files
+- `server/scripts/stagingAcceptance.ts`
+- `test/defectRemediation.test.ts`
+- `docs/audit/DEFECT_REGISTER.md`
+- `docs/audit/REMEDIATION_PROGRESS.md`
+- `docs/audit/REGRESSION_EVIDENCE.md`
+- `docs/audit/STAGING_ACCEPTANCE.md`
 
 ## Turn 3 Completed Work — Final Staging Safety Corrections (DEF-003..007)
 1. **DEF-003 — Database Isolation Guard (`server/scripts/stagingAcceptance.ts`)**
@@ -45,5 +82,7 @@ Updated: `2026-12-18T23:20:00Z`
 ## Remaining External Blockers
 - **Isolated Real MySQL Database:** No MySQL server or staging DB credentials exist in this container (`npm run db:verify` unavailable). Required to execute fresh migrations, upgrade migration from pre-`018` schema, `018_google_oauth_states` + 34 canonical tables, independent-connection OAuth race, two-process emergency stop (`DEF-004`), persistent two-tenant lead creation (`DEF-001`), and MySQL-backed scheduler queue recovery (`DEF-006`).
 - **Live Google Provider Staging Credentials:** Required for live OAuth authorization/callback, replay prevention, GBP location binding, dispatch reservation, real review readback, and timeout/auth failure retry handling.
-- **Successor Commit SHA (Turn 3):** Previous GitHub commit `804d97c9d6517a8e7a2ae346f5cd269110c9942f` and push-triggered CI are confirmed green; this container has no `.git` directory, so committing/pushing Turn 3's edits must be run from the git-connected repository checkout.
+- **GitHub Sync / Successor Commit SHA (Turn 4–5):** GitHub `main` is still at `e66ad08c3cf57f1b14f07c504ff41ee26d3987e2` (CI run `50409766606`, `SUCCESS`). Because this container has no `.git` directory, push the frozen DEF-008 + template changes via the AI Studio GitHub panel, record the resulting successor SHA, and confirm its GitHub CI run before executing staging acceptance.
+- **Code Freeze:** Active — no further feature development or refactoring until real staging acceptance finishes.
+- **Staging Readiness:** Ready to provision isolated staging infrastructure (no production/hosting changes executed).
 - **Production Readiness:** Remains **NO-GO** until isolated MySQL and real Google provider acceptance are verified.

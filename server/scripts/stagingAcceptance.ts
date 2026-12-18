@@ -47,6 +47,13 @@ const UNSAFE_DB_NAMES = new Set([
   'sys',
 ]);
 const UNSAFE_DB_PATTERN = /(^|[_-])(prod|production|live|master|primary)([_-]|$)/i;
+const FORBIDDEN_DB_USERS = new Set([
+  'root',
+  'mysql.sys',
+  'mysql.session',
+  'mysql.infoschema',
+  'debian-sys-maint',
+]);
 
 export interface StagingDbValidationEnv {
   STAGING_ACCEPTANCE_ALLOWED?: string;
@@ -55,8 +62,8 @@ export interface StagingDbValidationEnv {
   STAGING_DB_ALLOWLIST?: string;
   STAGING_EXPECTED_DB_NAME?: string;
   STAGING_ALLOWED_DB_HOSTS?: string;
+  STAGING_ALLOWED_SERVER_HOSTS?: string;
   STAGING_EXPECTED_DB_USER?: string;
-  STAGING_ALLOW_ROOT_USER?: string;
   DB_HOST?: string;
   DB_PORT?: string;
   DB_NAME?: string;
@@ -65,6 +72,7 @@ export interface StagingDbValidationEnv {
   DATABASE_URL?: string;
   MYSQL_URL?: string;
   PROD_DB_NAME?: string;
+  PROD_DB_USER?: string;
   PRODUCTION_DATABASE_URL?: string;
 }
 
@@ -74,6 +82,12 @@ export interface ConnectedDbIdentity {
   currentUser: string | null;
 }
 
+export interface OriginalEmergencyStopSnapshot {
+  present: boolean;
+  value: string | null;
+  tableExisted: boolean;
+}
+
 function parseCsvList(raw?: string): string[] {
   return (raw || '')
     .split(',')
@@ -81,13 +95,19 @@ function parseCsvList(raw?: string): string[] {
     .filter(Boolean);
 }
 
-function extractConnectionTarget(env: StagingDbValidationEnv): { host: string | null; dbName: string | null; urlRaw: string | null } {
+function extractConnectionTarget(env: StagingDbValidationEnv): {
+  host: string | null;
+  dbName: string | null;
+  user: string | null;
+  urlRaw: string | null;
+} {
   const urlRaw = env.DATABASE_URL?.trim() || env.MYSQL_URL?.trim() || null;
   if (urlRaw) {
     try {
       const parsed = new URL(urlRaw);
       const dbFromUrl = parsed.pathname.replace(/^\/+/, '').split('/')[0] || null;
-      return { host: parsed.hostname || null, dbName: dbFromUrl, urlRaw };
+      const userFromUrl = parsed.username ? decodeURIComponent(parsed.username).trim() || null : null;
+      return { host: parsed.hostname || null, dbName: dbFromUrl, user: userFromUrl, urlRaw };
     } catch {
       throw new Error('INVALID_DATABASE_URL: Cannot parse staging database connection URL.');
     }
@@ -95,8 +115,101 @@ function extractConnectionTarget(env: StagingDbValidationEnv): { host: string | 
   return {
     host: env.DB_HOST?.trim() || null,
     dbName: env.DB_NAME?.trim() || null,
+    user: env.DB_USER?.trim() || null,
     urlRaw: null,
   };
+}
+
+function normalizeMysqlIdentifier(raw: string): string {
+  const unquoted = raw.replace(/^`|`$/g, '').replace(/``/g, '`');
+  // MySQL SHOW GRANTS escapes literal underscores/percents in schema patterns as \_ and \%
+  return unquoted.replace(/\\([_%])/g, '$1');
+}
+
+export function isMissingTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; errno?: number; message?: string };
+  if (e.code === 'ER_NO_SUCH_TABLE' || e.errno === 1146) return true;
+  return typeof e.message === 'string' && /\btable\b.*\bdoesn't exist\b/i.test(e.message);
+}
+
+/**
+ * Reads initial global_emergency_stop safely on fresh empty databases where system_settings
+ * does not exist yet. Only ER_NO_SUCH_TABLE (errno 1146) is treated as absent; all other
+ * database errors fail closed by re-throwing.
+ */
+export async function readOriginalEmergencyStopSettingSafely(
+  readFn: () => Promise<string | null>
+): Promise<OriginalEmergencyStopSnapshot> {
+  try {
+    const value = await readFn();
+    return {
+      present: value !== null,
+      value,
+      tableExisted: true,
+    };
+  } catch (err) {
+    if (isMissingTableError(err)) {
+      return {
+        present: false,
+        value: null,
+        tableExisted: false,
+      };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Verifies SHOW GRANTS FOR CURRENT_USER() reflects a dedicated, least-privilege disposable
+ * staging user scoped strictly to expectedDbName (no global privileges, no GRANT OPTION,
+ * no cross-database grants).
+ */
+export function assertLeastPrivilegeGrants(grantLines: string[], expectedDbName: string): void {
+  if (!Array.isArray(grantLines) || grantLines.length === 0) {
+    throw new Error('REFUSED: SHOW GRANTS FOR CURRENT_USER() returned no grant rows; cannot verify least-privilege user.');
+  }
+
+  for (const rawLine of grantLines) {
+    const line = String(rawLine || '').trim();
+    const match = line.match(/^GRANT\s+(.+?)\s+ON\s+([^\s]+)\s+TO\s+/i);
+    if (!match) {
+      // Allow role grants only if not unexpected? Fail closed for unrecognized grant syntax.
+      throw new Error(`REFUSED: Unrecognized grant format prevents least-privilege verification: ${line}`);
+    }
+
+    const privilegesRaw = match[1].trim().toUpperCase();
+    const scopeRaw = match[2].trim();
+
+    if (/\bWITH\s+GRANT\s+OPTION\b/i.test(line)) {
+      throw new Error('REFUSED: Staging DB user must not hold WITH GRANT OPTION.');
+    }
+
+    if (scopeRaw === '*.*') {
+      const privTokens = privilegesRaw
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const hasDisallowedGlobalPriv = privTokens.some((p) => p !== 'USAGE');
+      if (hasDisallowedGlobalPriv) {
+        throw new Error(`REFUSED: Staging DB user holds excessive global privileges on *.* (${privilegesRaw}).`);
+      }
+      continue;
+    }
+
+    // Schema or table scope must target strictly the approved disposable database name.
+    const dotIdx = scopeRaw.lastIndexOf('.');
+    if (dotIdx <= 0) {
+      throw new Error(`REFUSED: Unexpected grant scope (${scopeRaw}) for staging DB user.`);
+    }
+    const dbPartRaw = scopeRaw.slice(0, dotIdx);
+    const dbPart = normalizeMysqlIdentifier(dbPartRaw);
+    if (dbPart !== expectedDbName) {
+      throw new Error(
+        `REFUSED: Staging DB user holds grant on non-target database (${dbPart}); expected strictly (${expectedDbName}).`
+      );
+    }
+  }
 }
 
 /**
@@ -105,8 +218,10 @@ function extractConnectionTarget(env: StagingDbValidationEnv): { host: string | 
 export function validateStagingDatabaseConfig(env: StagingDbValidationEnv): {
   expectedDbName: string;
   configuredHost: string;
+  expectedDbUser: string;
   allowlist: string[];
   allowedHosts: string[];
+  allowedServerHosts: string[];
 } {
   if (env.STAGING_ACCEPTANCE_ALLOWED !== 'true') {
     throw new Error('REFUSED: Set STAGING_ACCEPTANCE_ALLOWED=true on an isolated staging/test database only.');
@@ -122,7 +237,12 @@ export function validateStagingDatabaseConfig(env: StagingDbValidationEnv): {
 
   const allowedHosts = parseCsvList(env.STAGING_ALLOWED_DB_HOSTS).map((h) => h.toLowerCase());
   if (allowedHosts.length === 0) {
-    throw new Error('REFUSED: STAGING_ALLOWED_DB_HOSTS is required and must list approved isolated database host(s).');
+    throw new Error('REFUSED: STAGING_ALLOWED_DB_HOSTS is required and must list approved configured connection host(s).');
+  }
+
+  const allowedServerHosts = parseCsvList(env.STAGING_ALLOWED_SERVER_HOSTS).map((h) => h.toLowerCase());
+  if (allowedServerHosts.length === 0) {
+    throw new Error('REFUSED: STAGING_ALLOWED_SERVER_HOSTS is required and must list approved MySQL @@hostname server identity(ies).');
   }
 
   const expectedDbName = env.STAGING_EXPECTED_DB_NAME?.trim() || '';
@@ -136,15 +256,36 @@ export function validateStagingDatabaseConfig(env: StagingDbValidationEnv): {
     throw new Error(`REFUSED: Database name (${expectedDbName}) matches a forbidden system or production pattern.`);
   }
 
+  const expectedDbUser = env.STAGING_EXPECTED_DB_USER?.trim() || '';
+  if (!expectedDbUser) {
+    throw new Error('REFUSED: STAGING_EXPECTED_DB_USER is required and must identify a dedicated least-privilege staging user.');
+  }
+  if (FORBIDDEN_DB_USERS.has(expectedDbUser.toLowerCase())) {
+    throw new Error(`REFUSED: Privileged MySQL user (${expectedDbUser}) is forbidden for staging acceptance.`);
+  }
+  const prodDbUser = env.PROD_DB_USER?.trim();
+  if (prodDbUser && prodDbUser.toLowerCase() === expectedDbUser.toLowerCase()) {
+    throw new Error('REFUSED: STAGING_EXPECTED_DB_USER matches PROD_DB_USER.');
+  }
+
   const target = extractConnectionTarget(env);
   if (!target.host) {
-    throw new Error('REFUSED: Database host is missing; cannot verify isolated staging target.');
+    throw new Error('REFUSED: Configured DB connection host is missing; cannot verify isolated staging target.');
   }
   if (!allowedHosts.includes(target.host.toLowerCase())) {
     throw new Error(`REFUSED: Configured DB host (${target.host}) is not in STAGING_ALLOWED_DB_HOSTS.`);
   }
   if (target.dbName && target.dbName !== expectedDbName) {
     throw new Error(`REFUSED: Configured DB name (${target.dbName}) does not match STAGING_EXPECTED_DB_NAME (${expectedDbName}).`);
+  }
+  if (!target.user) {
+    throw new Error('REFUSED: Configured DB user is missing; dedicated staging credentials are required.');
+  }
+  if (FORBIDDEN_DB_USERS.has(target.user.toLowerCase())) {
+    throw new Error(`REFUSED: Configured DB user (${target.user}) is forbidden for staging acceptance.`);
+  }
+  if (target.user !== expectedDbUser) {
+    throw new Error(`REFUSED: Configured DB user (${target.user}) does not match STAGING_EXPECTED_DB_USER (${expectedDbUser}).`);
   }
 
   // Cross-check against optional production identifiers in env to prevent accidental reuse.
@@ -157,7 +298,14 @@ export function validateStagingDatabaseConfig(env: StagingDbValidationEnv): {
     throw new Error('REFUSED: Staging DATABASE_URL/MYSQL_URL matches PRODUCTION_DATABASE_URL.');
   }
 
-  return { expectedDbName, configuredHost: target.host, allowlist, allowedHosts };
+  return {
+    expectedDbName,
+    configuredHost: target.host,
+    expectedDbUser,
+    allowlist,
+    allowedHosts,
+    allowedServerHosts,
+  };
 }
 
 /**
@@ -167,7 +315,7 @@ export function validateStagingDatabaseConfig(env: StagingDbValidationEnv): {
 export function verifyConnectedDatabaseIdentity(
   identity: ConnectedDbIdentity,
   env: StagingDbValidationEnv
-): { dbName: string; currentUser: string } {
+): { dbName: string; configuredHost: string; serverHost: string; currentUser: string } {
   const cfg = validateStagingDatabaseConfig(env);
   const actualDb = identity.dbName?.trim() || '';
   if (!actualDb) {
@@ -183,24 +331,40 @@ export function verifyConnectedDatabaseIdentity(
     throw new Error(`REFUSED: Connected DB (${actualDb}) matches a forbidden system or production pattern.`);
   }
 
+  const actualServerHost = identity.serverHost?.trim() || '';
+  if (!actualServerHost) {
+    throw new Error('REFUSED: MySQL @@hostname returned empty server identity.');
+  }
+  if (!cfg.allowedServerHosts.includes(actualServerHost.toLowerCase())) {
+    throw new Error(
+      `REFUSED: Connected MySQL server identity @@hostname (${actualServerHost}) is not in STAGING_ALLOWED_SERVER_HOSTS (configured connection host was ${cfg.configuredHost}).`
+    );
+  }
+
   const currentUser = identity.currentUser?.trim() || '';
   if (!currentUser) {
     throw new Error('REFUSED: CURRENT_USER() returned empty user identity.');
   }
   const usernamePart = currentUser.split('@')[0];
-  if (usernamePart.toLowerCase() === 'root' && env.STAGING_ALLOW_ROOT_USER !== 'true') {
-    throw new Error('REFUSED: Root MySQL user is blocked for staging acceptance unless STAGING_ALLOW_ROOT_USER=true.');
+  if (FORBIDDEN_DB_USERS.has(usernamePart.toLowerCase())) {
+    throw new Error(`REFUSED: Privileged MySQL user (${usernamePart}) is forbidden for staging acceptance.`);
   }
-  const expectedUser = env.STAGING_EXPECTED_DB_USER?.trim();
-  if (expectedUser && usernamePart !== expectedUser) {
-    throw new Error(`REFUSED: Connected DB user (${usernamePart}) does not match STAGING_EXPECTED_DB_USER (${expectedUser}).`);
+  if (usernamePart !== cfg.expectedDbUser) {
+    throw new Error(`REFUSED: Connected DB user (${usernamePart}) does not match STAGING_EXPECTED_DB_USER (${cfg.expectedDbUser}).`);
   }
 
-  return { dbName: actualDb, currentUser };
+  return {
+    dbName: actualDb,
+    configuredHost: cfg.configuredHost,
+    serverHost: actualServerHost,
+    currentUser,
+  };
 }
 
 export async function validateStagingDatabaseTarget(pool: mysql.Pool, env: StagingDbValidationEnv): Promise<{
   dbName: string;
+  configuredHost: string;
+  serverHost: string;
   currentUser: string;
 }> {
   validateStagingDatabaseConfig(env);
@@ -208,7 +372,7 @@ export async function validateStagingDatabaseTarget(pool: mysql.Pool, env: Stagi
     'SELECT DATABASE() AS db_name, @@hostname AS server_host, CURRENT_USER() AS current_user_name'
   );
   const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : {};
-  return verifyConnectedDatabaseIdentity(
+  const verified = verifyConnectedDatabaseIdentity(
     {
       dbName: row.db_name ?? null,
       serverHost: row.server_host ?? null,
@@ -216,6 +380,15 @@ export async function validateStagingDatabaseTarget(pool: mysql.Pool, env: Stagi
     },
     env
   );
+
+  // Verify least-privilege grants BEFORE running any migration or write statement.
+  const [grantRows]: any = await pool.query('SHOW GRANTS FOR CURRENT_USER()');
+  const grantLines = Array.isArray(grantRows)
+    ? grantRows.map((r: any) => String(Object.values(r)[0] ?? ''))
+    : [];
+  assertLeastPrivilegeGrants(grantLines, verified.dbName);
+
+  return verified;
 }
 
 function getIsolatedMysqlConnectionOptions(): mysql.ConnectionOptions {
@@ -292,9 +465,11 @@ async function main() {
     process.exit(1);
   }
 
-  // DEF-003: Verify ACTUAL connected database identity via SELECT DATABASE().
+  // DEF-003 & DEF-008: Verify ACTUAL connected database identity, @@hostname, user & least-privilege grants.
   const verifiedDb = await validateStagingDatabaseTarget(pool, process.env);
-  console.log(`VERIFIED DISPOSABLE TARGET: database=${verifiedDb.dbName}, user=${verifiedDb.currentUser}`);
+  console.log(
+    `VERIFIED DISPOSABLE TARGET: database=${verifiedDb.dbName}, configuredHost=${verifiedDb.configuredHost}, serverHost=${verifiedDb.serverHost}, user=${verifiedDb.currentUser}`
+  );
 
   const runId = `${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   const companyAId = `comp_stg_a_${runId}`;
@@ -307,9 +482,13 @@ async function main() {
   let createdDomainBActiveId: string | null = null;
   const createdStateHashes: string[] = [];
 
-  // DEF-005: Snapshot exact original DB setting presence/value, local file, and in-memory state.
-  const originalDbRaw = await getSystemSetting('global_emergency_stop');
-  const originalDbPresent = originalDbRaw !== null;
+  // DEF-005 & DEF-008: Snapshot exact original DB setting presence/value safely (tolerating absent table on fresh DBs).
+  const originalDbState = await readOriginalEmergencyStopSettingSafely(() =>
+    getSystemSetting('global_emergency_stop')
+  );
+  if (!originalDbState.tableExisted) {
+    console.log('   INFO: system_settings table does not exist yet (fresh database); original emergency stop recorded as absent.');
+  }
   const defaultLocalFile = path.join(
     process.env.EMERGENCY_STOP_RUNTIME_DIR?.trim()
       ? path.resolve(process.env.EMERGENCY_STOP_RUNTIME_DIR.trim())
@@ -631,17 +810,25 @@ async function main() {
     };
 
     await runCleanup('restore global_emergency_stop DB setting', async () => {
-      if (originalDbPresent && originalDbRaw !== null) {
-        await setSystemSetting('global_emergency_stop', originalDbRaw, { type: 'json' });
+      if (originalDbState.present && originalDbState.value !== null) {
+        await setSystemSetting('global_emergency_stop', originalDbState.value, { type: 'json' });
         const check = await getSystemSetting('global_emergency_stop');
-        if (check !== originalDbRaw) {
+        if (check !== originalDbState.value) {
           throw new Error('DB read-back mismatch after restoring global_emergency_stop');
         }
       } else {
-        await deleteSystemSetting('global_emergency_stop');
-        const check = await getSystemSetting('global_emergency_stop');
-        if (check !== null) {
-          throw new Error('DB global_emergency_stop row still exists after cleanup delete');
+        try {
+          await deleteSystemSetting('global_emergency_stop');
+          const check = await getSystemSetting('global_emergency_stop');
+          if (check !== null) {
+            throw new Error('DB global_emergency_stop row still exists after cleanup delete');
+          }
+        } catch (err) {
+          // On a fresh DB where migrations failed before creating system_settings, no row could exist.
+          if (!originalDbState.tableExisted && isMissingTableError(err)) {
+            return;
+          }
+          throw err;
         }
       }
     });
