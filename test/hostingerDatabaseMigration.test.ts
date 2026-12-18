@@ -348,6 +348,9 @@ async function runAllTests() {
     // Tampered / corrupted checksum must be rejected
     const tamperedHash = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
     assert.equal(isMigrationChecksumValid(mig001, tamperedHash), false, 'Tampered checksum must be rejected');
+    for (const [name, hash] of Object.entries(CANONICAL_MIGRATION_CHECKSUMS)) {
+      assert.match(hash, /^[0-9a-f]{64}$/, `Canonical checksum for ${name} must be 64 lowercase hex chars (fits VARCHAR(64))`);
+    }
 
     // Verify fail-closed behavior if database contains tampered checksum
     const tamperedConn = new MockMySqlConnection();

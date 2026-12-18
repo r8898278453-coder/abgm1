@@ -223,7 +223,7 @@ export function isProviderVerifiedPayment(invoice: DbInvoice): boolean {
  */
 export function isLeadQualified(stage: string): boolean {
   const s = (stage || '').toLowerCase();
-  return ['qualified', 'opportunity', 'quotation', 'won'].includes(s);
+  return ['qualified', 'proposal', 'opportunity', 'quotation', 'won'].includes(s);
 }
 
 /**

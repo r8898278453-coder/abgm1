@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { BusinessProfile, GrowthScore, AuditItem, ReviewItem, ContentPost, LeadItem } from '../types';
 import { freshBlankGrowthScore } from '../data/initialData';
+import { summarizeReviewEvidence } from '../services/reviewEvidence';
 
 interface MobileAppViewProps {
   business: BusinessProfile;
@@ -43,22 +44,22 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 }) => {
   const [mobileTab, setMobileTab] = useState<'home' | 'growth' | 'content' | 'reviews' | 'leads'>('home');
 
-  const unansweredReviews = (reviews || []).filter((r) => !r.replied);
+  const reviewSummary = summarizeReviewEvidence(reviews || [], business.id);
+  const unansweredReviews = reviewSummary.pending;
   const criticalAudit = (auditItems || []).filter((a) => a.severity === 'critical' && !a.resolved);
-  const hotLeads = (leads || []).filter((l) => l.stage === 'new');
 
   return (
     <div className="flex flex-col items-center justify-center py-6">
       {/* Informative Header Above Frame */}
       <div className="text-center mb-4">
         <span className="px-3 py-1 bg-indigo-50 text-indigo-700 text-xs font-bold rounded-full border border-indigo-200">
-          Blueprint Section 1 & 66: Dedicated Native Mobile App Preview
+          Mobile Layout Preview
         </span>
         <h2 className="text-lg font-black text-slate-900 mt-1">
-          LocalPulse AI Mobile Management Companion
+          Aaditech BGA Mobile Preview
         </h2>
         <p className="text-xs text-slate-500">
-          Optimized for on-the-go business owners with bottom navigation & instant Ask AI voice/chat.
+          Compact preview of your workspace summary, audit checklist, reviews, and leads.
         </p>
       </div>
 
@@ -122,8 +123,8 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 {unansweredReviews.length > 0 && (
                   <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between">
                     <div>
-                      <div className="font-bold text-xs text-amber-900">{unansweredReviews.length} Unreplied Client Reviews</div>
-                      <div className="text-[10px] text-amber-700">AI drafts ready for 1-tap approval</div>
+                      <div className="font-bold text-xs text-amber-900">{unansweredReviews.length} Pending Client Reviews</div>
+                      <div className="text-[10px] text-amber-700">Open Reviews to draft and confirm replies</div>
                     </div>
                     <button
                       onClick={() => setMobileTab('reviews')}

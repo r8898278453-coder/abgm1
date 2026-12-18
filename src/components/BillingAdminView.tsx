@@ -26,6 +26,7 @@ import {
   fetchCompanyInvoicesApi,
   fetchCompanySubscriptionApi,
   fetchInvoiceDetailsApi,
+  getStoredUser,
   CompanyInvoiceRecord,
   CompanySubscriptionRecord,
 } from '../services/authService';
@@ -45,10 +46,7 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
   const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<any | null>(null);
   const [isLoadingInvoiceModal, setIsLoadingInvoiceModal] = useState(false);
   const invoiceRequestGeneration = useRef(0);
-  const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
-  const [newMemberName, setNewMemberName] = useState('');
-  const [newMemberEmail, setNewMemberEmail] = useState('');
-  const [newMemberRole, setNewMemberRole] = useState('Marketing Staff');
+  const currentUser = getStoredUser();
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
@@ -172,89 +170,6 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
     },
   ];
 
-  // AI Cost Tracking Breakdown (Section 47)
-  const aiCostData = {
-    grossCostThisMonth: 182.4, // INR
-    subscriptionPrice: 799.0, // INR
-    profitMargin: 77.2, // %
-    totalTokensUsed: '412,850',
-    breakdown: [
-      {
-        model: 'Gemini 3.8 Flash (Text & Planning)',
-        calls: '1,420 calls',
-        tokens: '312,400 tokens',
-        cost: '₹74.50',
-        color: 'bg-indigo-600',
-      },
-      {
-        model: 'Gemini Generative Vision & Creative Copy',
-        calls: '240 calls',
-        tokens: '84,200 tokens',
-        cost: '₹52.30',
-        color: 'bg-purple-600',
-      },
-      {
-        model: 'Reel Script Storyboard Inference',
-        calls: '35 generation runs',
-        tokens: '16,250 tokens',
-        cost: '₹34.80',
-        color: 'bg-amber-500',
-      },
-      {
-        model: 'Vector Embeddings (Knowledge Search)',
-        calls: '890 queries',
-        tokens: '—',
-        cost: '₹20.80',
-        color: 'bg-emerald-600',
-      },
-    ],
-  };
-
-  // RBAC Team Members (Section 2, 51)
-  const [teamMembersList, setTeamMembersList] = useState([
-    {
-      name: 'Owner (Primary Admin)',
-      email: 'info@aaditechs.in',
-      role: 'Business Owner',
-      access: 'Full Unrestricted Access & Billing',
-      status: 'Active',
-    },
-    {
-      name: 'Operations Manager',
-      email: 'operations@aaditechs.in',
-      role: 'Business Manager',
-      access: 'Google Profile, SEO, Reviews, Leads, CRM',
-      status: 'Active',
-    },
-    {
-      name: 'Social Media Associate',
-      email: 'marketing@aaditechs.in',
-      role: 'Marketing Staff',
-      access: 'Draft Content, Social Publishing, Reel Scripts',
-      status: 'Active',
-    },
-  ]);
-
-  const handleAddMemberSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMemberName.trim() || !newMemberEmail.trim()) return;
-
-    setTeamMembersList((prev) => [
-      ...prev,
-      {
-        name: newMemberName,
-        email: newMemberEmail,
-        role: newMemberRole,
-        access: newMemberRole === 'Business Manager' ? 'Google Profile, SEO, Reviews, Leads, CRM' : 'Draft Content, Social Publishing',
-        status: 'Active',
-      },
-    ]);
-
-    setNewMemberName('');
-    setNewMemberEmail('');
-    setIsAddMemberOpen(false);
-  };
-
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -262,15 +177,15 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="px-2.5 py-0.5 bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-xs font-bold rounded-full flex items-center gap-1">
-              <CreditCard className="w-3 h-3" /> Master Blueprint Section 45, 47, 69, 71
+              <CreditCard className="w-3 h-3" /> Workspace Billing & Access
             </span>
             <span className="text-xs text-emerald-400 font-bold">
               {subscription ? `Subscription: ${subscription.status}` : 'No confirmed subscription'}
             </span>
           </div>
-          <h1 className="text-2xl font-black tracking-tight">Admin, Subscriptions & AI Cost Control</h1>
+          <h1 className="text-2xl font-black tracking-tight">Admin, Subscriptions & Ledger</h1>
           <p className="text-slate-300 text-xs sm:text-sm mt-1 max-w-2xl">
-            Transparent usage metrics, UPI/Card billing, GST tax compliance, and real-time per-user AI token cost tracking for Aaditech Solution.
+            Subscription records, verified payment receipts, and workspace account status for {business.name || 'your workspace'}.
           </p>
         </div>
 
@@ -401,60 +316,45 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
         </div>
       )}
 
-      {/* Tab 2: AI Cost Control & Token Quotas (Section 47) */}
+      {/* Tab 2: AI Usage & Metering */}
       {activeTab === 'ai_cost' && (
-        <div className="space-y-6">
-          {/* Bento Summary of AI Spend */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-xs font-bold text-slate-500">Gross AI Inference Cost</span>
-              <div className="text-2xl font-black text-slate-900 mt-1">₹{aiCostData.grossCostThisMonth}</div>
-              <span className="text-[11px] text-emerald-600 font-bold">Within healthy quota</span>
+        <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xs space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h3 className="font-black text-slate-900 text-base flex items-center gap-2">
+                <Cpu className="w-5 h-5 text-indigo-600" /> AI Token & Inference Metering
+              </h3>
+              <p className="text-xs text-slate-500 mt-1 max-w-2xl">
+                Per-workspace AI token counting and provider billing telemetry are not yet connected. No estimated or sample usage figures are displayed here.
+              </p>
             </div>
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-xs font-bold text-slate-500">Subscription Fee Paid</span>
-              <div className="text-2xl font-black text-indigo-600 mt-1">₹{aiCostData.subscriptionPrice}</div>
-              <span className="text-[11px] text-slate-500">Growth Plan (₹799/mo)</span>
+            <span className="px-3 py-1 bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold rounded-xl shrink-0">
+              Unavailable
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <span className="text-xs font-bold text-slate-500">Monthly Inference Cost</span>
+              <div className="text-xl font-black text-slate-400 mt-1">Not metered</div>
             </div>
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-xs font-bold text-slate-500">Platform Unit Margin</span>
-              <div className="text-2xl font-black text-emerald-600 mt-1">{aiCostData.profitMargin}%</div>
-              <span className="text-[11px] text-slate-500">High efficiency operation</span>
-            </div>
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
               <span className="text-xs font-bold text-slate-500">Total Tokens Processed</span>
-              <div className="text-2xl font-black text-slate-900 mt-1">{aiCostData.totalTokensUsed}</div>
-              <span className="text-[11px] text-slate-500">Across 1,730 total calls</span>
+              <div className="text-xl font-black text-slate-400 mt-1">Not metered</div>
+            </div>
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <span className="text-xs font-bold text-slate-500">Recorded Plan Fee</span>
+              <div className="text-xl font-black text-slate-900 mt-1">
+                {subscription ? `₹${Number(subscription.amount).toFixed(0)}/mo` : 'None recorded'}
+              </div>
             </div>
           </div>
 
-          {/* Model Breakdown Matrix */}
-          <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xs space-y-4">
-            <h3 className="font-black text-slate-900 text-base flex items-center gap-2">
-              <Cpu className="w-5 h-5 text-indigo-600" /> Per-Model Inference & Token Cost Breakdown
-            </h3>
-            <div className="space-y-3">
-              {aiCostData.breakdown.map((b, i) => (
-                <div
-                  key={i}
-                  className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className={`w-3 h-3 rounded-full ${b.color}`} />
-                    <div>
-                      <div className="font-bold text-xs text-slate-900">{b.model}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {b.calls} • {b.tokens}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-sm font-black text-slate-900">{b.cost}</div>
-                    <div className="text-[10px] text-slate-400 font-bold uppercase">Estimated Cost</div>
-                  </div>
-                </div>
-              ))}
-            </div>
+          <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              Check your cloud AI provider billing console for authoritative token usage and charges until server-side per-tenant metering is enabled.
+            </span>
           </div>
         </div>
       )}
@@ -528,44 +428,45 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
         </div>
       )}
 
-      {/* Tab 4: Team & RBAC (Section 2, 51) */}
+      {/* Tab 4: Team & Access */}
       {activeTab === 'team' && (
         <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-black text-slate-900 text-base flex items-center gap-2">
-              <Users className="w-5 h-5 text-indigo-600" /> Team Members & Role-Based Access Control (RBAC)
-            </h3>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="font-black text-slate-900 text-base flex items-center gap-2">
+                <Users className="w-5 h-5 text-indigo-600" /> Workspace Owner & Team Access
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Each workspace is currently scoped to its authenticated owner account. Multi-user invites and role assignments are not yet enabled.
+              </p>
+            </div>
             <button
-              onClick={() => setIsAddMemberOpen(true)}
-              className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition"
+              type="button"
+              disabled
+              className="px-3 py-1.5 bg-slate-100 text-slate-500 rounded-xl text-xs font-bold cursor-not-allowed shrink-0"
             >
-              + Add Member
+              Invites unavailable
             </button>
           </div>
 
-          <div className="space-y-3">
-            {teamMembersList.map((m, i) => (
-              <div
-                key={i}
-                className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-xs text-slate-900">{m.name}</span>
-                    <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 text-[10px] font-bold rounded-md">
-                      {m.role}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">{m.email}</div>
-                  <div className="text-[11px] text-slate-600 mt-1 flex items-center gap-1 font-medium">
-                    <Shield className="w-3 h-3 text-indigo-600" /> Permissions: {m.access}
-                  </div>
-                </div>
-                <span className="px-2 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg">
-                  {m.status}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-xs text-slate-900">
+                  {currentUser?.full_name || 'Signed-in Account'}
+                </span>
+                <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 text-[10px] font-bold rounded-md">
+                  {currentUser?.is_platform_admin ? 'Platform Admin' : (currentUser?.role || 'Owner')}
                 </span>
               </div>
-            ))}
+              <div className="text-[11px] text-slate-500 mt-0.5">{currentUser?.email || 'Not available'}</div>
+              <div className="text-[11px] text-slate-600 mt-1 flex items-center gap-1 font-medium">
+                <Shield className="w-3 h-3 text-indigo-600" /> Authenticated session owner for this workspace
+              </div>
+            </div>
+            <span className="px-2 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg">
+              Active Session
+            </span>
           </div>
         </div>
       )}
@@ -634,85 +535,6 @@ export const BillingAdminView: React.FC<BillingAdminViewProps> = ({ business }) 
         </div>
       )}
 
-      {/* Add Team Member Modal */}
-      {isAddMemberOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                  <UserPlus className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm text-slate-900">Invite Team Member (RBAC)</h3>
-                  <p className="text-[11px] text-slate-500">Assign role-based access & branch scope</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsAddMemberOpen(false)}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddMemberSubmit} className="space-y-3.5 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Full Name</label>
-                <input
-                  type="text"
-                  value={newMemberName}
-                  onChange={(e) => setNewMemberName(e.target.value)}
-                  placeholder="e.g. Vikram Deshmukh"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-600"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Email Address</label>
-                <input
-                  type="email"
-                  value={newMemberEmail}
-                  onChange={(e) => setNewMemberEmail(e.target.value)}
-                  placeholder="vikram@aaditechs.in"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-600"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Role & Permission Scope</label>
-                <select
-                  value={newMemberRole}
-                  onChange={(e) => setNewMemberRole(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-600"
-                >
-                  <option value="Business Manager">Business Manager (SEO, GBP, CRM, Reviews)</option>
-                  <option value="Marketing Staff">Marketing Staff (Content Studio, Reels)</option>
-                  <option value="Field Support Tech">Field Support Tech (In-Shop Check-in & Review QR)</option>
-                </select>
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsAddMemberOpen(false)}
-                  className="px-4 py-2 rounded-xl text-slate-600 font-bold hover:bg-slate-100"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-xs"
-                >
-                  Send Team Invite
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

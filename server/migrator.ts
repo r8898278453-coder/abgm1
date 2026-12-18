@@ -106,6 +106,22 @@ export const CANONICAL_EXPECTED_INDEXES: Record<string, string[]> = {
   job_queue: ['PRIMARY', 'idx_jq_status_sched', 'idx_jq_company', 'uq_jq_company_idempotency'],
 };
 
+// Canonical index alias mapping (legacy schema.sql / runtime names vs canonical names)
+export const CANONICAL_INDEX_ALIASES: Record<string, string[]> = {
+  'users.idx_user_email': ['email', 'idx_user_email'],
+  'companies.idx_company_user': ['idx_user', 'idx_company_user'],
+  'leads.idx_leads_company': ['idx_company_lead', 'idx_leads_company'],
+  'leads.idx_leads_stage': ['idx_lead_stage', 'idx_leads_stage', 'idx_stage'],
+  'reviews.idx_rev_company': ['idx_company_review', 'idx_rev_company'],
+  'reviews.idx_rev_rating': ['idx_review_rating', 'idx_rev_rating'],
+  'reviews.idx_rev_source': ['idx_review_source', 'idx_rev_source'],
+  'content_posts.idx_cp_company': ['idx_company_post', 'idx_cp_company'],
+  'content_posts.idx_cp_status': ['idx_post_status', 'idx_cp_status'],
+  'autonomous_actions.idx_aa_company': ['idx_company_action', 'idx_aa_company'],
+  'custom_domains.idx_custom_domains_domain': ['idx_company_domain', 'idx_custom_domains_domain', 'domain'],
+  'custom_domains.idx_custom_domains_company': ['idx_domains_company', 'idx_custom_domains_company', 'idx_company_domain'],
+};
+
 // Canonical List of Expected Critical Table Constraints
 export const CANONICAL_EXPECTED_CONSTRAINTS: Record<string, string[]> = {
   users: ['PRIMARY', 'email'],
@@ -135,13 +151,14 @@ export const CANONICAL_MIGRATION_CHECKSUMS: Record<string, string> = {
   '007_rank_observation_identity': 'acfb51b541f38b2863753c35d1d03d285b59792bb9cffb56e3393628f4123f0d',
   '008_job_queue_tenant_idempotency': '8fe066ba6456242c12df2bda98e730a0ee41866342d7adc6cf6a98c804fce4ca',
   '009_review_source_index': '0a137f9551fba961eedaae7b360b1f9c3f563f36b84dd176d1967a0b14f5ea61',
-  '010_custom_domain_global_identity': '3867301d4b0f54834401faac5e8f2672aaae319123595443a5ef3d089f7bc3d55',
+  '010_custom_domain_global_identity': '3867301d4b0f54834401faac5e8f2672aaae319123595443a5ef3d089f7bc3d5',
   '011_invoice_verified_lead_binding': crypto.createHash('sha256').update('011_invoice_verified_lead_binding:invoices.lead_id:varchar64:nullable:v1').digest('hex'),
   '012_external_ad_sync_watermarks': crypto.createHash('sha256').update('012_external_ad_sync_watermarks:company-provider-primary:fetched-at:count:v1').digest('hex'),
   '013_whatsapp_delivery_receipts': crypto.createHash('sha256').update('013_whatsapp_delivery_receipts:scoped-hash:status-rank:provider-timestamp:v1').digest('hex'),
   '014_autonomous_whatsapp_dispatch_claims': crypto.createHash('sha256').update('014_autonomous_whatsapp_dispatch_claims:company-lead-primary:action:v1').digest('hex'),
   '015_whatsapp_service_windows': crypto.createHash('sha256').update('015_whatsapp_service_windows:tenant-sender-recipient:inbound-lead:sticky-opt-out:v1').digest('hex'),
   '016_review_evidence_columns': crypto.createHash('sha256').update('016_review_evidence_columns:nullable-date:provider-id:retrieved-at:provenance:reply-status:v1').digest('hex'),
+  '017_legacy_autonomous_actions_and_canonical_indexes': crypto.createHash('sha256').update('017_legacy_autonomous_actions_and_canonical_indexes:autonomous-cols:canonical-idx:v1').digest('hex'),
 };
 
 // Known valid checksum variants (covers TSX unbundled executions & esbuild bundled cjs runtime)
@@ -920,6 +937,83 @@ export const MIGRATIONS: MigrationDefinition[] = [
       if (planReviewEvidenceColumns(confirmed).length) throw new Error('REVIEW_EVIDENCE_SCHEMA_NOT_CONFIRMED');
     },
   },
+  {
+    name: '017_legacy_autonomous_actions_and_canonical_indexes',
+    checksum: CANONICAL_MIGRATION_CHECKSUMS['017_legacy_autonomous_actions_and_canonical_indexes'],
+    up: async (db) => {
+      // 1. Non-destructively upgrade legacy autonomous_actions table (from early schema.sql) without dropping rows
+      const [aaCols]: any = await db.query(
+        "SELECT COLUMN_NAME, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'autonomous_actions'"
+      );
+      if (Array.isArray(aaCols) && aaCols.length > 0) {
+        const colMap = new Map<string, string>(aaCols.map((c: any) => [String(c.COLUMN_NAME), String(c.IS_NULLABLE)]));
+        const requiredAaCols: Array<[string, string]> = [
+          ['recommendation_id', 'VARCHAR(64) DEFAULT NULL'],
+          ['payload', 'LONGTEXT DEFAULT NULL'],
+          ['source_evidence', 'LONGTEXT DEFAULT NULL'],
+          ['approval_status', "VARCHAR(32) NOT NULL DEFAULT 'pending_approval'"],
+          ['execution_state', "VARCHAR(32) NOT NULL DEFAULT 'idle'"],
+          ['provider_response', 'LONGTEXT DEFAULT NULL'],
+          ['verification_state', "VARCHAR(32) NOT NULL DEFAULT 'unverified'"],
+          ['error', 'TEXT DEFAULT NULL'],
+          ['executed_at', 'VARCHAR(64) DEFAULT NULL'],
+        ];
+        for (const [col, def] of requiredAaCols) {
+          if (!colMap.has(col)) {
+            await db.query(`ALTER TABLE autonomous_actions ADD COLUMN ${col} ${def}`);
+          }
+        }
+        // Allow modern inserts that omit legacy columns when strict SQL mode is enabled
+        const legacyNullableCols: Array<[string, string]> = [
+          ['type', 'VARCHAR(64) DEFAULT NULL'],
+          ['title', 'VARCHAR(255) DEFAULT NULL'],
+          ['description', 'TEXT DEFAULT NULL'],
+        ];
+        for (const [col, def] of legacyNullableCols) {
+          if (colMap.get(col) === 'NO') {
+            await db.query(`ALTER TABLE autonomous_actions MODIFY COLUMN ${col} ${def}`);
+          }
+        }
+      }
+
+      // 2. Ensure missing canonical indexes exist across core tables created from earlier schema.sql snapshots
+      const [idxRows]: any = await db.query(
+        "SELECT TABLE_NAME, INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('users','companies','leads','reviews','content_posts','autonomous_actions')"
+      );
+      const existingByTable = new Map<string, Set<string>>();
+      for (const r of idxRows || []) {
+        if (!existingByTable.has(r.TABLE_NAME)) existingByTable.set(r.TABLE_NAME, new Set());
+        existingByTable.get(r.TABLE_NAME)!.add(r.INDEX_NAME);
+      }
+      const requiredIndexes: Array<[string, string, string]> = [
+        ['users', 'idx_user_email', 'email'],
+        ['users', 'idx_user_role', 'role'],
+        ['companies', 'idx_company_user', 'user_id'],
+        ['companies', 'idx_company_city', 'city'],
+        ['leads', 'idx_leads_company', 'company_id'],
+        ['leads', 'idx_leads_stage', 'stage'],
+        ['reviews', 'idx_rev_company', 'company_id'],
+        ['reviews', 'idx_rev_rating', 'rating'],
+        ['content_posts', 'idx_cp_company', 'company_id'],
+        ['content_posts', 'idx_cp_status', 'status'],
+        ['autonomous_actions', 'idx_aa_company', 'company_id'],
+        ['autonomous_actions', 'idx_aa_approval', 'approval_status'],
+        ['autonomous_actions', 'idx_aa_execution', 'execution_state'],
+      ];
+      for (const [tbl, idxName, col] of requiredIndexes) {
+        const liveSet = existingByTable.get(tbl) || new Set();
+        const aliases = CANONICAL_INDEX_ALIASES[`${tbl}.${idxName}`] || [idxName];
+        if (aliases.some((a) => liveSet.has(a))) continue;
+        try {
+          await db.query(`ALTER TABLE ${tbl} ADD INDEX ${idxName} (${col})`);
+          liveSet.add(idxName);
+          existingByTable.set(tbl, liveSet);
+        } catch (err: any) {
+          if (err?.code !== 'ER_DUP_KEYNAME' && err?.errno !== 1061) throw err;
+        }
+      }
+    },
+  },
 ];
 
 /**
@@ -1209,26 +1303,13 @@ export async function verifySchema(dbPool: mysql.Pool): Promise<VerificationResu
         existingIndexMap.get(idx.TABLE_NAME)!.add(idx.INDEX_NAME);
       }
 
-      // Canonical index alias mapping (canonical schema migration definition vs telemetry monitor names)
-      const INDEX_ALIASES: Record<string, string[]> = {
-        'leads.idx_leads_company': ['idx_company_lead', 'idx_leads_company'],
-        'leads.idx_leads_stage': ['idx_lead_stage', 'idx_leads_stage'],
-        'reviews.idx_rev_company': ['idx_company_review', 'idx_rev_company'],
-        'reviews.idx_rev_rating': ['idx_review_rating', 'idx_rev_rating'],
-        'reviews.idx_rev_source': ['idx_review_source', 'idx_rev_source'],
-        'content_posts.idx_cp_company': ['idx_company_post', 'idx_cp_company'],
-        'content_posts.idx_cp_status': ['idx_post_status', 'idx_cp_status'],
-        'custom_domains.idx_custom_domains_domain': ['idx_company_domain', 'idx_custom_domains_domain', 'domain'],
-        'custom_domains.idx_custom_domains_company': ['idx_domains_company', 'idx_custom_domains_company', 'idx_company_domain'],
-      };
-
       const missingIndexes: string[] = [];
       for (const [tbl, expectedIdxs] of Object.entries(CANONICAL_EXPECTED_INDEXES)) {
         if (existingTableSet.has(tbl)) {
           const liveIdxs = existingIndexMap.get(tbl) || new Set();
           for (const expIdx of expectedIdxs) {
             const key = `${tbl}.${expIdx}`;
-            const aliases = INDEX_ALIASES[key] || [expIdx];
+            const aliases = CANONICAL_INDEX_ALIASES[key] || [expIdx];
             const hasIndex = aliases.some((a) => liveIdxs.has(a));
             if (!hasIndex) {
               missingIndexes.push(key);

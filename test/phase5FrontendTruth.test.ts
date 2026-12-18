@@ -360,8 +360,8 @@ console.log('🎉 ALL 7 PHASE 5 FRONTEND & PUBLIC WEBSITE PRODUCTION TRUTH TESTS
   assert.strictEqual(summarizeReviewEvidence([]).positiveRatingPercent, null);
   assert.strictEqual(summarizeReviewEvidence([fresh, fresh]).reviews.length, 0);
   assert.strictEqual(summarizeReviewEvidence([{ ...fresh, company_id: 'foreign' }], 'c1').reviews.length, 0);
-  assert.strictEqual(reviewReplyLabel({ ...local, replyStatus: 'GOOGLE_PUBLISHED', provenanceStatus: 'USER_ENTERED' }), 'Recorded reply · publication unconfirmed');
-  assert.ok(reviewSourceLabel({ ...fresh, source: 'manual', provenanceStatus: 'GOOGLE_VERIFIED' }).includes('Unverified'));
+  assert.strictEqual(reviewReplyLabel({ ...local, author: 'Test', date: '2026-12-01', content: 'Great', replyStatus: 'GOOGLE_PUBLISHED', provenanceStatus: 'USER_ENTERED' } as any), 'Recorded reply · publication unconfirmed');
+  assert.ok(reviewSourceLabel({ ...fresh, author: 'Test', date: '2026-12-01', content: 'Great', source: 'manual', provenanceStatus: 'GOOGLE_VERIFIED' } as any).includes('Unverified'));
   const action = { execution_state: 'executed', verification_state: 'verified', provider_response: { provider: 'local_crm_database', replyStatus: 'LOCAL_ONLY', liveGoogleSync: false } };
   assert.strictEqual(reviewActionReceiptLabel(action), 'Local record confirmed · not published');
   assert.strictEqual(reviewActionReceiptLabel({ ...action, provider_response: { ...action.provider_response, providerPublicationConfirmed: true } }), 'Reply outcome unconfirmed');

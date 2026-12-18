@@ -17,6 +17,7 @@ import {
 } from './db';
 import { executePublishingJob } from './publishingEngine';
 import { isGlobalEmergencyStopActive } from './autonomousEngine';
+import { holidayAllowsDispatch } from './holidayPolicy';
 import { generate3x3GridCoordinates, resolveCenterCoordinates, resolveRankProvider } from './localSeoProvider';
 import { resolveCompetitorProvider } from './competitorProvider';
 import { buildStructuredEvidence, generateDeterministicSummary } from './aiExecutiveSummary';
@@ -84,6 +85,13 @@ export async function executeJob(job: DbJobQueue): Promise<JobExecutionResult> {
         if (!post || post.company_id !== companyId) {
           await failClaimed(`POST_NOT_FOUND: Post ${postId} does not exist`, false);
           return { jobId, jobType, status: 'FAILED', error: 'Post not found' };
+        }
+        const company = await getCompanyById(companyId);
+        const holidayAllowed = await holidayAllowsDispatch(companyId, getCompanyDataPayload);
+        if (!company?.autopilot_enabled || !holidayAllowed) {
+          const reason = !company?.autopilot_enabled ? 'BLOCKED_BY_AUTOPILOT_DISABLED' : 'BLOCKED_BY_HOLIDAY_PAUSE';
+          await failClaimed(reason, true);
+          return { jobId, jobType, status: 'SKIPPED', error: reason };
         }
 
         const publishResult = await executePublishingJob(post);

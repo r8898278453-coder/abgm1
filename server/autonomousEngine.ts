@@ -1,7 +1,8 @@
 import { resolveGoogleReviewResource, approvedReplyMatches } from './googleReviewReadback';
+import { resolveValidGoogleOAuthIntegration } from './googleOAuth';
 import { confirmedGoogleReplyReceipt } from '../src/services/draftConsistency';
 import { holidayAllowsDispatch } from './holidayPolicy';
-import { getCompanyDataPayload } from './db';
+import { getCompanyDataPayload, getSystemSetting, setSystemSetting } from './db';
 import { reviewEvidenceState, scopedReviewEvidence } from './reviewEvidence';
 import fs from 'fs';
 import path from 'path';
@@ -37,28 +38,46 @@ import { sendWhatsAppCloudMessage, resolveWhatsAppCredentials } from './metaWhat
 import { executePublishingJob } from './publishingEngine';
 import { readRankMetricEvidence } from './growthScoreEngine';
 
-// Global emergency stop state, persisted atomically on the shared application filesystem.
-const EMERGENCY_STOP_FILE = path.join(process.cwd(), 'uploads', '.emergency_stop.json');
+// Global emergency stop state, persisted atomically outside the public uploads directory.
+const EMERGENCY_STOP_FILE = path.join(process.cwd(), '.runtime-state', 'emergency_stop.json');
+const LEGACY_EMERGENCY_STOP_FILE = path.join(process.cwd(), 'uploads', '.emergency_stop.json');
+const EMERGENCY_STOP_SETTING_KEY = 'global_emergency_stop';
 let globalEmergencyStop = false;
 let emergencyStopPersistenceFailed = false;
 
 // Per-company action execution rate limiter (max 10 actions per minute per company)
 const companyActionTimestamps = new Map<string, number[]>();
 
-export function setGlobalEmergencyStop(stopped: boolean): boolean {
+function writeEmergencyStopFileAtomic(stopped: boolean, updatedAt: string): void {
   const temporaryFile = EMERGENCY_STOP_FILE + '.' + process.pid + '.' + Date.now() + '.tmp';
-  // Fail closed if persisting either an emergency stop or a resume fails.
   try {
     fs.mkdirSync(path.dirname(EMERGENCY_STOP_FILE), { recursive: true });
-    fs.writeFileSync(temporaryFile, JSON.stringify({ globalEmergencyStop: stopped, updatedAt: new Date().toISOString() }), { flag: 'wx' });
+    fs.writeFileSync(temporaryFile, JSON.stringify({ globalEmergencyStop: stopped, updatedAt }), { flag: 'wx' });
     fs.renameSync(temporaryFile, EMERGENCY_STOP_FILE);
+  } catch (err) {
+    try { fs.unlinkSync(temporaryFile); } catch {}
+    throw err;
+  }
+}
+
+export function setGlobalEmergencyStop(stopped: boolean): boolean {
+  const updatedAt = new Date().toISOString();
+  // Fail closed if persisting either an emergency stop or a resume fails.
+  try {
+    writeEmergencyStopFileAtomic(stopped, updatedAt);
     globalEmergencyStop = stopped;
     emergencyStopPersistenceFailed = false;
+    // Mirror to MySQL system_settings asynchronously for multi-instance / restart durability.
+    setSystemSetting(EMERGENCY_STOP_SETTING_KEY, JSON.stringify({ globalEmergencyStop: stopped, updatedAt }), {
+      type: 'json',
+      description: 'Global emergency kill switch state for autonomous execution',
+    }).catch((dbErr: any) => {
+      console.warn('[EmergencyStop] system_settings mirror notice:', dbErr?.message);
+    });
     return stopped;
-  } catch (err) {
+  } catch {
     globalEmergencyStop = true;
     emergencyStopPersistenceFailed = true;
-    try { fs.unlinkSync(temporaryFile); } catch {}
     throw Object.assign(new Error('Emergency stop persistence failed; execution remains paused in this process.'), { status: 503 });
   }
 }
@@ -75,6 +94,43 @@ export function isGlobalEmergencyStopActive(): boolean {
     if (err?.code !== 'ENOENT') globalEmergencyStop = true;
   }
   return globalEmergencyStop;
+}
+
+export async function hydrateGlobalEmergencyStopFromDb(): Promise<void> {
+  // One-time migration from legacy public uploads/ location if present.
+  try {
+    if (!fs.existsSync(EMERGENCY_STOP_FILE) && fs.existsSync(LEGACY_EMERGENCY_STOP_FILE)) {
+      const legacyRaw = fs.readFileSync(LEGACY_EMERGENCY_STOP_FILE, 'utf-8');
+      const parsed = JSON.parse(legacyRaw);
+      if (typeof parsed?.globalEmergencyStop === 'boolean') {
+        writeEmergencyStopFileAtomic(parsed.globalEmergencyStop, parsed.updatedAt || new Date().toISOString());
+        globalEmergencyStop = parsed.globalEmergencyStop;
+      }
+      fs.unlinkSync(LEGACY_EMERGENCY_STOP_FILE);
+    }
+  } catch (err: any) {
+    console.warn('[EmergencyStop] Legacy state migration notice:', err?.message);
+  }
+
+  try {
+    const raw = await getSystemSetting(EMERGENCY_STOP_SETTING_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.globalEmergencyStop === 'boolean') {
+      let localUpdatedMs = 0;
+      try {
+        const localParsed = JSON.parse(fs.readFileSync(EMERGENCY_STOP_FILE, 'utf-8'));
+        localUpdatedMs = Date.parse(localParsed?.updatedAt || '') || 0;
+      } catch {}
+      const dbUpdatedMs = Date.parse(parsed?.updatedAt || '') || 0;
+      if (dbUpdatedMs >= localUpdatedMs || parsed.globalEmergencyStop === true) {
+        writeEmergencyStopFileAtomic(parsed.globalEmergencyStop, parsed.updatedAt || new Date().toISOString());
+        globalEmergencyStop = parsed.globalEmergencyStop;
+      }
+    }
+  } catch (err: any) {
+    console.warn('[EmergencyStop] DB hydration notice:', err?.message);
+  }
 }
 
 /**
@@ -713,8 +769,8 @@ export async function executeAutonomousAction(
       let liveGoogleSync = false;
       let googleError: string | null = null;
 
-      // Check if Google Business Profile OAuth API is configured for this tenant
-      const gmbIntegration = await getCompanyIntegration(action.company_id, 'google_gmb_oauth');
+      // Check if Google Business Profile OAuth API is configured for this tenant (auto-refresh if needed)
+      const gmbIntegration = await resolveValidGoogleOAuthIntegration(action.company_id);
       const providerReviewId = reviewEvidenceState(targetReview).providerDispatchEligible ? targetReview.external_review_id : null;
       const resource = providerReviewId ? resolveGoogleReviewResource(gmbIntegration, action.company_id, providerReviewId) : null;
       if (providerReviewId && resource) {

@@ -1,10 +1,23 @@
-import { readReservedGoogleReply } from './server/googleReviewReadback';
-import { completeGoogleReviewDispatch } from './server/db';
+import { readReservedGoogleReply, resolveGoogleReviewResource, approvedReplyMatches } from './server/googleReviewReadback';
+import { completeGoogleReviewDispatch, reserveGoogleReviewDispatch } from './server/db';
 import { selectDraftReview, parseMarketingDraft, draftKnowledgeContext } from './server/aiDraftEvidence';
 import { reviewEvidenceState } from './server/reviewEvidence';
 import { readKnowledgeBase, mutateKnowledgeRecords, searchSavedKnowledge } from './server/knowledgeBase';
-import { holidayPauseState, mergeOrdinaryEngineSettings } from './server/holidayPolicy';
+import { holidayPauseState, mergeOrdinaryEngineSettings, holidayAllowsDispatch } from './server/holidayPolicy';
 import { dispatchTenantTelegramAlert } from './server/telegramDispatch';
+import { confirmedGoogleReplyReceipt } from './src/services/draftConsistency';
+import {
+  GBP_OAUTH_CALLBACK_PATH,
+  getGoogleOAuthClientConfig,
+  getGoogleOAuthRedirectUri,
+  createGoogleOAuthAuthorizationUrl,
+  consumeGoogleOAuthState,
+  exchangeGoogleOAuthCode,
+  renderOAuthCallbackHtml,
+  normalizeGoogleResourceSegment,
+  resolveValidGoogleOAuthIntegration,
+  fetchGbpLocationReviews,
+} from './server/googleOAuth';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -113,7 +126,6 @@ import {
   getDbPool,
 } from './server/db';
 import { runSchedulerTick, resolveScheduledTimestamp } from './server/scheduler';
-import { tickJobQueue } from './server/jobQueueService';
 import {
   verifySchema,
   runMigrations,
@@ -125,6 +137,7 @@ import {
   executeAutonomousAction,
   setGlobalEmergencyStop,
   isGlobalEmergencyStopActive,
+  hydrateGlobalEmergencyStopFromDb,
 } from './server/autonomousEngine';
 import {
   syncExternalAdCampaigns,
@@ -358,19 +371,32 @@ function getAiClient(): GoogleGenAI | null {
   if (!aiClient && process.env.GEMINI_API_KEY) {
     aiClient = new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
     });
   }
   return aiClient;
 }
 
-// Resilient Gemini Generator with automatic model fallback (503) and permission cooling (403)
+async function notifyTenantTelegram(companyId: string, message: string): Promise<void> {
+  try {
+    if (!companyId) return;
+    const integration = await getCompanyIntegration(companyId, 'telegram_bot');
+    if (!integration) return;
+    await dispatchTenantTelegramAlert(integration, companyId, message);
+  } catch {
+    // Non-blocking tenant notification
+  }
+}
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+// Resilient Gemini Generator with automatic model fallback (404/429/503) and permission cooling (403)
 let accessDeniedCooldownUntil = 0;
-const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.1-flash-lite'];
+const FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
 
 async function safeGenerateContent(options: {
   prompt: string;
@@ -399,17 +425,23 @@ async function safeGenerateContent(options: {
       }
     } catch (err: any) {
       const errMsg = err?.message || String(err);
-      const is403 = errMsg.includes('403') || errMsg.includes('PERMISSION_DENIED');
-      const is503 = errMsg.includes('503') || errMsg.includes('UNAVAILABLE');
+      const status = Number(err?.status || err?.code || 0);
+      const is403 = status === 403 || errMsg.includes('403') || errMsg.includes('PERMISSION_DENIED');
+      const isFallbackable =
+        status === 404 || status === 429 || status === 503 ||
+        errMsg.includes('404') || errMsg.includes('NOT_FOUND') ||
+        errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED') ||
+        errMsg.includes('503') || errMsg.includes('UNAVAILABLE');
 
       if (is403) {
         // Cooldown for 5 minutes if project access is denied
         accessDeniedCooldownUntil = Date.now() + 5 * 60 * 1000;
+        console.warn(`[Gemini] Request rejected (HTTP 403) for model "${model}". Check GEMINI_API_KEY permissions and billing status.`);
         return null;
       }
 
-      if (is503) {
-        // Model busy; try next model in fallback list
+      if (isFallbackable) {
+        // Model unavailable, rate-limited, or busy; try next model in fallback list
         continue;
       }
 
@@ -888,7 +920,7 @@ app.put('/api/companies/:id/data', async (req, res) => {
         knowledge_base: existingPayload.knowledge_base, // Dedicated tenant knowledge mutations only.
         engine_settings: mergeOrdinaryEngineSettings(existingPayload.engine_settings, clientData.engine_settings),
         customization: clientData.customization !== undefined ? clientData.customization : existingPayload.customization,
-        isDemoMode: Boolean(clientData.isDemoMode),
+        isDemoMode: Boolean(existingPayload.isDemoMode),
       };
 
       // Keyword and competitor collections are server-owned. Dedicated endpoints mutate them.
@@ -1371,11 +1403,12 @@ app.delete('/api/companies/:id/assets/:assetId', async (req, res) => {
       return;
     }
 
-    // Delete local file from disk if present
+    // Delete local file from disk if strictly inside UPLOADS_BASE_DIR
     if (asset.url && asset.url.startsWith('/uploads/')) {
-      const relPath = asset.url.replace(/^\//, '');
-      const filePath = path.join(process.cwd(), relPath);
-      if (fs.existsSync(filePath)) {
+      const relPath = asset.url.replace(/^\/uploads\/+/, '');
+      const resolvedBase = path.resolve(UPLOADS_BASE_DIR);
+      const filePath = path.resolve(resolvedBase, relPath);
+      if (filePath.startsWith(resolvedBase + path.sep) && fs.existsSync(filePath)) {
         try {
           fs.unlinkSync(filePath);
         } catch (fErr: any) {
@@ -1676,6 +1709,19 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
       }
     }
 
+    let gbpReviewsSyncedCount: number | null = null;
+    try {
+      const gbpIntegration = await resolveValidGoogleOAuthIntegration(id);
+      if (gbpIntegration?.credentials?.accountId && gbpIntegration?.credentials?.locationId && gbpIntegration?.credentials?.oauthToken) {
+        const gbpFetch = await fetchGbpLocationReviews(gbpIntegration, id);
+        if (gbpFetch.ok) {
+          gbpReviewsSyncedCount = await syncGoogleReviewsToDatabase(id, gbpFetch.reviews);
+        }
+      }
+    } catch (gbpErr: any) {
+      console.warn('[google-profile-sync] GBP reviews.list sync notice:', gbpErr?.message);
+    }
+
     res.json({
       success: true,
       companyId: id,
@@ -1686,10 +1732,50 @@ app.post('/api/companies/:id/google-profile/sync', async (req, res) => {
       reviewSyncStatus: syncedReviewsCount === null ? 'FAILED' : 'CONFIRMED',
       ...(syncedReviewsCount === null ? { warning: 'Places profile fetched, but review ingestion could not be confirmed.' } : {}),
       syncedReviewsCount,
+      ...(gbpReviewsSyncedCount !== null ? { gbpReviewsSyncedCount } : {}),
       data: profileData,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Sync failed' });
+  }
+});
+
+// Direct Google Business Profile v4 reviews.list sync (preserves external_review_id for OAuth reply dispatch)
+app.post('/api/companies/:id/google-profile/sync-gbp-reviews', aiRateLimiter, async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+    const { id } = req.params;
+    const access = await verifyCompanyWorkspaceAccess(user, id);
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
+      return;
+    }
+    const gbpIntegration = await resolveValidGoogleOAuthIntegration(id);
+    if (!gbpIntegration) {
+      res.status(400).json({ success: false, error: 'Google Business Profile OAuth integration is not configured for this workspace.' });
+      return;
+    }
+    const fetched = await fetchGbpLocationReviews(gbpIntegration, id);
+    if (!fetched.ok) {
+      const failure = fetched as { ok: false; status: number; error: string };
+      res.status(failure.status).json({ success: false, error: failure.error });
+      return;
+    }
+    const syncedCount = await syncGoogleReviewsToDatabase(id, fetched.reviews);
+    res.json({
+      success: true,
+      companyId: id,
+      fetchedCount: fetched.reviews.length,
+      syncedCount,
+      ...(typeof fetched.totalReviewCount === 'number' ? { totalReviewCount: fetched.totalReviewCount } : {}),
+      ...(typeof fetched.averageRating === 'number' ? { averageRating: fetched.averageRating } : {}),
+    });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: err?.message || 'GBP review ingestion could not be confirmed.' });
   }
 });
 
@@ -2588,7 +2674,8 @@ app.get('/api/integrations', async (req, res) => {
         requiredFields: [
           { key: 'accountId', label: 'Google Business Account ID', placeholder: 'e.g. accounts/10839281928391', secret: false, required: true },
           { key: 'locationId', label: 'Location Resource Name', placeholder: 'e.g. locations/4829104829104', secret: false, required: true },
-          { key: 'oauthToken', label: 'OAuth2 Access / Refresh Token', placeholder: 'ya29.a0...', secret: true, required: true },
+          { key: 'oauthToken', label: 'OAuth2 Access Token (auto-filled via Connect with Google)', placeholder: 'ya29.a0...', secret: true, required: false },
+          { key: 'refreshToken', label: 'OAuth2 Refresh Token (optional, auto-filled via OAuth)', placeholder: '1//0g...', secret: true, required: false },
         ],
       },
       {
@@ -2920,18 +3007,23 @@ app.post('/api/integrations/test', async (req, res) => {
     }
 
     if (provider === 'google_gmb_oauth') {
-      const oauthToken = credentials.oauthToken?.trim();
-      const accountId = credentials.accountId?.trim();
-      if (!oauthToken || !accountId) {
+      let oauthToken = credentials.oauthToken?.trim() || '';
+      const accountId = credentials.accountId?.trim() || '';
+      if ((!oauthToken || oauthToken.includes('••••')) && companyId) {
+        const storedGmb = await resolveValidGoogleOAuthIntegration(companyId);
+        oauthToken = typeof storedGmb?.credentials?.oauthToken === 'string' ? storedGmb.credentials.oauthToken.trim() : '';
+      }
+      const accountSegment = normalizeGoogleResourceSegment(accountId, 'accounts');
+      if (!oauthToken || !accountSegment) {
         res.status(400).json({
           success: false,
-          error: 'Google Business Profile OAuth requires both Account ID and an active OAuth2 Bearer Token.',
+          error: 'Google Business Profile OAuth requires a valid Account ID (e.g. accounts/10839281928391) and an active OAuth2 Access Token (or connect with Google).',
         });
         return;
       }
 
       try {
-        const gmbRes = await fetch(`https://mybusinessaccountmanagement.googleapis.com/v1/${encodeURIComponent(accountId)}`, {
+        const gmbRes = await fetch(`https://mybusinessaccountmanagement.googleapis.com/v1/accounts/${encodeURIComponent(accountSegment)}`, {
           headers: { Authorization: `Bearer ${oauthToken}` },
           signal: AbortSignal.timeout(6000),
         });
@@ -2939,7 +3031,7 @@ app.post('/api/integrations/test', async (req, res) => {
         if (gmbRes.ok) {
           res.json({
             success: true,
-            message: `Verified! Connected to Google Business Account: ${gmbData.accountName || accountId}`,
+            message: `Verified! Connected to Google Business Account: ${gmbData.accountName || `accounts/${accountSegment}`}`,
             details: gmbData,
           });
           return;
@@ -3521,7 +3613,7 @@ app.post('/api/reviews/:id/reconcile', aiRateLimiter, async (req, res) => {
     if (!review || review.company_id !== companyId || review.id !== reviewId) {
       res.status(404).json({ success: false, error: 'Review not found in workspace' }); return;
     }
-    const integration = await getCompanyIntegration(companyId, 'google_gmb_oauth');
+    const integration = await resolveValidGoogleOAuthIntegration(companyId);
     const result = await readReservedGoogleReply(integration, companyId, review);
     if (result.code !== 'CONFIRMED' || !review.external_review_id || !review.reply_text) {
       res.status(409).json({ success: false, companyId, reviewId, code: result.code,
@@ -3536,6 +3628,94 @@ app.post('/api/reviews/:id/reconcile', aiRateLimiter, async (req, res) => {
     }
     res.json({ success: true, companyId, reviewId, review: saved, code: 'CONFIRMED', providerUpdatedAt: result.providerUpdatedAt });
   } catch { res.status(503).json({ success: false, error: 'Review reconciliation unavailable; do not resend.' }); }
+});
+
+// Explicit manual publish of a reply to Google Business Profile using durable reservation semantics
+app.post('/api/reviews/:id/publish-google', aiRateLimiter, async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) { res.status(401).json({ success: false, error: 'Authentication required' }); return; }
+    const reviewId = req.params.id;
+    const companyId = req.body?.companyId;
+    const replyText = typeof req.body?.replyText === 'string' ? req.body.replyText.trim() : '';
+    if (typeof companyId !== 'string' || !companyId.trim() || !reviewId || !replyText || replyText.length > 4096) {
+      res.status(400).json({ success: false, error: 'Workspace ID, review ID, and reply text (1–4096 chars) are required.' });
+      return;
+    }
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) { res.status(access.status).json({ success: false, error: access.error }); return; }
+    if (isGlobalEmergencyStopActive()) {
+      res.status(409).json({ success: false, error: 'Global emergency stop is active; review dispatch paused.' });
+      return;
+    }
+    const review = await getReviewById(reviewId);
+    if (!review || review.company_id !== companyId || review.id !== reviewId) {
+      res.status(404).json({ success: false, error: 'Review not found in workspace.' });
+      return;
+    }
+    const state = reviewEvidenceState(review);
+    if (!state.providerDispatchEligible || !review.external_review_id) {
+      res.status(409).json({ success: false, error: 'This review does not have a verified Google Business Profile review ID.' });
+      return;
+    }
+    if (!state.mayCreateReply) {
+      res.status(409).json({ success: false, error: 'Review already has a recorded or reserved reply. Use reconciliation if a dispatch is pending.' });
+      return;
+    }
+    const integration = await resolveValidGoogleOAuthIntegration(companyId);
+    const resource = resolveGoogleReviewResource(integration, companyId, review.external_review_id);
+    if (!resource) {
+      res.status(400).json({ success: false, error: 'Google Business Profile OAuth (Account ID, Location ID, and active token) must be configured first.' });
+      return;
+    }
+    const reserved = await reserveGoogleReviewDispatch(companyId, reviewId, review.external_review_id, replyText);
+    if (!reserved) {
+      res.status(409).json({ success: false, error: 'Could not reserve review dispatch; it may already be in progress or replied.' });
+      return;
+    }
+    let receipt: any = null;
+    let ok = false;
+    let statusCode = 502;
+    try {
+      const gmbRes = await fetch(`${resource.url}/reply`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${resource.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ comment: replyText }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      statusCode = gmbRes.status;
+      ok = gmbRes.ok;
+      receipt = await gmbRes.json().catch(() => null);
+    } catch {
+      res.status(502).json({
+        success: false,
+        code: 'DISPATCH_RESERVED',
+        error: 'Google response was not received. Reservation retained; run Reconcile before retrying.',
+      });
+      return;
+    }
+    if (!confirmedGoogleReplyReceipt(ok, receipt, replyText) || !approvedReplyMatches(receipt, replyText)) {
+      res.status(statusCode >= 400 && statusCode < 500 ? statusCode : 502).json({
+        success: false,
+        code: 'DISPATCH_RESERVED',
+        error: receipt?.error?.message || 'Google did not confirm an approved reply receipt. Reservation retained; run Reconcile before retrying.',
+      });
+      return;
+    }
+    const completed = await completeGoogleReviewDispatch(companyId, reviewId, review.external_review_id, replyText);
+    if (!completed) {
+      res.status(503).json({ success: false, error: 'Google accepted the reply, but persistence confirmation failed. Run Reconcile.' });
+      return;
+    }
+    const saved = await getReviewById(reviewId);
+    res.json({ success: true, companyId, reviewId, review: saved, message: 'Reply published and confirmed on Google Business Profile.' });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: err?.message || 'Unable to publish review reply.' });
+  }
 });
 
 // Delete a review
@@ -4880,9 +5060,9 @@ app.post(['/api/public/leads', '/api/public/lead'], leadsRateLimiter, async (req
       throw new Error('LEAD_WRITE_NOT_CONFIRMED');
     }
 
-    // Auto-dispatch Telegram alert
-    const alertMsg = `🔥 *NEW HOT LEAD RECEIVED!*\n\n🏢 *Target Business:* ${compName}\n👤 *Client:* ${newLead.name}\n🏢 *Client Org:* ${newLead.company}\n📞 *Phone:* \`${newLead.phone}\`\n💼 *Service:* ${newLead.service}\n💰 *Budget:* ${newLead.budget}\n🎯 *Intent Score:* ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\n\n📱 *Source:* ${newLead.source}`;
-    sendTelegramPushAlert(alertMsg).catch(() => {});
+    // Auto-dispatch tenant-scoped Telegram alert (never platform-wide channel)
+    const alertMsg = `NEW LEAD RECEIVED\n\nBusiness: ${compName}\nClient: ${newLead.name}\nOrg: ${newLead.company}\nPhone: ${newLead.phone}\nService: ${newLead.service}\nBudget: ${newLead.budget}\nIntent Score: ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\nSource: ${newLead.source}`;
+    notifyTenantTelegram(targetCompany.id, alertMsg).catch(() => {});
 
     res.status(201).json({ success: true, lead: { id: newLead.id } });
   } catch (err: any) {
@@ -4950,9 +5130,9 @@ app.post('/api/leads', leadsRateLimiter, validateBody(createLeadSchema), async (
       ai_suggested_reply: `Namaste ${name}! Thank you for contacting ${compName}. We have received your inquiry for ${service || 'our services'}. Our team will connect with you shortly.`,
     });
 
-    // Auto-dispatch Telegram alert
-    const alertMsg = `🔥 *NEW HOT LEAD RECEIVED!* (${newLead.source})\n\n🏢 *Target Business:* ${compName}\n👤 *Client:* ${newLead.name}\n🏢 *Client Org:* ${newLead.company}\n📞 *Phone:* \`${newLead.phone}\`\n💼 *Service:* ${newLead.service}\n💰 *Budget:* ${newLead.budget}\n🎯 *Intent Score:* ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\n\n📱 *Source:* ${newLead.source}`;
-    sendTelegramPushAlert(alertMsg).catch(() => {});
+    // Auto-dispatch tenant-scoped Telegram alert (never platform-wide channel)
+    const alertMsg = `NEW LEAD RECEIVED (${newLead.source})\n\nBusiness: ${compName}\nClient: ${newLead.name}\nOrg: ${newLead.company}\nPhone: ${newLead.phone}\nService: ${newLead.service}\nBudget: ${newLead.budget}\nIntent Score: ${newLead.intent_score !== null ? `${newLead.intent_score}%` : 'UNAVAILABLE'}\nSource: ${newLead.source}`;
+    notifyTenantTelegram(targetCompanyId, alertMsg).catch(() => {});
 
     res.status(201).json({ success: true, lead: newLead });
   } catch (error: any) {
@@ -5461,10 +5641,22 @@ app.post('/api/meta/publish-post', validateBody(metaPublishSchema), async (req, 
   }
 });
 
-// Razorpay Status Endpoint
+// Razorpay Status Endpoint (Authenticated & tenant-scoped)
 app.get('/api/razorpay/status', async (req, res) => {
   try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
     const companyId = (req.query.companyId || req.query.company_id) as string | undefined;
+    if (companyId) {
+      const access = await verifyCompanyWorkspaceAccess(user, companyId);
+      if (!access.authorized) {
+        res.status(access.status).json({ success: false, error: access.error });
+        return;
+      }
+    }
     const creds = await resolveRazorpayCredentials(companyId);
     res.json({
       success: true,
@@ -5997,6 +6189,157 @@ app.post('/api/telegram/notify', telegramAlertLimiter, async (req, res) => {
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error?.message });
+  }
+});
+
+// Inbound tenant-verified Telegram webhook (supports read-only /status command)
+app.post('/api/telegram/webhook/:companyId', telegramAlertLimiter, async (req, res) => {
+  try {
+    const companyId = req.params.companyId;
+    if (!companyId || typeof companyId !== 'string') {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const integration = await getCompanyIntegration(companyId, 'telegram_bot');
+    const botToken = typeof integration?.credentials?.botToken === 'string' ? integration.credentials.botToken.trim() : '';
+    if (!integration || !botToken) {
+      res.status(404).json({ ok: false });
+      return;
+    }
+    const storedSecret = typeof integration.credentials?.webhookSecret === 'string' && integration.credentials.webhookSecret.trim()
+      ? integration.credentials.webhookSecret.trim()
+      : crypto.createHash('sha256').update(botToken, 'utf8').digest('hex');
+    const providedSecret = typeof req.headers['x-telegram-bot-api-secret-token'] === 'string'
+      ? req.headers['x-telegram-bot-api-secret-token'].trim()
+      : '';
+    if (!timingSafeEqualString(providedSecret, storedSecret)) {
+      res.status(401).json({ ok: false });
+      return;
+    }
+
+    const incomingText = typeof req.body?.message?.text === 'string' ? req.body.message.text.trim() : '';
+    const incomingChatId = req.body?.message?.chat?.id !== undefined ? String(req.body.message.chat.id) : '';
+    const configuredChatId = typeof integration.credentials?.chatId === 'string' ? integration.credentials.chatId.trim() : '';
+    if (incomingChatId && configuredChatId && incomingChatId === configuredChatId && /^\/status(?:@\w+)?(?:\s|$)/i.test(incomingText)) {
+      const [company, leads, reviews] = await Promise.all([
+        getCompanyById(companyId),
+        getAllLeads(companyId),
+        getCompanyReviews(companyId),
+      ]);
+      const holidayAllowed = await holidayAllowsDispatch(companyId, getCompanyDataPayload);
+      const pendingReviews = reviews.filter((r) => !reviewEvidenceState(r).confirmed).length;
+      const summary = [
+        `Workspace Status — ${company?.name || companyId}`,
+        `Autopilot: ${company?.autopilot_enabled ? 'ON' : 'OFF'}`,
+        `Emergency Stop: ${isGlobalEmergencyStopActive() ? 'ACTIVE' : 'OFF'}`,
+        `Holiday Pause: ${holidayAllowed ? 'OFF' : 'PAUSED'}`,
+        `Total Leads: ${leads.length}`,
+        `Total Reviews: ${reviews.length} (${pendingReviews} pending reply)`,
+      ].join('\n');
+      await dispatchTenantTelegramAlert(integration, companyId, summary);
+    }
+
+    res.json({ ok: true });
+  } catch {
+    res.status(200).json({ ok: true });
+  }
+});
+
+// ---------------- GOOGLE BUSINESS PROFILE OAUTH 2.0 ---------------- //
+
+app.get('/api/google/oauth/url', async (req, res) => {
+  try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ success: false, error: 'Authentication required' });
+      return;
+    }
+    const companyId = typeof req.query.companyId === 'string' ? req.query.companyId.trim() : '';
+    if (!companyId) {
+      res.status(400).json({ success: false, error: 'companyId is required' });
+      return;
+    }
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) {
+      res.status(access.status).json({ success: false, error: access.error });
+      return;
+    }
+    if (!getGoogleOAuthClientConfig()) {
+      res.status(503).json({
+        success: false,
+        configured: false,
+        redirectUri: getGoogleOAuthRedirectUri(),
+        error: 'Google OAuth is not configured on the server. Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET.',
+      });
+      return;
+    }
+    const generated = createGoogleOAuthAuthorizationUrl(req, res, { companyId, userId: user.id });
+    if (!generated) {
+      res.status(503).json({ success: false, error: 'Unable to build Google authorization URL.' });
+      return;
+    }
+    res.json({ success: true, url: generated.url, redirectUri: generated.redirectUri });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to initiate Google OAuth.' });
+  }
+});
+
+app.get([GBP_OAUTH_CALLBACK_PATH, `${GBP_OAUTH_CALLBACK_PATH}/`], async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+
+    if (oauthError) {
+      consumeGoogleOAuthState(req, res, state);
+      res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: `Google denied authorization (${oauthError}).` }));
+      return;
+    }
+
+    const session = consumeGoogleOAuthState(req, res, state);
+    if (!session || !code) {
+      res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: 'Invalid or expired authorization session. Please retry from Integrations.' }));
+      return;
+    }
+
+    const [user, company] = await Promise.all([
+      findUserById(session.userId),
+      getCompanyById(session.companyId),
+    ]);
+    if (!user || !company || (company.user_id !== user.id && !user.is_platform_admin)) {
+      res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: 'Workspace authorization could not be verified.' }));
+      return;
+    }
+
+    const exchange = await exchangeGoogleOAuthCode(code, getGoogleOAuthRedirectUri());
+    if (!exchange.ok) {
+      const failure = exchange as { ok: false; error: string };
+      res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: failure.error }));
+      return;
+    }
+
+    const existing = await getCompanyIntegration(session.companyId, 'google_gmb_oauth');
+    const existingCreds = existing?.credentials || {};
+    const mergedCreds = {
+      ...existingCreds,
+      oauthToken: exchange.accessToken,
+      ...(exchange.refreshToken ? { refreshToken: exchange.refreshToken } : {}),
+      ...(exchange.expiresAt ? { expiresAt: exchange.expiresAt } : {}),
+      ...(exchange.scope ? { scope: exchange.scope } : {}),
+    };
+
+    await saveCompanyIntegration(session.companyId, 'google_gmb_oauth', {
+      status: 'connected',
+      credentials: mergedCreds,
+      config: existing?.config || {},
+      last_tested_at: new Date().toISOString(),
+      last_error: null,
+    });
+
+    res.status(200).type('html').send(renderOAuthCallbackHtml({ success: true, companyId: session.companyId }));
+  } catch (err: any) {
+    res.status(200).type('html').send(renderOAuthCallbackHtml({ success: false, error: err?.message || 'Unexpected error completing Google authorization.' }));
   }
 });
 
@@ -6599,14 +6942,24 @@ app.get('/api/companies/:id/website/export', async (req, res) => {
   }
 });
 
-// Preview standalone HTML
+// Preview standalone HTML (authenticated & workspace-scoped)
 app.get('/api/companies/:id/website/preview-html', async (req, res) => {
   try {
+    const user = await getAuthUserFromRequest(req);
+    if (!user) {
+      res.status(401).type('text/plain').send('Authentication required');
+      return;
+    }
     const companyId = req.params.id;
+    const access = await verifyCompanyWorkspaceAccess(user, companyId);
+    if (!access.authorized) {
+      res.status(access.status).type('text/plain').send('Access denied');
+      return;
+    }
     const pageId = (req.query.page as string) || 'main';
     const company = await getCompanyById(companyId);
     if (!company) {
-      res.status(404).send('<h1>Business Not Found</h1><p>The requested business workspace does not exist.</p>');
+      res.status(404).type('text/html; charset=utf-8').send('<h1>Business Not Found</h1><p>The requested business workspace does not exist.</p>');
       return;
     }
     const config = await getWebsiteConfigByCompany(companyId);
@@ -6614,7 +6967,8 @@ app.get('/api/companies/:id/website/preview-html', async (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(html);
   } catch (err: any) {
-    res.status(500).send(`<h1>Error generating preview</h1><p>${err?.message}</p>`);
+    console.error('[Website Preview] Error:', err?.message);
+    res.status(500).type('text/html; charset=utf-8').send('<h1>Error generating preview</h1><p>Unable to render preview right now.</p>');
   }
 });
 
@@ -6625,7 +6979,7 @@ app.get('/storefront/:companyId', async (req, res) => {
     const pageId = (req.query.page as string) || 'main';
     const company = await getCompanyById(companyId);
     if (!company) {
-      res.status(404).send('<h1>Storefront Not Found</h1><p>The requested business storefront is unavailable or does not exist.</p>');
+      res.status(404).type('text/html; charset=utf-8').send('<h1>Storefront Not Found</h1><p>The requested business storefront is unavailable or does not exist.</p>');
       return;
     }
     const config = await getWebsiteConfigByCompany(companyId);
@@ -6633,17 +6987,28 @@ app.get('/storefront/:companyId', async (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(html);
   } catch (err: any) {
-    res.status(500).send(`<h1>Storefront Error</h1><p>${err?.message}</p>`);
+    console.error('[Storefront] Error:', err?.message);
+    res.status(500).type('text/html; charset=utf-8').send('<h1>Storefront Error</h1><p>Unable to render storefront right now.</p>');
   }
 });
 
+// System Deployment & Environment Health Check (detailed diagnostics require platform_admin)
+app.get('/api/system/status', async (req, res) => {
+  const timestamp = new Date().toISOString();
+  const user = await getAuthUserFromRequest(req).catch(() => null);
+  if (!user || !user.is_platform_admin) {
+    res.json({
+      app: 'Aaditech BGA',
+      status: 'ok',
+      timestamp,
+    });
+    return;
+  }
 
-
-// System Deployment & Environment Health Check
-app.get('/api/system/status', (req, res) => {
   const dbStatus = getDbStatus();
   res.json({
     app: 'Aaditech BGA',
+    status: 'ok',
     subdomain: 'bga.aaditechs.in',
     environment: process.env.NODE_ENV || 'development',
     database: dbStatus,
@@ -6651,7 +7016,8 @@ app.get('/api/system/status', (req, res) => {
     mysqlConnected: dbStatus.connected,
     telegramConfigured: !!process.env.TELEGRAM_BOT_TOKEN,
     geminiConfigured: !!process.env.GEMINI_API_KEY,
-    timestamp: new Date().toISOString(),
+    googleOAuthConfigured: Boolean(getGoogleOAuthClientConfig()),
+    timestamp,
   });
 });
 
@@ -6660,17 +7026,17 @@ app.get('/api/system/status', (req, res) => {
 // Universal Scheduler & Durable Queue Tick (External Webhook Ping / Hostinger hPanel Cron)
 app.post(['/api/scheduler/tick', '/api/cron/tick'], async (req, res) => {
   try {
-    const cronSecret = req.headers['x-cron-secret'] || req.query.secret;
-    const expectedSecret = process.env.CRON_SECRET || process.env.AUTH_SECRET;
+    const headerSecret = typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'].trim() : '';
+    const expectedSecret = process.env.CRON_SECRET?.trim() || '';
 
-    // In production, require either valid secret header OR authenticated platform_admin
-    if (isProductionEnvironment()) {
+    // Require valid x-cron-secret header (CRON_SECRET only) OR authenticated platform_admin
+    if (isProductionEnvironment() || expectedSecret) {
       const user = await getAuthUserFromRequest(req);
-      const isAuthorizedSecret = expectedSecret && cronSecret === expectedSecret;
-      const isAuthorizedAdmin = user && user.is_platform_admin;
+      const isAuthorizedSecret = Boolean(expectedSecret && headerSecret && timingSafeEqualString(headerSecret, expectedSecret));
+      const isAuthorizedAdmin = Boolean(user && user.is_platform_admin);
 
       if (!isAuthorizedSecret && !isAuthorizedAdmin) {
-        res.status(403).json({ success: false, error: 'Unauthorized: Valid CRON_SECRET or platform_admin authorization required' });
+        res.status(403).json({ success: false, error: 'Unauthorized: Valid x-cron-secret header (CRON_SECRET) or platform_admin authorization required' });
         return;
       }
     }
@@ -7238,9 +7604,11 @@ Aaditech BGA (bga.aaditechs.in) is an autonomous growth engine combining local S
       });
     }
 
+    await hydrateGlobalEmergencyStopFromDb().catch(() => {});
+
     const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`Server running on http://localhost:${PORT}`);
-      // Start background automation scheduler (auto-publish, daily digest, review reminders)
+      // Start background automation scheduler (auto-publish, daily digest, review reminders, queue, autonomous cycle)
       try {
         startScheduler();
       } catch (schedErr) {

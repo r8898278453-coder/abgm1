@@ -162,6 +162,7 @@ async function runProductionReadinessMatrix() {
     date: '2026-09-28',
     content: 'Brilliant technical execution and timely delivery.',
     source: 'google',
+    provenance_status: 'GOOGLE_VERIFIED',
     sentiment: 'positive',
     replied: true,
     reply_text: 'Thank you Karan for trusting Aaditech!',
@@ -384,16 +385,18 @@ async function runProductionReadinessMatrix() {
   // 9. REVENUE ATTRIBUTION MATRIX: Explicit lead_id -> payment & ROI
   // =========================================================================
   console.log('9️⃣  REVENUE ATTRIBUTION & LIFECYCLE MATRIX');
+  const p6PaymentId = 'pay_rzplivep6001';
   const paidInvoice = await createInvoice({
+    id: 'RZP-' + crypto.createHash('sha256').update(p6PaymentId).digest('hex').slice(0, 60),
     company_id: tenantAId,
     lead_id: leadA1.id, // Explicit relationship: lead -> opportunity -> deal -> payment
     date: '2026-09-29',
     plan: 'Enterprise Cloud Retainer',
     amount: 120000,
-    gst_amount: 21600,
-    total_amount: 141600,
-    payment_method: 'Razorpay NetBanking',
-    payment_id: 'pay_rzp_live_p6_001',
+    gst_amount: 0,
+    total_amount: 120000,
+    payment_method: 'Razorpay (verified capture)',
+    payment_id: p6PaymentId,
     status: 'Paid',
   });
 

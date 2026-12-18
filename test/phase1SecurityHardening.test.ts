@@ -163,14 +163,28 @@ async function runPhase1SecurityTests() {
   // =========================================================================
   // TEST 6: Production CORS Origin Validation & Hostinger Site Support
   // =========================================================================
-  console.log('Test 6: Hostinger preview domains and production origins are allowed by CORS');
-  assert(isOriginAllowed('https://aqua-spider-820634.hostingersite.com'), 'Hostinger preview domain must be allowed');
-  assert(isOriginAllowed('https://bga.aaditechs.in'), 'Primary production domain must be allowed');
-  assert(isOriginAllowed('https://aaditechs.in'), 'Apex domain must be allowed');
-  assert(isOriginAllowed('https://tenant1.aaditechs.in'), 'Tenant subdomains must be allowed');
-  assert(isOriginAllowed('http://localhost:3000'), 'Local development origin must be allowed');
-  assert(!isOriginAllowed('https://evil-hacker.com'), 'Malicious external origin must be rejected');
-  console.log('  ✅ Test 6 Passed: Hostinger domains and production origins properly validated.');
+  console.log('Test 6: Tightened CORS allowlist and explicit ALLOWED_ORIGINS Hostinger preview support');
+  const origAllowedOrigins = process.env.ALLOWED_ORIGINS;
+  try {
+    delete process.env.ALLOWED_ORIGINS;
+    assert(!isOriginAllowed('https://aqua-spider-820634.hostingersite.com'), 'Unlisted Hostinger preview domain must be rejected by default');
+    assert(!isOriginAllowed('https://evil.hostingersite.com'), 'Arbitrary Hostinger subdomain must be rejected');
+    assert(isOriginAllowed('https://bga.aaditechs.in'), 'Primary production domain must be allowed');
+    assert(isOriginAllowed('https://aaditechs.in'), 'Apex domain must be allowed');
+    assert(isOriginAllowed('https://tenant1.aaditechs.in'), 'Tenant subdomains must be allowed');
+    assert(isOriginAllowed('http://localhost:3000'), 'Local development origin must be allowed');
+    assert(isOriginAllowed('https://localhost'), 'Capacitor Android origin must be allowed');
+    assert(isOriginAllowed('capacitor://localhost'), 'Capacitor iOS origin must be allowed');
+    assert(!isOriginAllowed('https://evil-hacker.com'), 'Malicious external origin must be rejected');
+
+    process.env.ALLOWED_ORIGINS = 'https://aqua-spider-820634.hostingersite.com';
+    assert(isOriginAllowed('https://aqua-spider-820634.hostingersite.com'), 'Explicitly allowlisted Hostinger preview domain must be allowed');
+    assert(!isOriginAllowed('https://evil.hostingersite.com'), 'Non-allowlisted Hostinger subdomain must remain rejected');
+  } finally {
+    if (origAllowedOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = origAllowedOrigins;
+  }
+  console.log('  ✅ Test 6 Passed: Tightened CORS allowlist and explicit ALLOWED_ORIGINS properly validated.');
 
   const validated = createPostSchema.parse({
     companyId: 'workspace_2', campaignId: 'campaign_1',

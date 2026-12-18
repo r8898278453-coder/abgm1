@@ -19,6 +19,7 @@ import {
   updateContentPostStatus,
   createCompany,
   createUser,
+  createLead,
   getCompanyById,
   saveCompanyIntegration,
 } from '../server/db';
@@ -545,10 +546,21 @@ async function runPhase3AcceptanceTests() {
   // TEST 8: Autonomous Action Provider Failure / Unconfigured Handling
   // =========================================================================
   console.log('Test 8: Autonomous Action Provider Failure (No Fake Verified=true)');
+  const waLead = await createLead({
+    company_id: testCompanyId,
+    name: 'WA Test Lead',
+    phone: '+919876543210',
+    service: 'SEO',
+    source: 'Web',
+    stage: 'new',
+    intent_score: 70,
+  });
+
   const waAction = await createAutonomousAction({
     company_id: testCompanyId,
     action_type: 'send_whatsapp',
-    payload: { recipientPhone: '+919876543210', message: 'Hello' },
+    payload: { leadId: waLead.id, recipientPhone: '+919876543210', message: 'Hello' },
+    source_evidence: { source: 'leads_crm', evidence_ids: [waLead.id] } as any,
     approval_status: 'approved',
     execution_state: 'idle',
     verification_state: 'unverified',

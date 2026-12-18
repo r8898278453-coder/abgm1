@@ -260,7 +260,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Footer info Bento Box */}
       <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-[11px] text-slate-500 flex items-center justify-between font-medium">
-        <span>gemini-3.8-flash</span>
+        <span>AI Growth Engine</span>
         <span className="flex items-center gap-1 text-emerald-600 font-bold">
           <CheckCircle className="w-3 h-3" /> Zero-Touch
         </span>

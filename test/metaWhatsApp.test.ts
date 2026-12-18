@@ -55,14 +55,14 @@ async function runMetaWhatsAppTests() {
     object: 'whatsapp_business_account',
     entry: [
       {
-        id: 'waba_test_9999',
+        id: '2099990001',
         changes: [
           {
             value: {
               messaging_product: 'whatsapp',
               metadata: {
                 display_phone_number: '919876543210',
-                phone_number_id: 'phone_id_9999',
+                phone_number_id: '1099990001',
               },
               contacts: [{ profile: { name: 'Rohan Sharma' }, wa_id: '919876543210' }],
               messages: [{ from: '919876543210', id: 'wamid.HBgLMTIzNDU2Nw==', timestamp: '1700000000', text: { body: 'Inquiry for AI ERP' }, type: 'text' }],
@@ -100,22 +100,22 @@ async function runMetaWhatsAppTests() {
   await saveCompanyIntegration(tenantCompanyId, 'whatsapp_cloud', {
     status: 'connected',
     credentials: {
-      phoneNumberId: 'phone_id_9999',
-      wabaId: 'waba_test_9999',
+      phoneNumberId: '1099990001',
+      wabaId: '2099990001',
       accessToken: 'EAAB_test_token',
     },
   });
 
   const mappedCompany = await findCompanyByWhatsAppIdentifier({
-    phoneNumberId: 'phone_id_9999',
-    wabaId: 'waba_test_9999',
+    phoneNumberId: '1099990001',
+    wabaId: '2099990001',
   });
   assert(mappedCompany === tenantCompanyId, `Tenant mapping must return ${tenantCompanyId}, got: ${mappedCompany}`);
 
   // Test unmatched tenant returns null (strictly NO generic fallback)
   const unmatchedCompany = await findCompanyByWhatsAppIdentifier({
-    phoneNumberId: 'phone_id_unregistered_xyz',
-    wabaId: 'waba_unregistered_xyz',
+    phoneNumberId: '9999999999',
+    wabaId: '8888888888',
   });
   assert(unmatchedCompany === null, 'Unmatched WhatsApp identifiers must NOT route to generic company');
   console.log('  ✅ Test 3 Passed: Multi-tenant isolation verified with zero generic routing leaks.');

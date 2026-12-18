@@ -77,6 +77,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [formCredentials, setFormCredentials] = useState<Record<string, string>>({});
   const [testingConnection, setTestingConnection] = useState<boolean>(false);
   const [savingConnection, setSavingConnection] = useState<boolean>(false);
+  const [connectingGoogleOAuth, setConnectingGoogleOAuth] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [systemTelegramActive, setSystemTelegramActive] = useState<boolean>(false);
 
@@ -194,6 +195,79 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       });
     } finally {
       setTestingConnection(false);
+    }
+  };
+
+  // Popup-based Google Business Profile OAuth 2.0 connection
+  const handleConnectGoogleOAuth = async () => {
+    if (!companyId || connectingGoogleOAuth) return;
+    setConnectingGoogleOAuth(true);
+    setTestResult(null);
+    try {
+      const data = await apiRequest<{ success: boolean; url?: string; error?: string }>(
+        `/api/google/oauth/url?companyId=${encodeURIComponent(companyId)}`,
+        { credentials: 'include' }
+      );
+      if (!data.success || !data.url) {
+        setTestResult({ success: false, message: data.error || 'Could not start Google authorization.' });
+        setConnectingGoogleOAuth(false);
+        return;
+      }
+
+      const popup = window.open(data.url, 'abga_google_oauth', 'width=560,height=680,scrollbars=yes');
+      if (!popup) {
+        setTestResult({ success: false, message: 'Popup was blocked by the browser. Please allow popups for this site and retry.' });
+        setConnectingGoogleOAuth(false);
+        return;
+      }
+
+      let settled = false;
+      const cleanup = () => {
+        settled = true;
+        window.removeEventListener('message', onMessage);
+        window.clearInterval(pollTimer);
+        window.clearTimeout(timeoutTimer);
+        setConnectingGoogleOAuth(false);
+      };
+
+      const onMessage = async (event: MessageEvent) => {
+        if (event.origin !== window.location.origin) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || msg.provider !== 'google_gmb_oauth') return;
+        if (settled) return;
+        cleanup();
+        if (msg.type === 'OAUTH_AUTH_SUCCESS') {
+          onEvidenceChanged?.();
+          await fetchIntegrations();
+          setTestResult({
+            success: true,
+            message: 'Google Business Profile authorized! Enter your Account ID and Location ID below (if not already set), then click Save & Activate.',
+          });
+        } else {
+          setTestResult({
+            success: false,
+            message: msg.error || 'Google authorization was cancelled or failed.',
+          });
+        }
+      };
+
+      window.addEventListener('message', onMessage);
+      const pollTimer = window.setInterval(() => {
+        if (popup.closed && !settled) {
+          cleanup();
+        }
+      }, 500);
+      const timeoutTimer = window.setTimeout(() => {
+        if (!settled) {
+          cleanup();
+        }
+      }, 5 * 60 * 1000);
+    } catch (err: any) {
+      setTestResult({
+        success: false,
+        message: err?.message || 'Unable to start Google authorization.',
+      });
+      setConnectingGoogleOAuth(false);
     }
   };
 
@@ -739,6 +813,34 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                 >
                   Official Docs <ExternalLink className="w-3 h-3" />
                 </a>
+              </div>
+            )}
+
+            {/* Direct OAuth 2.0 flow for Google Business Profile */}
+            {activeModalItem.id === 'google_gmb_oauth' && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-slate-900">Authorize with Google OAuth 2.0</div>
+                    <div className="text-[11px] text-slate-600">
+                      Grants offline access for automatic token refresh, review sync, and reply dispatch.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleConnectGoogleOAuth}
+                    disabled={connectingGoogleOAuth}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+                  >
+                    {connectingGoogleOAuth ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Key className="w-3.5 h-3.5" />}
+                    {connectingGoogleOAuth ? 'Waiting for Google...' : 'Connect with Google'}
+                  </button>
+                </div>
+                {typeof window !== 'undefined' && (
+                  <div className="text-[10px] text-slate-500 font-mono break-all">
+                    Callback URL: {window.location.origin}/api/google/oauth/callback
+                  </div>
+                )}
               </div>
             )}
 

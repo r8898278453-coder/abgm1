@@ -348,6 +348,7 @@ async function main() {
       company_id: testCompanyId,
       job_type: 'seo_scan',
       payload: { keyword: 'digital marketing navi mumbai', city: 'Navi Mumbai' },
+      scheduled_for: new Date(Date.now() - 1000).toISOString(),
       max_attempts: 3,
     });
 

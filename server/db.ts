@@ -57,6 +57,11 @@ export interface DbCompanyData {
   posts: any[];
   campaigns: any[];
   autonomous_actions: any[];
+  business?: any;
+  knowledge_base?: any;
+  engine_settings?: any;
+  customization?: any;
+  isDemoMode?: boolean;
   updated_at?: string;
 }
 
@@ -487,11 +492,52 @@ export function handleDbError(context: string, err: any): never | void {
   }
 }
 
+function resolveDatabaseConnectionConfig(): {
+  host: string;
+  user: string;
+  password: string;
+  database: string;
+  port: number;
+} | null {
+  const envHost = process.env.DB_HOST?.trim();
+  const envUser = process.env.DB_USER?.trim();
+  const envDatabase = process.env.DB_NAME?.trim();
+  if (envHost && envUser && envDatabase) {
+    return {
+      host: envHost,
+      user: envUser,
+      password: process.env.DB_PASSWORD || '',
+      database: envDatabase,
+      port: Number(process.env.DB_PORT) || 3306,
+    };
+  }
+
+  const rawUrl = process.env.DATABASE_URL?.trim();
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'mysql:' || parsed.protocol === 'mysql2:') {
+        const host = parsed.hostname;
+        const user = decodeURIComponent(parsed.username || '');
+        const password = decodeURIComponent(parsed.password || '');
+        const database = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+        const port = parsed.port ? Number(parsed.port) : 3306;
+        if (host && user && database) {
+          return { host, user, password, database, port: Number.isFinite(port) && port > 0 ? port : 3306 };
+        }
+      }
+    } catch {
+      // Malformed DATABASE_URL treated as unconfigured
+    }
+  }
+  return null;
+}
+
 export function getDbStatus(): { connected: boolean; provider: 'mysql' | 'in-memory'; configured: boolean } {
   return {
     connected: isMySqlAvailable,
     provider: isMySqlAvailable ? 'mysql' : 'in-memory',
-    configured: Boolean(process.env.DB_HOST && process.env.DB_NAME && process.env.DB_USER),
+    configured: Boolean(resolveDatabaseConnectionConfig()),
   };
 }
 
@@ -610,35 +656,36 @@ export function verifyPassword(password: string, hash: string, salt: string): bo
 
 export async function upgradeUserPassword(userId: string, newPlainPassword: string): Promise<void> {
   try {
-    const memUser = inMemoryUsers.find((u) => u.id === userId);
-    let currentHash = memUser?.password_hash;
-    let currentSalt = memUser?.salt;
-
     const db = await getDbPool();
     if (db) {
       const [rows]: any = await db.query('SELECT password_hash, salt FROM users WHERE id = ? LIMIT 1', [userId]);
-      if (rows && rows.length > 0) {
-        currentHash = rows[0].password_hash;
-        currentSalt = rows[0].salt;
+      if (!rows || rows.length === 0) return;
+      const currentHash = rows[0].password_hash;
+      const currentSalt = rows[0].salt;
+      if (currentSalt && currentHash) {
+        const expectedPrimary = crypto.pbkdf2Sync(newPlainPassword, currentSalt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST).toString('hex');
+        if (safeTimingCompare(expectedPrimary, currentHash)) {
+          return;
+        }
       }
+      const { hash, salt } = hashPassword(newPlainPassword);
+      await db.query('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?', [hash, salt, userId]);
+      console.log(`[Security] Upgraded user password hash to OWASP 210,000 iterations for user: ${userId}`);
+      return;
     }
 
-    if (currentSalt && currentHash) {
-      const expectedPrimary = crypto.pbkdf2Sync(newPlainPassword, currentSalt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST).toString('hex');
-      if (safeTimingCompare(expectedPrimary, currentHash)) {
-        // Already hashed with OWASP 210,000 iterations
+    assertNotProductionFallback('upgradeUserPassword');
+    const memUser = inMemoryUsers.find((u) => u.id === userId);
+    if (!memUser) return;
+    if (memUser.salt && memUser.password_hash) {
+      const expectedPrimary = crypto.pbkdf2Sync(newPlainPassword, memUser.salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST).toString('hex');
+      if (safeTimingCompare(expectedPrimary, memUser.password_hash)) {
         return;
       }
     }
-
     const { hash, salt } = hashPassword(newPlainPassword);
-    if (db) {
-      await db.query('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?', [hash, salt, userId]);
-    }
-    if (memUser) {
-      memUser.password_hash = hash;
-      memUser.salt = salt;
-    }
+    memUser.password_hash = hash;
+    memUser.salt = salt;
     console.log(`[Security] Upgraded user password hash to OWASP 210,000 iterations for user: ${userId}`);
   } catch (err: any) {
     console.warn('[upgradeUserPassword] error:', err?.message);
@@ -684,6 +731,7 @@ export async function getDefaultCompanyId(): Promise<string | null> {
     if (db) {
       const [rows]: any = await db.query('SELECT id FROM companies ORDER BY created_at ASC LIMIT 1');
       if (rows && rows.length > 0) return rows[0].id;
+      return null;
     }
   } catch (err: any) {
     handleDbError('getDefaultCompanyId', err);
@@ -695,21 +743,18 @@ export async function getDefaultCompanyId(): Promise<string | null> {
 export async function getDbPool(): Promise<mysql.Pool | null> {
   if (pool && isMySqlAvailable) return pool;
 
-  const host = process.env.DB_HOST;
-  const user = process.env.DB_USER;
-  const password = process.env.DB_PASSWORD;
-  const database = process.env.DB_NAME;
-  const port = Number(process.env.DB_PORT) || 3306;
-
-  if (!host || !database || !user) {
+  const dbConfig = resolveDatabaseConnectionConfig();
+  if (!dbConfig) {
     if (isProductionDatabaseMode()) {
-      const prodErr: any = new Error('DATABASE_UNAVAILABLE: MySQL connection parameters (DB_HOST, DB_NAME, DB_USER) are missing in production mode.');
+      const prodErr: any = new Error('DATABASE_UNAVAILABLE: MySQL connection parameters (DB_HOST/DB_NAME/DB_USER or DATABASE_URL) are missing in production mode.');
       prodErr.code = 'DATABASE_UNAVAILABLE';
       prodErr.status = 503;
       throw prodErr;
     }
     return null;
   }
+
+  const { host, user, password, database, port } = dbConfig;
 
   // If connection recently failed, do not hammer unreachable host on every query
   const now = Date.now();
@@ -2286,6 +2331,7 @@ export async function getCompanyIntegrationsByProvider(provider: string): Promis
           };
         });
       }
+      return [];
     }
   } catch (err: any) {
     handleDbError('getCompanyIntegrationsByProvider', err);
@@ -2330,6 +2376,23 @@ export async function saveCompanyIntegration(
            last_error = VALUES(last_error)`,
         [id, companyId, provider, data.status, credsJson, configJson, data.last_tested_at || now, data.last_error || null]
       );
+      const [idRows]: any = await db.query(
+        'SELECT id, created_at, updated_at FROM company_integrations WHERE company_id = ? AND provider = ? LIMIT 1',
+        [companyId, provider]
+      );
+      const savedRow = Array.isArray(idRows) && idRows.length > 0 ? idRows[0] : null;
+      return {
+        id: savedRow?.id || id,
+        company_id: companyId,
+        provider,
+        status: data.status,
+        credentials: decryptCredentialsObject(encryptedCreds),
+        config: data.config || {},
+        last_tested_at: data.last_tested_at || now,
+        last_error: data.last_error || null,
+        created_at: savedRow?.created_at instanceof Date ? savedRow.created_at.toISOString() : savedRow?.created_at,
+        updated_at: savedRow?.updated_at instanceof Date ? savedRow.updated_at.toISOString() : now,
+      };
     }
   } catch (err: any) {
     handleDbError('saveCompanyIntegration', err);
@@ -2504,6 +2567,7 @@ export async function getReviewCompanyId(reviewId: string): Promise<string | nul
       if (rows && rows.length > 0 && rows[0].company_id) {
         return rows[0].company_id;
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getReviewCompanyId', err);
@@ -2851,6 +2915,7 @@ export async function getContentPostCompanyId(postId: string): Promise<string | 
       if (rows && rows.length > 0 && rows[0].company_id) {
         return rows[0].company_id;
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getContentPostCompanyId', err);
@@ -3058,6 +3123,7 @@ export async function getAllScheduledPosts(): Promise<DbContentPost[]> {
           };
         });
       }
+      return [];
     }
   } catch (err: any) {
     handleDbError('getAllScheduledPosts', err);
@@ -3206,14 +3272,15 @@ export async function createPublishingRecord(
         record.error_type,
         record.error_message,
         record.idempotency_key,
-        record.published_at,
-        record.created_at,
-        record.updated_at,
+        record.published_at ? new Date(record.published_at) : null,
+        new Date(record.created_at),
+        new Date(record.updated_at),
       ]);
       return record;
     }
   } catch (err: any) {
     handleDbError('createPublishingRecord', err);
+    throw err;
   }
 
   assertNotProductionFallback('createPublishingRecord');
@@ -3231,7 +3298,7 @@ export async function updatePublishingRecord(
     const db = await getDbPool();
     if (db) {
       const setClauses: string[] = ['updated_at = ?'];
-      const setValues: any[] = [now];
+      const setValues: any[] = [new Date(now)];
 
       if (updates.status !== undefined) {
         setClauses.push('status = ?');
@@ -3255,7 +3322,7 @@ export async function updatePublishingRecord(
       }
       if (updates.published_at !== undefined) {
         setClauses.push('published_at = ?');
-        setValues.push(updates.published_at);
+        setValues.push(updates.published_at ? new Date(updates.published_at) : null);
       }
 
       setValues.push(id);
@@ -3319,6 +3386,7 @@ export async function getPublishingRecordsByPostId(postId: string): Promise<DbPu
           updated_at: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
         }));
       }
+      return [];
     }
   } catch (err: any) {
     handleDbError('getPublishingRecordsByPostId', err);
@@ -3380,6 +3448,7 @@ export async function isPostAlreadyPublished(postId: string, platform?: string):
       if (Array.isArray(rows) && rows.length > 0) {
         return true;
       }
+      return false;
     }
   } catch (err: any) {
     handleDbError('isPostAlreadyPublished', err);
@@ -3488,8 +3557,8 @@ export async function createInternalCampaign(
           campaign.planned_budget,
           JSON.stringify(campaign.channels),
           campaign.external_campaign_id,
-          campaign.created_at,
-          campaign.updated_at,
+          new Date(campaign.created_at),
+          new Date(campaign.updated_at),
         ]
       );
       const confirmed = (await getInternalCampaigns(data.company_id)).find(c => c.id === id);
@@ -3519,7 +3588,7 @@ export async function updateInternalCampaign(
     const db = await getDbPool();
     if (db) {
       const setClauses: string[] = ['updated_at = ?'];
-      const setValues: any[] = [now];
+      const setValues: any[] = [new Date(now)];
 
       if (updates.name !== undefined) {
         setClauses.push('name = ?');
@@ -3876,8 +3945,8 @@ export async function upsertExternalAdCampaign(
           record.revenue_attribution_status,
           record.roas,
           record.raw_metrics_json,
-          record.created_at,
-          record.updated_at,
+          new Date(record.created_at),
+          new Date(record.updated_at),
         ]
       );
       const confirmed = (await getExternalAdCampaigns(record.company_id)).find(c => c.provider === record.provider && c.external_campaign_id === record.external_campaign_id);
@@ -4014,6 +4083,7 @@ export async function recordThemeUsage(
         'INSERT INTO content_theme_history (id, company_id, template_id, palette_id) VALUES (?, ?, ?, ?)',
         [id, companyId, templateId, paletteId]
       );
+      return;
     }
   } catch (err: any) {
     handleDbError('recordThemeUsage', err);
@@ -4052,6 +4122,7 @@ export async function getRecentThemeHistory(
           usedAt: r.used_at instanceof Date ? r.used_at.toISOString() : String(r.used_at),
         }));
       }
+      return [];
     }
   } catch (err: any) {
     handleDbError('getRecentThemeHistory', err);
@@ -4396,6 +4467,7 @@ export async function getSubscriptionByCompany(companyId: string): Promise<DbSub
           updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
         };
       }
+      return null;
     }
   } catch (err: any) {
     handleDbError('getSubscriptionByCompany', err);
@@ -4509,6 +4581,7 @@ export async function getCustomDomainsByCompany(companyId: string): Promise<DbCu
           updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
         }));
       }
+      return [];
     }
   } catch (err: any) {
     handleDbError('getCustomDomainsByCompany', err);
@@ -5336,6 +5409,7 @@ export async function getLatestCompetitorObservations(companyId: string): Promis
           raw_payload: r.raw_payload,
         }));
       }
+      return [];
     }
   } catch (err: any) {
     handleDbError('getLatestCompetitorObservations', err);
@@ -5444,12 +5518,12 @@ export async function createAutonomousRecommendationPair(
         [recommendation.id, companyId, recommendation.observation, JSON.stringify(recommendation.evidence_ids),
           recommendation.source, recommendation.timestamp, recommendation.recommended_action, recommendation.action_type,
           JSON.stringify(recommendation.action_payload), recommendation.affected_metric, recommendation.confidence,
-          recommendation.risk, recommendation.approval_requirement, recommendation.status, now]);
+          recommendation.risk, recommendation.approval_requirement, recommendation.status, new Date(now)]);
       if (recWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_RECOMMENDATION_WRITE_UNCONFIRMED');
       const [actionWrite] = await conn.query<mysql.ResultSetHeader>(
         'INSERT INTO autonomous_actions (id, company_id, recommendation_id, action_type, payload, source_evidence, approval_status, execution_state, verification_state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [action.id, companyId, recommendation.id, action.action_type, JSON.stringify(action.payload),
-          JSON.stringify(action.source_evidence), action.approval_status, action.execution_state, action.verification_state, now]);
+          JSON.stringify(action.source_evidence), action.approval_status, action.execution_state, action.verification_state, new Date(now)]);
       if (actionWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_ACTION_WRITE_UNCONFIRMED');
       await conn.commit();
       return { recommendation, action };
@@ -5512,7 +5586,7 @@ export async function createAutonomousRecommendation(
           fullRec.risk,
           fullRec.approval_requirement,
           fullRec.status,
-          fullRec.created_at,
+          new Date(fullRec.created_at),
         ]
       );
       return fullRec;
@@ -5632,7 +5706,7 @@ export async function createAutonomousAction(
           fullAction.verification_state,
           fullAction.error,
           fullAction.executed_at,
-          fullAction.created_at,
+          new Date(fullAction.created_at),
         ]
       );
       return fullAction;
@@ -5779,12 +5853,25 @@ export async function finalizeAutonomousExecution(
       if (write.affectedRows !== 1) throw new Error('AUTONOMOUS_FINALIZATION_ACTION_UNCONFIRMED');
       const [auditWrite] = await conn.query<mysql.ResultSetHeader>(
         'INSERT INTO autonomous_audit_logs (id, company_id, action_id, actor, event_type, details, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [log.id, log.company_id, log.action_id, log.actor, log.event_type, JSON.stringify(log.details), now]);
+        [log.id, log.company_id, log.action_id, log.actor, log.event_type, JSON.stringify(log.details), new Date(now)]);
       if (auditWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_FINALIZATION_AUDIT_UNCONFIRMED');
       const row = rows[0];
-      const result: DbAutonomousAction = { ...row, ...patch,
+      const result: DbAutonomousAction = {
+        id: row.id,
+        company_id: row.company_id,
+        recommendation_id: row.recommendation_id ?? null,
+        action_type: row.action_type,
         payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
-        source_evidence: typeof row.source_evidence === 'string' ? JSON.parse(row.source_evidence) : row.source_evidence };
+        source_evidence: typeof row.source_evidence === 'string' ? JSON.parse(row.source_evidence) : row.source_evidence,
+        approval_status: row.approval_status,
+        execution_state: row.execution_state,
+        provider_response: typeof row.provider_response === 'string' ? JSON.parse(row.provider_response) : row.provider_response,
+        verification_state: row.verification_state,
+        error: row.error ?? null,
+        executed_at: row.executed_at ?? null,
+        created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at ?? now),
+        ...patch,
+      };
       await conn.commit();
       return result;
     } catch (err) {
@@ -5853,13 +5940,25 @@ export async function decideAutonomousAction(
       }
       const [auditWrite] = await conn.query<mysql.ResultSetHeader>(
         'INSERT INTO autonomous_audit_logs (id, company_id, action_id, actor, event_type, details, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [log.id, log.company_id, log.action_id, log.actor, log.event_type, JSON.stringify(log.details), log.timestamp]);
+        [log.id, log.company_id, log.action_id, log.actor, log.event_type, JSON.stringify(log.details), new Date(log.timestamp)]);
       if (auditWrite.affectedRows !== 1) throw new Error('AUTONOMOUS_DECISION_AUDIT_UNCONFIRMED');
       const row = rows[0];
-      const result: DbAutonomousAction = { ...row, ...patch,
+      const result: DbAutonomousAction = {
+        id: row.id,
+        company_id: row.company_id,
+        recommendation_id: row.recommendation_id ?? null,
+        action_type: row.action_type,
         payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload,
         source_evidence: typeof row.source_evidence === 'string' ? JSON.parse(row.source_evidence) : row.source_evidence,
-        provider_response: typeof row.provider_response === 'string' ? JSON.parse(row.provider_response) : row.provider_response };
+        approval_status: row.approval_status,
+        execution_state: row.execution_state,
+        provider_response: typeof row.provider_response === 'string' ? JSON.parse(row.provider_response) : row.provider_response,
+        verification_state: row.verification_state,
+        error: row.error ?? null,
+        executed_at: row.executed_at ?? null,
+        created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at ?? log.timestamp),
+        ...patch,
+      };
       await conn.commit();
       return result;
     } catch (err) {
@@ -6206,7 +6305,7 @@ export async function recordAutonomousAuditLog(
           fullLog.actor,
           fullLog.event_type,
           fullLog.details ? JSON.stringify(fullLog.details) : null,
-          fullLog.timestamp,
+          new Date(fullLog.timestamp),
         ]
       );
       return fullLog;
@@ -6720,6 +6819,67 @@ export async function getPendingJobsCount(companyId?: string): Promise<{ queued:
     failed: list.filter((j) => j.status === 'FAILED').length,
   };
 }
+
+// ---------------- SYSTEM SETTINGS (KEY-VALUE STORE) ---------------- //
+
+const inMemorySystemSettings = new Map<string, string>();
+
+export async function getSystemSetting(key: string): Promise<string | null> {
+  if (!key) return null;
+  try {
+    const db = await getDbPool();
+    if (db) {
+      const [rows]: any = await db.query(
+        'SELECT setting_value FROM system_settings WHERE setting_key = ? LIMIT 1',
+        [key]
+      );
+      if (Array.isArray(rows) && rows.length > 0 && rows[0].setting_value !== undefined && rows[0].setting_value !== null) {
+        return String(rows[0].setting_value);
+      }
+      return null;
+    }
+  } catch (err: any) {
+    handleDbError('getSystemSetting', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('getSystemSetting');
+  return inMemorySystemSettings.has(key) ? inMemorySystemSettings.get(key)! : null;
+}
+
+export async function setSystemSetting(
+  key: string,
+  value: string,
+  options?: { type?: string; description?: string; isPublic?: boolean }
+): Promise<void> {
+  if (!key) return;
+  const settingType = options?.type || 'string';
+  const description = options?.description || null;
+  const isPublic = options?.isPublic ? 1 : 0;
+  try {
+    const db = await getDbPool();
+    if (db) {
+      await db.query(
+        `INSERT INTO system_settings (setting_key, setting_value, setting_type, is_public, description)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           setting_value = VALUES(setting_value),
+           setting_type = VALUES(setting_type),
+           is_public = VALUES(is_public),
+           description = COALESCE(VALUES(description), description)`,
+        [key, value, settingType, isPublic, description]
+      );
+      return;
+    }
+  } catch (err: any) {
+    handleDbError('setSystemSetting', err);
+    throw err;
+  }
+
+  assertNotProductionFallback('setSystemSetting');
+  inMemorySystemSettings.set(key, value);
+}
+
 
 
 

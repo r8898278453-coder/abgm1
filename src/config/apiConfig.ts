@@ -4,4 +4,4 @@
 // so that API calls are directed to the live backend rather than the local Capacitor webview.
 
 export const API_BASE_URL: string =
-  (import.meta.env.VITE_API_BASE_URL as string) || '';
+  ((import.meta as any).env?.VITE_API_BASE_URL as string) || '';

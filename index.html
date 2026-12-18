@@ -228,7 +228,7 @@
             </p>
           </div>
 
-          <form action="/api/leads/public" method="POST" toolname="submit_lead_inquiry" tooldescription="Submit a business growth inquiry or qualified lead to Aaditech BGA" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <form action="/api/public/leads" method="POST" toolname="submit_lead_inquiry" tooldescription="Submit a business growth inquiry or qualified lead to Aaditech BGA" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label for="lead-name" class="block text-xs font-bold text-slate-700 mb-1">Full Name</label>
               <input type="text" id="lead-name" name="name" placeholder="John Doe" required class="w-full px-4 py-2 bg-white border border-slate-300 rounded-xl text-sm" />
@@ -312,9 +312,9 @@
                     companyId: { type: 'string', description: 'Optional company ID or slug' }
                   }
                 },
-                execute: async function(args) {
+                execute: async function() {
                   try {
-                    var res = await fetch('/api/db/status');
+                    var res = await fetch('/api/health');
                     return await res.json();
                   } catch (err) {
                     return { success: false, error: String(err) };
@@ -324,7 +324,7 @@
 
               modelContext.registerTool({
                 name: 'scan_local_seo_ranks',
-                description: 'Trigger a 3x3 local geo-grid rank observation across Google Maps Local 3-Pack for a target keyword.',
+                description: 'Trigger a 3x3 local geo-grid rank observation across Google Maps Local 3-Pack for a target keyword (requires authenticated session).',
                 inputSchema: {
                   type: 'object',
                   properties: {
@@ -335,9 +335,13 @@
                 },
                 execute: async function(args) {
                   try {
-                    var res = await fetch('/api/companies/' + encodeURIComponent(args.companyId) + '/keywords/scan', {
+                    var token = null;
+                    try { token = localStorage.getItem('abga_auth_token'); } catch (e) {}
+                    var headers = { 'Content-Type': 'application/json' };
+                    if (token) headers['Authorization'] = 'Bearer ' + token;
+                    var res = await fetch('/api/companies/' + encodeURIComponent(args.companyId) + '/rank-radar/scan', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: headers,
                       body: JSON.stringify({ keyword: args.keyword })
                     });
                     return await res.json();
@@ -356,13 +360,14 @@
                     name: { type: 'string', description: 'Lead contact name' },
                     email: { type: 'string', description: 'Lead contact email' },
                     phone: { type: 'string', description: 'Contact phone number' },
-                    company: { type: 'string', description: 'Business name' }
+                    company: { type: 'string', description: 'Business name' },
+                    public_form_token: { type: 'string', description: 'Workspace public form token for lead routing' }
                   },
-                  required: ['name', 'email']
+                  required: ['name', 'phone', 'public_form_token']
                 },
                 execute: async function(args) {
                   try {
-                    var res = await fetch('/api/leads/public', {
+                    var res = await fetch('/api/public/leads', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify(args)

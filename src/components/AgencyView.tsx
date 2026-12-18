@@ -27,18 +27,6 @@ interface AgencyViewProps {
   onOpenCreateCompany?: () => void;
 }
 
-interface ClientBranch {
-  id: string;
-  name: string;
-  location: string;
-  category: string;
-  growthScore: number;
-  unansweredReviews: number;
-  monthlyLeads: number;
-  rankStatus: string;
-  status: 'active' | 'warning' | 'paused';
-}
-
 export const AgencyView: React.FC<AgencyViewProps> = ({
   business,
   onNavigate = (_tab: any) => {},
@@ -48,42 +36,8 @@ export const AgencyView: React.FC<AgencyViewProps> = ({
   onOpenCreateCompany,
 }) => {
   const [activeTab, setActiveTab] = useState<'branches' | 'whitelabel'>('branches');
-  const [customDomain, setCustomDomain] = useState('portal.myagency.in');
-  const [agencyName, setAgencyName] = useState(business?.name || 'Agency Portal');
-  const [whitelabelSaved, setWhitelabelSaved] = useState(false);
 
-  // Modal State for adding Branch / Client
-  const [isAddBranchOpen, setIsAddBranchOpen] = useState(false);
-  const [newBranchName, setNewBranchName] = useState('');
-  const [newBranchLocation, setNewBranchLocation] = useState('');
-  const [newBranchCategory, setNewBranchCategory] = useState('');
-
-  const [branches, setBranches] = useState<ClientBranch[]>([]);
-
-  const handleAddBranchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newBranchName.trim()) return;
-
-    const newBranch: ClientBranch = {
-      id: `br-${Date.now()}`,
-      name: newBranchName.trim(),
-      location: newBranchLocation.trim() || 'Local Area',
-      category: newBranchCategory.trim() || 'Services',
-      growthScore: 0,
-      unansweredReviews: 0,
-      monthlyLeads: 0,
-      rankStatus: 'Unranked',
-      status: 'active',
-    };
-
-    setBranches((prev) => [newBranch, ...prev]);
-    setIsAddBranchOpen(false);
-    setNewBranchName('');
-    setNewBranchLocation('');
-    setNewBranchCategory('');
-  };
-
-  const totalBranchesCount = companies.length + branches.length;
+  const totalBranchesCount = companies.length;
 
   return (
     <div className="space-y-6 pb-12">
@@ -144,8 +98,8 @@ export const AgencyView: React.FC<AgencyViewProps> = ({
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
           <div className="text-xs font-medium text-slate-500">White-Label Status</div>
-          <div className="text-2xl font-black text-indigo-600 mt-1">ACTIVE</div>
-          <div className="text-[11px] text-indigo-700 font-semibold mt-1">Custom Branding</div>
+          <div className="text-2xl font-black text-slate-500 mt-1">NOT ENABLED</div>
+          <div className="text-[11px] text-slate-500 font-semibold mt-1">Portal rebranding pending</div>
         </div>
       </div>
 
@@ -234,246 +188,58 @@ export const AgencyView: React.FC<AgencyViewProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-between">
+          <div className="bg-white border border-slate-200 rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Branch Performance Matrix</h2>
-              <p className="text-xs text-slate-500">Physical branches, franchise outlets, and localized hub tracking</p>
+              <h2 className="text-base font-bold text-slate-900">Branches & Additional Locations</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {companies.length === 0
+                  ? 'No saved workspaces found yet. Create a workspace to track a business or branch.'
+                  : 'Create a dedicated workspace for each physical branch or client location so leads, reviews, and credentials stay isolated and persisted.'}
+              </p>
             </div>
-            <button
-              onClick={() => setIsAddBranchOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
-            >
-              <Plus className="w-4 h-4" /> Add Branch / Outlet
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {branches.map((b) => (
-              <div
-                key={b.id}
-                className="bg-white border border-slate-200 rounded-3xl p-5 shadow-xs hover:border-indigo-200 transition"
+            {onOpenCreateCompany && (
+              <button
+                onClick={onOpenCreateCompany}
+                className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs shrink-0"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-900 text-sm">{b.name}</span>
-                      {b.status === 'warning' && (
-                        <span className="px-2 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-full">
-                          Needs Review
-                        </span>
-                      )}
-                      {b.status === 'active' && (
-                        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-full">
-                          Top Tier
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1 text-xs text-slate-500 mt-1">
-                      <MapPin className="w-3.5 h-3.5 text-indigo-500" />
-                      <span>{b.location}</span>
-                    </div>
-                  </div>
-
-                  <div className="text-right">
-                    <div className="text-lg font-black text-indigo-600">{b.growthScore}</div>
-                    <div className="text-[10px] text-slate-400 font-medium">Growth Score</div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2 mt-4 pt-4 border-t border-slate-100 text-center text-xs">
-                  <div className="p-2 bg-slate-50 rounded-xl">
-                    <div className="text-slate-400 text-[10px]">Rank Position</div>
-                    <div className="font-bold text-slate-800 mt-0.5">{b.rankStatus}</div>
-                  </div>
-                  <div className="p-2 bg-slate-50 rounded-xl">
-                    <div className="text-slate-400 text-[10px]">Pending Reviews</div>
-                    <div className={`font-bold mt-0.5 ${b.unansweredReviews > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
-                      {b.unansweredReviews} unreplied
-                    </div>
-                  </div>
-                  <div className="p-2 bg-slate-50 rounded-xl">
-                    <div className="text-slate-400 text-[10px]">Leads (30d)</div>
-                    <div className="font-bold text-slate-800 mt-0.5">{b.monthlyLeads}</div>
-                  </div>
-                </div>
-
-                <div className="mt-4 flex items-center justify-between">
-                  <span className="text-[11px] text-slate-500">Autonomous Autopilot: Active</span>
-                  <button
-                    onClick={() => onNavigate('dashboard')}
-                    className="flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-800"
-                  >
-                    Manage Location <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
+                <Plus className="w-4 h-4" /> Add Branch / Workspace
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {activeTab === 'whitelabel' && (
-        <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-6">
-          <div className="flex items-start justify-between">
+        <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-5">
+          <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Globe className="w-5 h-5 text-indigo-600" />
                 White-Label Agency Branding
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Deploy this dashboard under your agency's domain with custom logo, colors, and report emails.
+              <p className="text-xs text-slate-500 mt-0.5 max-w-2xl">
+                Server-backed dashboard rebranding and automatic agency portal SSL provisioning are not yet configured in this deployment.
               </p>
             </div>
-            <span className="px-3 py-1 bg-indigo-50 text-indigo-700 text-xs font-bold rounded-full border border-indigo-100 flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" /> Agency Pro Tier
+            <span className="px-3 py-1 bg-slate-100 text-slate-700 text-xs font-bold rounded-full border border-slate-200 shrink-0">
+              Unavailable
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700">Agency Brand Name</label>
-              <input
-                type="text"
-                value={agencyName}
-                onChange={(e) => setAgencyName(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700">Custom CNAME Domain</label>
-              <input
-                type="text"
-                value={customDomain}
-                onChange={(e) => setCustomDomain(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-          </div>
-
-          <div className="p-4 bg-indigo-50 border border-indigo-100 rounded-2xl flex items-start gap-3 text-xs text-indigo-900">
-            <Sparkles className="w-4 h-4 text-indigo-600 flex-shrink-0 mt-0.5" />
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-700">
             <div>
-              <div className="font-bold">DNS Setup Instructions:</div>
-              <div className="mt-1 text-indigo-800 leading-relaxed font-mono text-[11px]">
-                CNAME target: cname.aaditechs.in | Status: SSL Provisioned & Active
+              <div className="font-bold text-slate-900">Need a custom domain for a business storefront?</div>
+              <div className="mt-0.5 text-slate-600">
+                Manage and verify per-workspace storefront domains with live DNS checks inside Website Builder.
               </div>
             </div>
-          </div>
-
-          <div className="flex items-center justify-between pt-2">
-            {whitelabelSaved ? (
-              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>White-label brand & CNAME settings saved successfully</span>
-              </div>
-            ) : <div />}
-
             <button
-              onClick={() => {
-                setWhitelabelSaved(true);
-                setTimeout(() => setWhitelabelSaved(false), 4000);
-              }}
-              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-2"
+              type="button"
+              onClick={() => onNavigate('website')}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shrink-0 flex items-center gap-1.5"
             >
-              <Check className="w-4 h-4" />
-              Save Agency Branding
+              Open Website Builder <ChevronRight className="w-3.5 h-3.5" />
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Add Branch / Client Modal */}
-      {isAddBranchOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                  <Building2 className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm text-slate-900">Add New Branch or Client Account</h3>
-                  <p className="text-[11px] text-slate-500">Syncs GBP, Local SEO & Review inbox</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsAddBranchOpen(false)}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {onOpenCreateCompany && (
-              <div className="p-3 bg-indigo-50 border border-indigo-100 rounded-2xl text-xs text-indigo-950 flex items-center justify-between">
-                <div>
-                  <div className="font-bold">Need a standalone client workspace?</div>
-                  <div className="text-[11px] text-indigo-700">Creates separate MySQL database tenant</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAddBranchOpen(false);
-                    onOpenCreateCompany();
-                  }}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition"
-                >
-                  Create Tenant →
-                </button>
-              </div>
-            )}
-
-            <form onSubmit={handleAddBranchSubmit} className="space-y-3.5 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Branch / Business Name</label>
-                <input
-                  type="text"
-                  value={newBranchName}
-                  onChange={(e) => setNewBranchName(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:bg-white focus:outline-none focus:border-indigo-600"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Location & City Area</label>
-                <input
-                  type="text"
-                  value={newBranchLocation}
-                  onChange={(e) => setNewBranchLocation(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-600"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Primary Business Category</label>
-                <input
-                  type="text"
-                  value={newBranchCategory}
-                  onChange={(e) => setNewBranchCategory(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-600"
-                  required
-                />
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsAddBranchOpen(false)}
-                  className="px-4 py-2 rounded-xl text-slate-600 font-bold hover:bg-slate-100"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-xs flex items-center gap-1.5"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Connect & Sync Branch
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

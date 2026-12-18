@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS `users` (
   `is_platform_admin` tinyint(1) NOT NULL DEFAULT 0,
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `idx_user_email` (`email`)
+  UNIQUE KEY `idx_user_email` (`email`),
+  KEY `idx_user_role` (`role`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
@@ -59,7 +60,8 @@ CREATE TABLE IF NOT EXISTS `companies` (
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_comp_public_form_token` (`public_form_token`),
-  KEY `idx_company_user` (`user_id`)
+  KEY `idx_company_user` (`user_id`),
+  KEY `idx_company_city` (`city`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
@@ -120,7 +122,9 @@ CREATE TABLE IF NOT EXISTS `reviews` (
   `provenance_status` varchar(32) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `idx_company_review` (`company_id`)
+  KEY `idx_company_review` (`company_id`),
+  KEY `idx_rev_rating` (`rating`),
+  KEY `idx_review_source` (`source`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
@@ -148,25 +152,14 @@ CREATE TABLE IF NOT EXISTS `content_posts` (
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_company_post` (`company_id`),
-  KEY `idx_post_campaign` (`company_id`, `campaign_id`)
+  KEY `idx_post_campaign` (`company_id`, `campaign_id`),
+  KEY `idx_cp_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
 -- Table structure for `autonomous_actions`
 -- --------------------------------------------------------
-CREATE TABLE IF NOT EXISTS `autonomous_actions` (
-  `id` varchar(64) NOT NULL,
-  `company_id` varchar(64) DEFAULT NULL,
-  `type` varchar(64) NOT NULL,
-  `title` varchar(255) NOT NULL,
-  `description` text NOT NULL,
-  `impact` varchar(128) DEFAULT NULL,
-  `action_type` varchar(64) NOT NULL DEFAULT 'automatic',
-  `status` varchar(32) NOT NULL DEFAULT 'pending_approval',
-  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  KEY `idx_company_action` (`company_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+-- Legacy duplicate autonomous_actions definition removed; see canonical definition below.
 
 -- --------------------------------------------------------
 -- Table structure for table `company_integrations`
@@ -495,6 +488,166 @@ CREATE TABLE IF NOT EXISTS `job_queue` (
   KEY `idx_jq_status_sched` (`status`, `scheduled_for`),
   KEY `idx_jq_company` (`company_id`),
   KEY `idx_jq_idempotency` (`idempotency_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `google_profile_cache`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `google_profile_cache` (
+  `company_id` varchar(64) NOT NULL,
+  `place_id` varchar(128) NOT NULL,
+  `data_payload` longtext NOT NULL,
+  `cached_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`company_id`),
+  KEY `idx_gpc_comp` (`company_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `processed_webhook_events`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `processed_webhook_events` (
+  `id` varchar(128) NOT NULL,
+  `event_type` varchar(64) NOT NULL,
+  `company_id` varchar(64) DEFAULT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_pwe_company` (`company_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `rank_observations`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `rank_observations` (
+  `id` varchar(64) NOT NULL,
+  `company_id` varchar(64) NOT NULL,
+  `keyword` varchar(191) NOT NULL,
+  `latitude` decimal(10,7) NOT NULL,
+  `longitude` decimal(10,7) NOT NULL,
+  `grid_index` int(11) NOT NULL,
+  `grid_label` varchar(128) DEFAULT NULL,
+  `timestamp` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `provider` varchar(64) NOT NULL,
+  `position` int(11) DEFAULT NULL,
+  `status` varchar(32) NOT NULL,
+  `source_evidence` text DEFAULT NULL,
+  `top_competitors_json` longtext DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_ro_comp_kw` (`company_id`, `keyword`),
+  KEY `idx_ro_timestamp` (`timestamp`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `competitor_observations`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `competitor_observations` (
+  `id` varchar(64) NOT NULL,
+  `company_id` varchar(64) NOT NULL,
+  `competitor_id` varchar(64) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `place_id` varchar(128) DEFAULT NULL,
+  `address` varchar(512) DEFAULT NULL,
+  `rating` decimal(3,2) DEFAULT NULL,
+  `reviews_count` int(11) DEFAULT NULL,
+  `photos_count` int(11) DEFAULT NULL,
+  `posts_per_week` decimal(4,2) DEFAULT NULL,
+  `rank_position` int(11) DEFAULT NULL,
+  `provider` varchar(64) NOT NULL,
+  `timestamp` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `status` varchar(32) NOT NULL,
+  `raw_payload` longtext DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_co_comp_competitor` (`company_id`, `competitor_id`),
+  KEY `idx_co_timestamp` (`timestamp`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `system_settings`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `system_settings` (
+  `setting_key` varchar(128) NOT NULL,
+  `setting_value` longtext NOT NULL,
+  `setting_type` varchar(32) NOT NULL DEFAULT 'string',
+  `is_public` tinyint(1) NOT NULL DEFAULT 0,
+  `description` varchar(255) DEFAULT NULL,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`setting_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `external_ad_sync_watermarks`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `external_ad_sync_watermarks` (
+  `company_id` varchar(64) NOT NULL,
+  `provider` varchar(64) NOT NULL,
+  `fetched_at` varchar(64) NOT NULL,
+  `campaign_count` int(10) unsigned NOT NULL,
+  PRIMARY KEY (`company_id`, `provider`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `whatsapp_delivery_receipts`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `whatsapp_delivery_receipts` (
+  `id` char(64) NOT NULL,
+  `company_id` varchar(64) NOT NULL,
+  `sender_id` varchar(64) NOT NULL,
+  `message_id` varchar(512) NOT NULL,
+  `recipient_id` varchar(32) NOT NULL,
+  `delivery_status` varchar(16) NOT NULL,
+  `status_rank` tinyint(3) unsigned NOT NULL,
+  `provider_timestamp` bigint(20) unsigned NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_wa_receipt_company` (`company_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `autonomous_whatsapp_dispatch_claims`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `autonomous_whatsapp_dispatch_claims` (
+  `company_id` varchar(64) NOT NULL,
+  `lead_id` varchar(64) NOT NULL,
+  `action_id` varchar(64) NOT NULL,
+  `claimed_at` varchar(64) NOT NULL,
+  PRIMARY KEY (`company_id`, `lead_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `whatsapp_service_windows`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `whatsapp_service_windows` (
+  `company_id` varchar(64) NOT NULL,
+  `sender_id` varchar(64) NOT NULL,
+  `recipient_id` varchar(32) NOT NULL,
+  `last_inbound_at` bigint(20) unsigned NOT NULL,
+  `lead_id` varchar(64) NOT NULL,
+  `opted_out` tinyint(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (`company_id`, `sender_id`, `recipient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `schema_migrations`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `schema_migrations` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `migration_name` varchar(191) NOT NULL,
+  `checksum` varchar(64) NOT NULL,
+  `applied_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `execution_time_ms` int(11) NOT NULL DEFAULT 0,
+  `success` tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_migration_name` (`migration_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+-- Table structure for `schema_migrations_lock`
+-- --------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `schema_migrations_lock` (
+  `lock_id` varchar(64) NOT NULL,
+  `is_locked` tinyint(1) NOT NULL DEFAULT 0,
+  `locked_by` varchar(128) DEFAULT NULL,
+  `locked_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`lock_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 COMMIT;

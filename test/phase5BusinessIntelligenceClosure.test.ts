@@ -1,4 +1,5 @@
 import assert from 'assert';
+import crypto from 'crypto';
 import {
   calculateGrowthIntelligenceScore,
   toGrowthScorePayload,
@@ -584,31 +585,32 @@ async function runPhase5AcceptanceTests() {
   ];
 
   // Invoices with EXPLICIT lead_id attribution (lead -> opportunity -> deal -> payment)
+  const makeRzpInvoiceId = (pid: string) => 'RZP-' + crypto.createHash('sha256').update(pid).digest('hex').slice(0, 60);
   const fullInvoices: any[] = [
     {
-      id: 'inv_001',
+      id: makeRzpInvoiceId('pay_rzplive001'),
       company_id: 'comp_full_03',
       lead_id: 'lead_won_01',
       date: '2026-09-22',
       plan: 'Healthcare Portal Project',
       amount: 150000,
-      gst_amount: 27000,
-      total_amount: 177000,
-      payment_method: 'Razorpay NetBanking',
-      payment_id: 'pay_rzp_live_001',
+      gst_amount: 0,
+      total_amount: 150000,
+      payment_method: 'Razorpay (verified capture)',
+      payment_id: 'pay_rzplive001',
       status: 'Paid',
     },
     {
-      id: 'inv_002',
+      id: makeRzpInvoiceId('pay_rzplive002'),
       company_id: 'comp_full_03',
       lead_id: 'lead_won_02',
       date: '2026-09-25',
       plan: 'CRM Automation Retainer',
       amount: 80000,
-      gst_amount: 14400,
-      total_amount: 94400,
-      payment_method: 'Razorpay UPI',
-      payment_id: 'pay_rzp_live_002',
+      gst_amount: 0,
+      total_amount: 80000,
+      payment_method: 'Razorpay (verified capture)',
+      payment_id: 'pay_rzplive002',
       status: 'Paid',
     },
   ];
@@ -668,7 +670,7 @@ async function runPhase5AcceptanceTests() {
 
   const unrepliedIssue = fullAuditItems.find((a) => a.id.includes('aud_reviews_unreplied'));
   assert.ok(unrepliedIssue, 'Must flag 1 unreplied review');
-  assert.ok(unrepliedIssue?.evidence.includes('1 of 5 reviews marked replied = false'));
+  assert.ok(unrepliedIssue?.evidence.includes('1 of 5 reviews without a confirmed reply for their source'));
   console.log('  ✅ 3.3 Audit Engine: Pinpoints exact unreplied review without generating false claims.');
 
   // 3.4 Revenue Attribution & Real ROI Calculation

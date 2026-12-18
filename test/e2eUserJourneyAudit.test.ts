@@ -304,7 +304,8 @@ async function runE2EWalkthrough() {
   console.log('📍 STEP 8: Razorpay Billing, Cryptographic Webhook & Ledger Sync');
   const testSecret = 'rzp_test_secret_key_walkthrough';
   const orderId = `order_e2e_${timestamp}`;
-  const paymentId = `pay_e2e_${timestamp}`;
+  const paymentId = `pay_e2e${timestamp}`;
+  const verifiedInvoiceId = 'RZP-' + crypto.createHash('sha256').update(paymentId).digest('hex').slice(0, 60);
   const amountInPaise = 499900; // ₹4,999.00
 
   // 1. Payment signature verification
@@ -359,19 +360,19 @@ async function runE2EWalkthrough() {
 
   // 3. Idempotent Subscription & Invoice Creation
   const invoice = await createInvoice({
-    id: `inv_${timestamp}`,
+    id: verifiedInvoiceId,
     company_id: company.id,
     date: '2026-09-24',
     plan: 'Growth Pro Monthly',
     amount: 4236.44,
-    gst_amount: 762.56,
-    total_amount: 4999.00,
+    gst_amount: 0,
+    total_amount: 4236.44,
     status: 'Paid',
     payment_id: paymentId,
     order_id: orderId,
     customer_name: 'Anjali Deshmukh',
     customer_phone: '+91 99887 66554',
-    payment_method: 'UPI / Razorpay Verified'
+    payment_method: 'Razorpay (verified capture)'
   });
 
   assert.ok(invoice && invoice.id, 'Invoice ledger record must be created');
@@ -385,14 +386,14 @@ async function runE2EWalkthrough() {
     date: '2026-09-24',
     plan: 'Growth Pro Monthly',
     amount: 4236.44,
-    gst_amount: 762.56,
-    total_amount: 4999.00,
+    gst_amount: 0,
+    total_amount: 4236.44,
     status: 'Paid',
     payment_id: paymentId, // Same payment ID
     order_id: orderId,
     customer_name: 'Anjali Deshmukh',
     customer_phone: '+91 99887 66554',
-    payment_method: 'UPI / Razorpay Verified'
+    payment_method: 'Razorpay (verified capture)'
   });
   assert.strictEqual(duplicateInvoice.id, invoice.id, 'Duplicate invoice must be deduplicated idempotently');
 
@@ -433,6 +434,7 @@ async function runE2EWalkthrough() {
     companyId: company.id,
     leads: allLeads,
     invoices: companyInvoices,
+    totalCost: 1500,
     costBySource: { Google: 1500 }
   });
 
@@ -512,8 +514,12 @@ async function runE2EWalkthrough() {
       { id: 'kr_1', keyword: 'dentist nariman point', rank: 2, previousRank: 5, searchVolume: '1,200', difficulty: 'Medium', intent: 'Commercial' } as any
     ],
     contentPosts: [
-      { id: 'cp_1', title: 'Cosmetic Veneers Before & After', type: 'service', status: 'published', platforms: ['google', 'instagram'], headline: 'Smile Makeover', caption: 'Stunning veneers', cta: 'Book Now', hashtags: ['#dentist'], imageUrl: '', scheduledDate: '2026-09-24', timeSlot: '10:00 AM' }
+      { id: 'cp_1', companyId: freshCompany!.id, title: 'Cosmetic Veneers Before & After', type: 'service', status: 'published', platforms: ['google', 'instagram'], headline: 'Smile Makeover', caption: 'Stunning veneers', cta: 'Book Now', hashtags: ['#dentist'], imageUrl: '', scheduledDate: '2026-09-24', timeSlot: '10:00 AM' }
     ],
+    publishingRecords: [
+      { company_id: freshCompany!.id, post_id: 'cp_1', platform: 'google', status: 'PUBLISHED', provider_post_id: 'receipt_e2e_1', published_at: '2026-09-24T10:00:00Z' }
+    ],
+    customDomainVerified: true,
     leads: allLeads.map(l => ({
       id: l.id,
       name: l.name,

@@ -19,7 +19,7 @@ if (typeof window !== 'undefined') {
         },
         execute: async () => {
           try {
-            const res = await fetch('/api/db/status');
+            const res = await fetch('/api/health');
             return await res.json();
           } catch (err: any) {
             return { success: false, error: String(err?.message || err) };
@@ -29,7 +29,7 @@ if (typeof window !== 'undefined') {
 
       modelContext.registerTool({
         name: 'scan_local_seo_ranks',
-        description: 'Trigger a 3x3 local geo-grid rank observation across Google Maps Local 3-Pack for a target keyword.',
+        description: 'Trigger a 3x3 local geo-grid rank observation across Google Maps Local 3-Pack for a target keyword (requires authenticated session).',
         inputSchema: {
           type: 'object',
           properties: {
@@ -40,9 +40,12 @@ if (typeof window !== 'undefined') {
         },
         execute: async (args: any) => {
           try {
-            const res = await fetch(`/api/companies/${encodeURIComponent(args.companyId)}/keywords/scan`, {
+            const token = typeof localStorage !== 'undefined' ? localStorage.getItem('abga_auth_token') : null;
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            const res = await fetch(`/api/companies/${encodeURIComponent(args.companyId)}/rank-radar/scan`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers,
               body: JSON.stringify({ keyword: args.keyword })
             });
             return await res.json();
@@ -61,13 +64,14 @@ if (typeof window !== 'undefined') {
             name: { type: 'string', description: 'Lead contact name' },
             email: { type: 'string', description: 'Lead contact email' },
             phone: { type: 'string', description: 'Contact phone number' },
-            company: { type: 'string', description: 'Business name' }
+            company: { type: 'string', description: 'Business name' },
+            public_form_token: { type: 'string', description: 'Workspace public form token for lead routing' }
           },
-          required: ['name', 'email']
+          required: ['name', 'phone', 'public_form_token']
         },
         execute: async (args: any) => {
           try {
-            const res = await fetch('/api/leads/public', {
+            const res = await fetch('/api/public/leads', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(args)

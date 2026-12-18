@@ -8,17 +8,14 @@ import cors from 'cors';
 // Allowed origins whitelist for production and development
 const ALLOWED_ORIGIN_PATTERNS: (string | RegExp)[] = [
   'https://bga.aaditechs.in',
-  'http://bga.aaditechs.in',
   'https://aaditechs.in',
-  'http://aaditechs.in',
+  'https://localhost', // Capacitor Android WebView (androidScheme: 'https')
+  'capacitor://localhost', // Capacitor iOS WebView
   'http://localhost:3000',
   'http://localhost:5173',
   'http://127.0.0.1:3000',
   'http://127.0.0.1:5173',
-  /^https?:\/\/[a-z0-9-]+\.aaditechs\.in$/, // All aaditechs.in subdomains
-  /^https?:\/\/[a-z0-9-]+\.hostingersite\.com$/, // Hostinger preview sites (e.g. aqua-spider-820634.hostingersite.com)
-  /^https:\/\/[a-z0-9-]+\.run\.app$/, // Cloud Run preview instances
-  /^https:\/\/[a-z0-9-]+\.google\.com$/, // AI Studio web app preview frames
+  /^https:\/\/[a-z0-9-]+\.aaditechs\.in$/, // HTTPS aaditechs.in subdomains only
 ];
 
 /**
@@ -27,13 +24,26 @@ const ALLOWED_ORIGIN_PATTERNS: (string | RegExp)[] = [
 export function isOriginAllowed(origin?: string | null): boolean {
   if (!origin) return true;
 
-  // Environment-configured extra allowed origins
+  // Environment-configured extra allowed origins (e.g. specific preview host)
   const envOrigins = (process.env.ALLOWED_ORIGINS || process.env.ALLOWED_ORIGIN || '')
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
 
   if (envOrigins.includes(origin)) return true;
+
+  // Allow the exact configured APP_URL origin
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl) {
+    try {
+      const parsed = new URL(appUrl);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin === origin) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
 
   return ALLOWED_ORIGIN_PATTERNS.some((pattern) => {
     if (typeof pattern === 'string') {
@@ -168,10 +178,15 @@ export function requestAuditLogger(req: Request, res: Response, next: NextFuncti
     const isApi = req.path.startsWith('/api/');
 
     if (isApi) {
+      const rawUrl = req.originalUrl || req.url;
+      const sanitizedUrl = rawUrl.replace(
+        /([?&](?:secret|token|code|state|api_?key|key|access_token|refresh_token|password|auth)=)[^&#]*/gi,
+        '$1[REDACTED]'
+      );
       const logEntry: AuditLogEntry = {
         timestamp: new Date().toISOString(),
         method: req.method,
-        url: req.originalUrl || req.url,
+        url: sanitizedUrl,
         statusCode,
         durationMs,
         clientIp,

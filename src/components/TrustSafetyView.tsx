@@ -58,49 +58,48 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
     try { await propSetHoliday(!isHolidayPaused); } finally { setBusy(false); }
   };
 
-  // Section 83: Feature Flags Controller
   const featureFlags: Record<string, FeatureFlagItem> = {
     telegram_bot: {
-      label: 'Telegram AI Bot Interface',
+      label: 'Telegram Bot Interface',
       icon: Bot,
-      enabled: true,
-      desc: 'Owner natural language command center and approval notifications (Sec 28-31)',
+      enabled: false,
+      desc: 'Owner command center and approval notifications (configure in Integrations)',
     },
     ai_autopilot: {
       label: 'Autonomous Marketing Autopilot',
       icon: Zap,
-      enabled: true,
-      desc: 'Continuous Observe → Decide → Plan → Publish loop (Sec 25, 73)',
+      enabled: false,
+      desc: 'Continuous Observe → Decide → Plan → Publish loop',
     },
     rank_tracking: {
       label: '3x3 Map Rank Geo-Grid & SEO',
       icon: TrendingUp,
-      enabled: true,
-      desc: 'Hyperlocal pin-point coordinate rank radar (Sec 9)',
+      enabled: false,
+      desc: 'Hyperlocal pin-point coordinate rank radar',
     },
     whatsapp: {
       label: 'WhatsApp Business Cloud Platform',
       icon: MessageSquare,
-      enabled: true,
-      desc: 'Official Meta Cloud API for review links, inquiries & quotes (Sec 32)',
+      enabled: false,
+      desc: 'Official Meta Cloud API for review links, inquiries & quotes',
     },
     competitor_ai: {
       label: 'Competitor Intelligence Radar',
       icon: Users2,
-      enabled: true,
-      desc: 'Weekly review velocity, SEO gaps & counter-promotions (Sec 10)',
+      enabled: false,
+      desc: 'Review velocity, SEO gaps & counter-promotions',
     },
     website_builder: {
       label: 'Mini Website & Local SEO Engine',
       icon: Globe,
-      enabled: true,
-      desc: 'Auto-generated fast web storefronts with local schema (Sec 35-37)',
+      enabled: false,
+      desc: 'Generated web storefronts with local schema',
     },
     agency_mode: {
-      label: 'Agency Multi-Client & White Label',
+      label: 'Agency Multi-Client Workspaces',
       icon: Building,
-      enabled: true,
-      desc: 'Multi-branch management with custom domain branding (Sec 43-44)',
+      enabled: false,
+      desc: 'Multi-branch management across isolated tenant workspaces',
     },
   };
   featureFlags.ai_autopilot.enabled = isAutopilotOn === true;
@@ -199,7 +198,7 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
             <div>
               <div className="flex items-center gap-2.5">
                 <h2 className="text-lg font-black tracking-wide">
-                  Business Holiday & Temporary Closure Mode (Section 75)
+                  Business Holiday & Temporary Closure Mode
                 </h2>
                 <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
                   isHolidayPaused ? 'bg-amber-200 text-amber-900' : 'bg-slate-100 text-slate-700'
@@ -233,7 +232,7 @@ export const TrustSafetyView: React.FC<TrustSafetyViewProps> = ({
           <div>
             <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
               <Sliders className="w-4 h-4 text-indigo-600" />
-              Platform Feature Flags & Controlled Rollout (Section 83)
+              Platform Feature Flags & Controlled Rollout
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Only the workspace autopilot switch is wired to backend enforcement. Other module switches are not available.

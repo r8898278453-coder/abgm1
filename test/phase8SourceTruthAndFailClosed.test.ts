@@ -16,6 +16,7 @@ import {
   saveCompanyDataPayload,
   getCompanyReviews,
   createReview,
+  syncGoogleReviewsToDatabase,
   getAllLeads,
   createLead,
   getLeadById,
@@ -75,6 +76,10 @@ import {
   CANONICAL_EXPECTED_INDEXES,
   CANONICAL_EXPECTED_CONSTRAINTS,
 } from '../server/migrator';
+import { reviewEvidenceState, scopedReviewEvidence } from '../server/reviewEvidence';
+import { resolveGoogleReviewResource, approvedReplyMatches } from '../server/googleReviewReadback';
+import { mergeOrdinaryEngineSettings } from '../server/holidayPolicy';
+import { confirmedGoogleReplyReceipt } from '../src/services/draftConsistency';
 
 async function runTest(name: string, fn: () => Promise<void>) {
   try {
@@ -369,21 +374,31 @@ async function main() {
   });
 
   await runTest('Provider-sourced reviews accurately preserve provider date, rating, and verified provenance', async () => {
-    const googleReview = {
-      company_id: 'comp_test_3',
-      author: 'Google Maps User',
+    const manualGoogleEntry = await createReview({
+      company_id: 'comp_test_3_manual',
+      author: 'Manual Paste User',
       rating: 4,
       date: '2026-04-10',
-      content: 'Great experience verified from Places API',
+      content: 'Copied manually with google source label',
       source: 'google',
-      replied: true,
-    };
+      replied: false,
+    });
+    assert.strictEqual(manualGoogleEntry.provenance_status, 'USER_ENTERED', 'Unverified createReview without explicit provenance must stay USER_ENTERED');
 
-    const created = await createReview(googleReview);
-    assert.strictEqual(created.rating, 4, 'Provider rating must be preserved');
-    assert.strictEqual(created.date, '2026-04-10', 'Provider date must be preserved');
-    assert.strictEqual(created.source, 'google', 'Provider source must be google');
-    assert.strictEqual(created.provenance_status, 'GOOGLE_VERIFIED', 'Provider provenance must be GOOGLE_VERIFIED');
+    const inserted = await syncGoogleReviewsToDatabase('comp_test_3', [{
+      author_name: 'Google Maps User',
+      rating: 4,
+      text: 'Great experience verified from Places API',
+      time: Math.floor(Date.parse('2026-04-10T00:00:00Z') / 1000),
+      review_id: 'gmb_rev_test_3',
+    }]);
+    assert.strictEqual(inserted, 1, 'Synced provider review should be inserted');
+    const synced = (await getCompanyReviews('comp_test_3')).find(r => r.external_review_id === 'gmb_rev_test_3');
+    assert.ok(synced, 'Synced provider review must be readable from storage');
+    assert.strictEqual(synced!.rating, 4, 'Provider rating must be preserved');
+    assert.strictEqual(synced!.date, '2026-04-10', 'Provider date must be preserved');
+    assert.strictEqual(synced!.source, 'google', 'Provider source must be google');
+    assert.strictEqual(synced!.provenance_status, 'GOOGLE_VERIFIED', 'Provider provenance must be GOOGLE_VERIFIED');
   });
 
   await runTest('Tenant Google Profile operations strictly require tenant credentials with no global key leakage', async () => {
@@ -733,7 +748,7 @@ async function main() {
   await runTest('Browser lifecycle warns about pending settings and attempts hidden-tab flush', async () => {
     const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
     const start = source.indexOf('  // Browser exits cannot');
-    const end = source.indexOf('  // Factory reset', start);
+    const end = source.indexOf('  const handleFactoryReset', start);
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end).replace('event: BeforeUnloadEvent', 'event');
     const make = new Function('env',
@@ -1605,7 +1620,7 @@ async function main() {
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start, end).replaceAll('export ', '').replace('value: unknown): string | null', 'value)')
       .replace('action: DbAutonomousAction', 'action').replace('code: string, message: string', 'code, message').replaceAll(' as const', '');
-    const make = new Function('env', 'const {getAllLeads,resolveWhatsAppCredentials,getCompanyById,isGlobalEmergencyStopActive,claimAutonomousWhatsAppDispatch,hasWhatsAppServiceEligibility,sendWhatsAppCloudMessage}=env;\n' +
+    const make = new Function('env', 'const {getAllLeads,resolveWhatsAppCredentials,getCompanyById,getCompanyDataPayload,holidayAllowsDispatch,isGlobalEmergencyStopActive,claimAutonomousWhatsAppDispatch,hasWhatsAppServiceEligibility,sendWhatsAppCloudMessage}=env;\n' +
       code + '\nreturn {normalizeAutonomousRecipient,dispatchApprovedLeadFollowup};');
     const base = { id: 'a1', company_id: 'c1', approval_status: 'approved',
       payload: { leadId: 'l1', recipientPhone: '+91 98200 12345', message: 'Thank you for your inquiry.' },
@@ -1618,6 +1633,8 @@ async function main() {
         getAllLeads: async () => opts.leads ?? [lead],
         resolveWhatsAppCredentials: async () => ({ configured: !opts.missing, phoneNumberId: opts.sender || '123' }),
         getCompanyById: async () => ({ autopilot_enabled: !opts.paused }),
+        getCompanyDataPayload: async () => ({}),
+        holidayAllowsDispatch: async () => !opts.holidayPaused,
         isGlobalEmergencyStopActive: () => !!opts.emergency,
         claimAutonomousWhatsAppDispatch: async () => !opts.duplicate,
         hasWhatsAppServiceEligibility: async () => !opts.ineligible && !(opts.revoked && ++eligibilityChecks > 1),
@@ -1668,17 +1685,24 @@ async function main() {
     const code = source.slice(start, end)
       .replace("let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED'", 'let replyStatus')
       .replace('let googleError: string | null', 'let googleError').replace('apiErr: any', 'apiErr') + '}';
-    const make = new Function('env', 'const {action,actionId,nowIso,context,getCompanyReviews,getCompanyIntegration,getCompanyById,isGlobalEmergencyStopActive,fetch,AbortSignal,updateReviewReply,finalizeOutcome}=env;\nreturn (async()=>{' + code + '})();');
-    const review = { id: 'r1', company_id: 'c1', replied: false, external_review_id: 'google1', provenance_status: 'GOOGLE_VERIFIED' };
+    const make = new Function('env', 'const {action,actionId,nowIso,context,getCompanyReviews,getCompanyIntegration,resolveValidGoogleOAuthIntegration,scopedReviewEvidence,reviewEvidenceState,resolveGoogleReviewResource,reserveGoogleReviewDispatch,completeGoogleReviewDispatch,confirmedGoogleReplyReceipt,approvedReplyMatches,getCompanyDataPayload,holidayAllowsDispatch,getCompanyById,isGlobalEmergencyStopActive,fetch,AbortSignal,updateReviewReply,finalizeOutcome}=env;\nreturn (async()=>{' + code + '})();');
+    const review = { id: 'r1', company_id: 'c1', source: 'google', replied: false, external_review_id: 'google1', provenance_status: 'GOOGLE_VERIFIED' };
     const setup = (opts: any = {}) => {
-      const requests: any[] = [], writes: any[] = [];
-      return { requests, writes, run: () => make({
+      const requests: any[] = [], writes: any[] = [], completions: any[] = [];
+      const integration = opts.configured ? { company_id: 'c1', provider: 'google_gmb_oauth', credentials: { oauthToken: 'fixture', accountId: 'a', locationId: 'l' } } : null;
+      return { requests, writes, completions, run: () => make({
         action: { company_id: 'c1', action_type: 'review_reply', payload: { reviewId: 'r1', replyText: 'Thank you', ...opts.payload } },
         actionId: 'a1', nowIso: '2026-10-01T00:00:00Z', context: {},
         getCompanyReviews: async () => opts.reviews ?? [review],
-        getCompanyIntegration: async () => opts.configured ? { credentials: { oauthToken: 'fixture', accountId: 'a', locationId: 'l' } } : null,
+        getCompanyIntegration: async () => integration,
+        resolveValidGoogleOAuthIntegration: async () => integration,
+        scopedReviewEvidence, reviewEvidenceState, resolveGoogleReviewResource, confirmedGoogleReplyReceipt, approvedReplyMatches,
+        reserveGoogleReviewDispatch: async () => true,
+        completeGoogleReviewDispatch: async (...args: any[]) => { completions.push(args); return !opts.dbFail; },
+        getCompanyDataPayload: async () => ({}),
+        holidayAllowsDispatch: async () => !opts.holidayPaused,
         getCompanyById: async () => ({ autopilot_enabled: true }), isGlobalEmergencyStopActive: () => !!opts.emergency, AbortSignal,
-        fetch: async (url: string, options: any) => { requests.push({ url, options }); return { ok: !opts.fail }; },
+        fetch: async (url: string, options: any) => { requests.push({ url, options }); return { ok: !opts.fail, status: opts.fail ? 500 : 200, json: async () => ({ comment: 'Thank you', updateTime: '2026-10-01T00:00:00Z', reviewReplyState: 'APPROVED' }) }; },
         updateReviewReply: async (...args: any[]) => { writes.push(args); return !opts.dbFail; },
         finalizeOutcome: async () => { if (opts.stateFail) throw new Error('AUTONOMOUS_FINALIZATION_UNCONFIRMED'); return { execution_state: 'executed', verification_state: 'verified' }; },
       }) };
@@ -1693,7 +1717,7 @@ async function main() {
     const accepted = await t.run();
     assert.equal(accepted.providerResponse.replyStatus, 'GOOGLE_PUBLISHED');
     assert.ok(t.requests[0].url.endsWith('/reviews/google1/reply'));
-    assert.equal(t.writes[0][3], 'GOOGLE_PUBLISHED');
+    assert.equal(t.completions.length, 1);
     t = setup({ configured: true, payload: { externalReviewId: 'foreign' } });
     await assert.rejects(() => t.run(), /REVIEW_PROVIDER_ID_MISMATCH/);
     assert.equal(t.requests.length, 0);
@@ -1724,7 +1748,7 @@ async function main() {
       .replace('action: DbAutonomousAction', 'action').replace('code: string, message: string', 'code, message')
       .replaceAll(' as const', '');
     const make = new Function('env',
-      'const {getCompanyExternalAdCampaigns,getCompanyIntegration,getCompanyById,isGlobalEmergencyStopActive,fetch,AbortSignal}=env;\n' +
+      'const {getCompanyExternalAdCampaigns,getCompanyIntegration,getCompanyById,getCompanyDataPayload,holidayAllowsDispatch,isGlobalEmergencyStopActive,fetch,AbortSignal}=env;\n' +
       code + '\nreturn {isFreshAdEvidence,executeVerifiedMetaCampaignStatusChange};');
     const stamp = new Date().toISOString();
     const base = { company_id: 'c1', approval_status: 'approved',
@@ -1739,6 +1763,8 @@ async function main() {
         getCompanyExternalAdCampaigns: async () => opts.ads ?? [ad],
         getCompanyIntegration: async () => opts.missing ? null : { credentials: { accessToken: 'fixture', adAccountId: 'act_42' } },
         getCompanyById: async () => ({ autopilot_enabled: !opts.paused }),
+        getCompanyDataPayload: async () => ({}),
+        holidayAllowsDispatch: async () => !opts.holidayPaused,
         isGlobalEmergencyStopActive: () => !!opts.emergency, AbortSignal,
         fetch: async (url: string, options: any) => {
           calls.push({ url, options });
@@ -1798,7 +1824,7 @@ async function main() {
     assert.equal(t.isFreshAdEvidence(stamp, Date.parse(stamp) + 86400001), false);
     assert.equal(t.isFreshAdEvidence(stamp, Date.parse(stamp) - 1), false);
     assert.ok(source.includes('ad.conversions === 0 && isFreshAdEvidence(ad.fetched_at)'));
-    assert.ok(source.includes("execution_state: 'executing' as const"));
+    assert.ok(source.includes("execution_state: 'executing'"));
     assert.ok(!source.includes('process.env.META_ADS_ACCESS_TOKEN'));
   });
 
@@ -2091,8 +2117,8 @@ async function main() {
       .replaceAll(": ContentPost['status']", '')
       .replaceAll(' as const', '');
     const makeHandlers = new Function('env',
-      'const {activeCompanyId, activeCompanyIdRef, workspaceLoadGeneration, dashboardPublishInFlight, setPostActionError, setContentPosts, contentPosts, publishContentPostApi, reconcileContentPostApi,refreshGrowthScore = () => {}} = env;\\n' +
-      handlers + '\\nreturn {handlePublishPost, handleConfirmedPostPublished, handleConfirmedPostDeleted};');
+      'const {activeCompanyId, activeCompanyIdRef, workspaceLoadGeneration, dashboardPublishInFlight, setPostActionError, setContentPosts, contentPosts, publishContentPostApi, reconcileContentPostApi, refreshGrowthScore = () => {}} = env;\n' +
+      handlers + '\nreturn {handlePublishPost, handleConfirmedPostPublished, handleConfirmedPostDeleted};');
     const setup = (initialStatus = 'scheduled') => {
       let posts = [{ id: 'p1', status: initialStatus }, { id: 'p2', status: 'draft' }];
       let error: string | null = null;
@@ -2217,7 +2243,7 @@ async function main() {
     const end = source.indexOf('  const schedulingInFlight', start);
     assert.ok(start >= 0 && end > start);
     const make = new Function('env',
-      'const {companyId,savePostInFlight,generatedPost,setPostActionError,setIsSavingPost,setScheduleSuccessToast,contentType,targetPlatform,renderedReelUrl,scheduleDate,scheduleTimeSlot,createContentPostApi,setLocalPosts,onAddNewPost}=env;\n' +
+      'const {companyId,savePostInFlight,generationInFlight,creativeInFlight,reelInFlight,creativeCopyKey,reelCopyKey,copyKey,generatedPost,setPostActionError,setIsSavingPost,setScheduleSuccessToast,contentType,targetPlatform,renderedReelUrl,scheduleDate,scheduleTimeSlot,createContentPostApi,setLocalPosts,onAddNewPost}=env;\n' +
       source.slice(start, end).replace('const postPayload: Partial<ContentPost>', 'const postPayload') + '\nreturn handleSchedulePost;');
     for (const mode of ['confirmed', 'unconfirmed', 'wrong company', 'wrong status', 'concurrent', 'missing workspace']) {
       let posts: any[] = [{ id: 'existing' }];
@@ -2226,6 +2252,8 @@ async function main() {
       const handler = make({
         companyId: mode === 'missing workspace' ? undefined : 'c1',
         savePostInFlight: { current: mode === 'concurrent' },
+        generationInFlight: { current: false }, creativeInFlight: { current: false }, reelInFlight: { current: false },
+        creativeCopyKey: null, reelCopyKey: null, copyKey: 'k1',
         generatedPost: { title: 'Example', caption: 'Review this content' },
         setPostActionError: () => {}, setIsSavingPost: () => {}, setScheduleSuccessToast: () => {},
         contentType: 'offer', targetPlatform: 'google', renderedReelUrl: null,
@@ -2328,13 +2356,17 @@ async function main() {
     const code = source.slice(start, end)
       .replaceAll(': string', '')
       .replaceAll(': Partial<ReviewItem>', '')
+      .replaceAll(': ReviewItem', '')
       .replaceAll(': ContentPost', '')
+      .replaceAll(': Promise<boolean>', '')
+      .replaceAll(': Promise<void>', '')
+      .replaceAll(': boolean', '')
       .replaceAll(' as ReviewItem', '');
     const makeHandlers = new Function('env',
-      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,quickReviewInFlight,setPostActionError,reviews,business,setReviews,setContentPosts,replyToReviewApi,refreshGrowthScore = () => {}}=env;\\n' +
-      code + '\\nreturn {handleQuickApproveReviews,handleAddReviewReply,handleAddNewReview,handleDeleteReview,handleAddNewPost};');
+      'const {activeCompanyId,activeCompanyIdRef,workspaceLoadGeneration,reviewRefreshGeneration = { current: 0 },reviewsRevision = { current: 0 },quickReviewInFlight,setPostActionError,reviews,business,setReviews,setContentPosts,replyToReviewApi,fetchCompanyReviews = async () => [],scopedReviewEvidence,reviewEvidenceState,refreshGrowthScore = () => {}}=env;\n' +
+      code + '\nreturn {handleQuickApproveReviews,handleAddReviewReply,handleAddNewReview,handleDeleteReview,handleAddNewPost};');
     const setup = () => {
-      const initial = [{ id: 'rev_1', replied: false }, { id: 'rev_2', replied: false }];
+      const initial = [{ id: 'rev_1', company_id: 'c1', source: 'manual', replied: false }, { id: 'rev_2', company_id: 'c1', source: 'manual', replied: false }];
       let reviews: any[] = initial;
       let posts: any[] = [];
       let calls = 0;
@@ -2350,7 +2382,9 @@ async function main() {
         business: { name: 'Test' },
         setReviews: (update: (previous: any[]) => any[]) => { reviews = update(reviews); },
         setContentPosts: (update: (previous: any[]) => any[]) => { posts = update(posts); },
-        replyToReviewApi: async (id: string) => { calls++; return id === 'rev_1'; },
+        replyToReviewApi: async (id: string) => { calls++; return id === 'rev_1' ? { id: 'rev_1', company_id: 'c1', source: 'manual', replied: true, replyStatus: 'LOCAL_ONLY' } : null; },
+        scopedReviewEvidence,
+        reviewEvidenceState,
       });
       return { handlers, generation, reviews: () => reviews, posts: () => posts, calls: () => calls, error: () => error };
     };
@@ -2373,7 +2407,7 @@ async function main() {
     assert.ok(t.reviews().every(r => !r.replied));
 
     t = setup();
-    t.handlers.handleAddReviewReply('rev_1', 'confirmed');
+    t.handlers.handleAddReviewReply({ id: 'rev_1', company_id: 'c1', source: 'manual', replied: true, replyText: 'confirmed', replyStatus: 'LOCAL_ONLY' });
     t.handlers.handleAddNewReview({ id: 'rev_3' });
     t.handlers.handleAddNewReview({ id: 'rev_3', author: 'updated' });
     t.handlers.handleDeleteReview('rev_2');
@@ -2388,7 +2422,7 @@ async function main() {
 
     t = setup();
     t.generation.current++;
-    t.handlers.handleAddReviewReply('rev_1', 'stale');
+    t.handlers.handleAddReviewReply({ id: 'rev_1', company_id: 'c1', source: 'manual', replied: true, replyText: 'stale', replyStatus: 'LOCAL_ONLY' });
     t.handlers.handleAddNewReview({ id: 'rev_3' });
     t.handlers.handleDeleteReview('rev_2');
     t.handlers.handleAddNewPost({ id: 'post_1' });
@@ -2398,7 +2432,7 @@ async function main() {
     assert.ok(!source.includes('await createReviewApi('));
     assert.ok(!source.includes('await deleteReviewApi('));
     assert.ok(!source.includes('await createContentPostApi('));
-    assert.equal(source.split('key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}').length, 4);
+    assert.equal(source.split('key={JSON.stringify([activeCompanyId, workspaceLoadGeneration.current])}').length, 7);
   });
 
   await runTest('Autonomous execution refreshes confirmed workspace records without synthesizing outcomes', async () => {
@@ -2467,7 +2501,7 @@ async function main() {
       .replace(": 'decision' | 'execute'", '').replace(": 'approve' | 'reject'", '')
       .replaceAll(': string', '').replaceAll('err: any', 'err');
     const makeHandlers = new Function('env',
-      'const {companyId,isMounted,switchInFlight,actionInFlight,actions,setBusyActionIds,isEmergencyPaused,isAutopilotOn,safetyRef,confirmedRef,uncertainActions,setUncertainIds,invalidateConfirmation,apiRequest,setActions,setStatusNotice,onApproveAction,fetchAutonomousData}=env;\n' +
+      'const {companyId,isMounted,switchInFlight,actionInFlight,actions,setBusyActionIds,isEmergencyPaused,isHolidayPaused,isAutopilotOn,safetyRef,confirmedRef,uncertainActions,setUncertainIds,invalidateConfirmation,apiRequest,setActions,setStatusNotice,onApproveAction,fetchAutonomousData}=env;\n' +
       code + '\nreturn {handleDecision,handleExecuteAction,getAutonomousActionControls};');
     const setup = (approval = 'pending_approval', state = 'idle') => {
       const calls: string[] = [], states: any[] = [];
@@ -2475,7 +2509,7 @@ async function main() {
       const action = { id: 'a1', company_id: 'c1', approval_status: approval, execution_state: state };
       const env = {
         companyId: 'c1', isMounted: { current: true }, switchInFlight: { current: false }, actionInFlight: { current: new Set<string>() },
-        actions: [action], setBusyActionIds: () => {}, isEmergencyPaused: false, isAutopilotOn: true,
+        actions: [action], setBusyActionIds: () => {}, isEmergencyPaused: false, isHolidayPaused: false, isAutopilotOn: true,
         safetyRef: { current: { paused: false } }, confirmedRef: { current: true }, uncertainActions: { current: new Set<string>() },
         setUncertainIds: () => {}, invalidateConfirmation: () => { env.confirmedRef.current = false; },
         apiRequest: async (url: string): Promise<any> => {
@@ -2560,9 +2594,9 @@ async function main() {
     const end = source.indexOf('\n  useEffect(', start);
     assert.ok(start >= 0 && end > start);
     const code = source.slice(start,end).replaceAll(/apiRequest<\{[^}]+\}>/g,'apiRequest');
-    const make = new Function('env', 'const {companyId,isMounted,refreshGeneration,confirmedRef,safetyRef,switchInFlight,apiRequest,setDataConfirmed,setActions,uncertainActions,setUncertainIds,setRecommendations,setAuditLogs,setIsAutopilotOn,setIsEmergencyPaused}=env;\n' + code + '\nreturn fetchAutonomousData;');
+    const make = new Function('env', 'const {companyId,isMounted,refreshGeneration,confirmedRef,safetyRef,switchInFlight,apiRequest,setDataConfirmed,setActions,uncertainActions,setUncertainIds,setRecommendations,setAuditLogs,setIsAutopilotOn,setIsEmergencyPaused,setIsHolidayPaused}=env;\n' + code + '\nreturn fetchAutonomousData;');
     const action = { id: 'a1', company_id: 'c1', execution_state: 'idle' };
-    const status = { success: true, companyId: 'c1', autopilotEnabled: true, globalEmergencyStop: false };
+    const status = { success: true, companyId: 'c1', autopilotEnabled: true, globalEmergencyStop: false, holidayPaused: false };
     const setup = (mode = 'valid') => {
       let stored: any[] = [];
       const env = {
@@ -2570,7 +2604,7 @@ async function main() {
         safetyRef: {current: {paused: true}}, switchInFlight: {current: false}, uncertainActions: {current: new Set(['a1'])},
         setDataConfirmed: () => {}, setActions: (v: any[]) => { stored = v; },
         setUncertainIds: () => {}, setRecommendations: () => {}, setAuditLogs: () => {},
-        setIsAutopilotOn: () => {}, setIsEmergencyPaused: () => {},
+        setIsAutopilotOn: () => {}, setIsEmergencyPaused: () => {}, setIsHolidayPaused: () => {},
         apiRequest: async (url: string): Promise<any> => {
           if (url.includes('/status?')) {
             if (mode === 'status fails') throw new Error('offline');
@@ -2625,17 +2659,19 @@ async function main() {
     const mutationEnd = route.indexOf('\n    });', mutationStart);
     assert.ok(mutationStart >= 0 && mutationEnd > mutationStart);
     const mutation = route.slice(mutationStart, mutationEnd).replaceAll(': any', '');
-    const make = new Function('clientData', 'company', 'return (' + mutation + '\n});');
+    const make = new Function('clientData', 'company', 'mergeOrdinaryEngineSettings', 'return (' + mutation + '\n});');
     const auditItems = [
       { id: 'open', resolved: false, status: 'MANUAL_ACTION_REQUIRED', lifecycleHistory: [{ status: 'OPEN' }] },
       { id: 'closed', resolved: true, status: 'RESOLVED', resolvedAt: '2026-12-14T00:00:00Z' },
     ];
-    const existing = { audit_items: auditItems, business: { name: 'Tenant' }, growth_score: { overall: 42 } };
+    const existing = { audit_items: auditItems, business: { name: 'Tenant' }, growth_score: { overall: 42 }, knowledge_base: { documents: [{ id: 'kb1' }] } };
     const company = { id: 'c1', name: 'Tenant', category: 'Services', city: 'Mumbai' };
     for (const audit_items of [[], [{ id: 'open', resolved: true }, { id: 'closed', resolved: false }], [{ id: 'injected', resolved: true }], null]) {
-      const saved = make({ audit_items, knowledge_base: { documents: [] } }, company)(existing);
+      const saved = make({ audit_items, knowledge_base: { documents: [] }, customization: { accent: 'indigo' }, isDemoMode: true }, company, mergeOrdinaryEngineSettings)(existing);
       assert.deepEqual(saved.audit_items, auditItems);
-      assert.deepEqual(saved.knowledge_base, { documents: [] });
+      assert.deepEqual(saved.knowledge_base, existing.knowledge_base);
+      assert.deepEqual(saved.customization, { accent: 'indigo' });
+      assert.equal(saved.isDemoMode, false);
     }
     const scoreStart = server.indexOf("app.post('/api/companies/:id/growth-score/recalculate',");
     const scoreEnd = server.indexOf('\n});', scoreStart);
@@ -3154,19 +3190,22 @@ async function main() {
       .replaceAll(': DbAutonomousRecommendation[]', '').replaceAll(': DbAutonomousAction[]', '')
       .replaceAll(": 'auto' | 'required'", '').replaceAll(": 'low' | 'medium' | 'high'", '')
       .replaceAll('new Set<string>()', 'new Set()');
-    const names = ['getCompanyById', 'isGlobalEmergencyStopActive', 'getLatestKeywordObservations',
-      'getLatestCompetitorObservations', 'getCompanyReviews', 'getAllLeads',
+    const names = ['getCompanyById', 'getCompanyDataPayload', 'holidayAllowsDispatch', 'isGlobalEmergencyStopActive', 'getLatestKeywordObservations',
+      'getLatestCompetitorObservations', 'getCompanyReviews', 'scopedReviewEvidence', 'reviewEvidenceState', 'getAllLeads',
       'getCompanyExternalAdCampaigns', 'getAutonomousActionsByCompany', 'readRankMetricEvidence',
       'createAutonomousRecommendationPair', 'normalizeAutonomousRecipient',
       'isFreshAdEvidence', 'recordAutonomousAuditLog'];
     const make = new Function('env', 'const {' + names.join(',') + '}=env;\n' + code +
       '\nreturn {runAutonomousCycle,hasExistingAutonomousSubject,buildReviewRecommendationEvidence};');
     const review = { id: 'r1', company_id: 'c1', author: 'Customer', rating: null, replied: false, source: 'manual' };
-    const verified = { ...review, id: 'r2', rating: 5, provenance_status: 'GOOGLE_VERIFIED', external_review_id: 'google1' };
+    const verified = { ...review, id: 'r2', source: 'google', rating: 5, provenance_status: 'GOOGLE_VERIFIED', external_review_id: 'google1' };
     const rank = { id: 'rank1', company_id: 'c1', keyword: 'web design', position: 5, status: 'VERIFIED' };
     const actions: any[] = [];
     const env = {
       getCompanyById: async () => ({ name: 'Tenant', city: 'Mumbai', autopilot_enabled: 1 }),
+      getCompanyDataPayload: async () => ({}),
+      holidayAllowsDispatch: async () => true,
+      scopedReviewEvidence, reviewEvidenceState,
       isGlobalEmergencyStopActive: () => false,
       getLatestKeywordObservations: async () => [rank, { ...rank, id: 'rank2', keyword: ' WEB DESIGN ' }, { ...rank, id: 'bad', status: 'FAILED' }],
       getLatestCompetitorObservations: async () => [], getCompanyReviews: async () => [review, verified, { ...review, id: 'foreign', company_id: 'foreign' }],
@@ -3481,7 +3520,7 @@ async function main() {
       .replace(': Promise<ExecutionResult>', '').replace('outcome: Parameters<typeof finalizeAutonomousExecution>[1]', 'outcome')
       .replace('(): ExecutionResult', '()').replace("let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED'", 'let replyStatus')
       .replace('let googleError: string | null', 'let googleError').replaceAll('err: any', 'err').replace('apiErr: any', 'apiErr');
-    const runEngine = new Function('env', 'const {getAutonomousActionById,getCompanyById,isGlobalEmergencyStopActive,checkActionRateLimit,updateAutonomousAction,dispatchApprovedLeadFollowup,finalizeAutonomousExecution}=env;\n' + executable + '\nreturn executeAutonomousAction;');
+    const runEngine = new Function('env', 'const {getAutonomousActionById,getCompanyById,getCompanyDataPayload,holidayAllowsDispatch,isGlobalEmergencyStopActive,checkActionRateLimit,updateAutonomousAction,dispatchApprovedLeadFollowup,finalizeAutonomousExecution}=env;\n' + executable + '\nreturn executeAutonomousAction;');
     for (const mode of ['success', 'finalization throws', 'finalization stale', 'provider throws', 'provider blocked', 'readback throws']) {
       let writes = 0, dispatches = 0, finalizations = 0, reads = 0;
       let observedOutcome: any;
@@ -3489,6 +3528,8 @@ async function main() {
       const execute = runEngine({
         getAutonomousActionById: async () => { if (++reads > 1 && mode === 'readback throws') throw new Error('readback'); return base; },
         getCompanyById: async () => ({ autopilot_enabled: true }),
+        getCompanyDataPayload: async () => ({}),
+        holidayAllowsDispatch: async () => true,
         isGlobalEmergencyStopActive: () => false, checkActionRateLimit: () => true,
         updateAutonomousAction: async () => { writes++; return { ...base, execution_state: 'executing' }; },
         dispatchApprovedLeadFollowup: async () => {
@@ -3558,7 +3599,7 @@ async function main() {
       .replace(': Promise<ExecutionResult>','').replace('outcome: Parameters<typeof finalizeAutonomousExecution>[1]','outcome')
       .replace('(): ExecutionResult','()').replace("let replyStatus: 'LOCAL_ONLY' | 'GOOGLE_PUBLISHED' | 'GOOGLE_VERIFIED' | 'FAILED'",'let replyStatus')
       .replace('let googleError: string | null','let googleError').replaceAll('err: any','err').replace('apiErr: any','apiErr');
-    const make = new Function('env','const {getAutonomousActionById,getCompanyById,isGlobalEmergencyStopActive,checkActionRateLimit,updateAutonomousAction,dispatchApprovedLeadFollowup,executeVerifiedMetaCampaignStatusChange,finalizeAutonomousExecution}=env;\n'+helper+executable+'\nreturn executeAutonomousAction;');
+    const make = new Function('env','const {getAutonomousActionById,getCompanyById,getCompanyDataPayload,holidayAllowsDispatch,isGlobalEmergencyStopActive,checkActionRateLimit,updateAutonomousAction,dispatchApprovedLeadFollowup,executeVerifiedMetaCampaignStatusChange,finalizeAutonomousExecution}=env;\n'+helper+executable+'\nreturn executeAutonomousAction;');
     for (const mode of ['configuration','kill switch','reservation','legacy','retry','campaign retry']) {
       const base = mode === 'legacy' ? {...action,provider_response:null} :
         mode === 'retry' ? action : mode === 'campaign retry' ? {...action,action_type:'adjust_campaign'} : {...action,execution_state:'idle'};
@@ -3570,6 +3611,7 @@ async function main() {
           mode === 'reservation' ? 'BLOCKED_DUPLICATE_OR_CHANGED_LEAD' : 'BLOCKED_PROVIDER_NOT_CONFIGURED',message:'fixture block'};
       };
       const run = make({getAutonomousActionById:async()=>base,getCompanyById:async()=>({autopilot_enabled:true}),
+        getCompanyDataPayload:async()=>({}),holidayAllowsDispatch:async()=>true,
         isGlobalEmergencyStopActive:()=>false,checkActionRateLimit:()=>true,
         updateAutonomousAction:async (_id: string, patch: any)=>{claims++;assert.equal(patch.provider_response,null);return {...base,...patch};},
         dispatchApprovedLeadFollowup:dispatch,executeVerifiedMetaCampaignStatusChange:dispatch,

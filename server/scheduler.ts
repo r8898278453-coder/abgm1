@@ -1,41 +1,39 @@
 import { getCompanyDataPayload } from './db';
 import { holidayAllowsDispatch } from './holidayPolicy';
-/**
- * ============================================================================
- * ARCHITECTURAL NOTICE: IN-PROCESS BACKGROUND AUTOMATION SCHEDULER
- * ============================================================================
- * IMPORTANT: This scheduler runs as an in-process cron daemon within the single
- * Node.js Express server process. It functions reliably as long as this single
- * Node.js instance stays active and running.
- *
- * HORIZONTAL SCALING & MULTI-REPLICA DEPLOYMENT WARNING:
- * If this application is ever deployed across multiple server instances,
- * load-balanced containers, or auto-scaled Cloud Run / Kubernetes replicas,
- * this in-process scheduler will cause duplicate task execution across nodes.
- *
- * In such multi-instance environments, these scheduled cron jobs MUST be moved
- * to a dedicated distributed task queue architecture (such as BullMQ + Redis,
- * Temporal, or GCP Cloud Tasks / Cloud Scheduler) using a distributed-locking
- * or leader-election mechanism (such as Redlock or database lock tables)
- * to guarantee strict at-most-once execution across instances.
- * ============================================================================
- */
-
+import { dispatchTenantTelegramAlert } from './telegramDispatch';
+import { tickJobQueue, QueueTickSummary } from './jobQueueService';
 import cron, { ScheduledTask } from 'node-cron';
 import {
   getAllScheduledPosts,
-  updateContentPostStatus,
   getAllCompanies,
   getAllLeads,
   getCompanyReviews,
-  sendTelegramPushAlert,
   getCompanyById,
   getCompanyIntegration,
-  DbContentPost,
-  DbCompany,
 } from './db';
 import { executePublishingJob } from './publishingEngine';
-import { isGlobalEmergencyStopActive } from './autonomousEngine';
+import { isGlobalEmergencyStopActive, runAutonomousCycle } from './autonomousEngine';
+
+function getDashboardUrl(): string {
+  const configured = process.env.APP_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    } catch {
+      // Fall back to default
+    }
+  }
+  return 'https://bga.aaditechs.in';
+}
+
+async function sendTenantScheduledAlert(companyId: string, message: string): Promise<boolean> {
+  if (!companyId) return false;
+  const integration = await getCompanyIntegration(companyId, 'telegram_bot');
+  if (!integration) return false;
+  const res = await dispatchTenantTelegramAlert(integration, companyId, message);
+  return res.success === true;
+}
 
 // Global registration guard for development hot-reloads and container lifecycles
 declare global {
@@ -197,8 +195,8 @@ export async function runAutoPublishJob(): Promise<{
 
 ⚡ Published autonomously by ABGA Autopilot Engine. Status: ${jobResult.overallStatus}`;
 
-          // Send Telegram alert confirming verified auto-publish
-          sendTelegramPushAlert(alertMsg).catch((err) => {
+          // Send tenant-scoped Telegram alert confirming verified auto-publish
+          sendTenantScheduledAlert(post.company_id, alertMsg).catch((err) => {
             console.warn('[Scheduler:AutoPublish] Telegram alert dispatch notice:', err?.message);
           });
         } else if (jobResult.overallStatus === 'SKIPPED_ALREADY_PUBLISHED') {
@@ -245,6 +243,11 @@ export async function runDailyDigestJob(): Promise<{
   schedulerStatus.lastDailyDigestRun = timestamp;
   console.log(`[Scheduler:DailyDigest] [${timestamp}] Generating morning business digests...`);
 
+  if (isGlobalEmergencyStopActive()) {
+    console.warn('[Scheduler:DailyDigest] Skipped: Global Emergency Kill Switch is ACTIVE.');
+    return { companiesProcessed: 0, digestsSent: 0 };
+  }
+
   const companies = await getAllCompanies();
   const now = Date.now();
   const twentyFourHoursMs = 24 * 60 * 60 * 1000;
@@ -252,6 +255,9 @@ export async function runDailyDigestJob(): Promise<{
 
   for (const comp of companies) {
     try {
+      if (!comp.autopilot_enabled || isGlobalEmergencyStopActive() || !(await holidayAllowsDispatch(comp.id, getCompanyDataPayload))) {
+        continue;
+      }
       // 1. Inbound Leads in last 24h
       const allLeads = await getAllLeads(comp.id);
       const recentLeads = allLeads.filter((l) => {
@@ -312,22 +318,27 @@ export async function runDailyDigestJob(): Promise<{
         day: 'numeric',
       });
 
-      const digestMessage = `🌅 *DAILY MORNING DIGEST — ${comp.name}*
-📍 *City:* ${comp.city || 'National'}
-📅 *Date:* ${dateHeader}
+      const latestReview = recentReviews[0];
+      const latestRatingLabel = typeof latestReview?.rating === 'number' && !isNaN(latestReview.rating)
+        ? `${latestReview.rating}★`
+        : 'unrated';
+      const autopilotLine = comp.autopilot_enabled ? 'Autopilot is ON.' : 'Autopilot is paused.';
+      const digestMessage = `DAILY MORNING DIGEST — ${comp.name}
+City: ${comp.city || 'National'}
+Date: ${dateHeader}
 
-📊 *24-Hour Operations Summary:*
-🔥 *New Inbound Leads:* ${recentLeads.length}
-⭐ *New Customer Reviews:* ${recentReviews.length}
-📈 *Average Rating:* ${overallAvgRating > 0 ? `${overallAvgRating.toFixed(1)} ★` : 'No ratings yet'} (${deltaSummary})
-🎯 *Local Growth Score:* ${comp.score !== null && comp.score !== undefined ? `${comp.score} / 100` : 'N/A (Pending initial data)'}
+24-Hour Operations Summary:
+- New Inbound Leads: ${recentLeads.length}
+- New Customer Reviews: ${recentReviews.length}
+- Average Rating: ${overallAvgRating > 0 ? `${overallAvgRating.toFixed(1)} ★` : 'No ratings yet'} (${deltaSummary})
+- Local Growth Score: ${comp.score !== null && comp.score !== undefined ? `${comp.score} / 100` : 'N/A (Pending initial data)'}
 
-${recentLeads.length > 0 ? `💼 *Recent Inquiry:* ${recentLeads[0].name} (${recentLeads[0].service || 'Consultation'})` : 'ℹ️ No new leads in last 24h. Autonomous SEO autopilot is active.'}
-${recentReviews.length > 0 ? `💬 *Latest Review:* ${recentReviews[0].author} gave ${recentReviews[0].rating}★` : ''}
+${recentLeads.length > 0 ? `Recent Inquiry: ${recentLeads[0].name} (${recentLeads[0].service || 'Consultation'})` : `No new leads in last 24h. ${autopilotLine}`}
+${latestReview ? `Latest Review: ${latestReview.author} (${latestRatingLabel})` : ''}
 
-📱 *Live Dashboard:* https://bga.aaditechs.in`;
+Dashboard: ${getDashboardUrl()}`;
 
-      const sent = await sendTelegramPushAlert(digestMessage);
+      const sent = await sendTenantScheduledAlert(comp.id, digestMessage);
       if (sent) {
         digestsSent += 1;
         schedulerStatus.stats.totalDailyDigestsSent += 1;
@@ -361,6 +372,11 @@ export async function runHourlyReviewReminderJob(): Promise<{
   schedulerStatus.lastHourlyReminderRun = timestamp;
   console.log(`[Scheduler:HourlyReviewReminder] [${timestamp}] Checking unanswered reviews older than 24h...`);
 
+  if (isGlobalEmergencyStopActive()) {
+    console.warn('[Scheduler:HourlyReviewReminder] Skipped: Global Emergency Kill Switch is ACTIVE.');
+    return { companiesChecked: 0, remindersSent: 0, totalPendingReviews: 0 };
+  }
+
   const companies = await getAllCompanies();
   const now = Date.now();
   const twentyFourHoursMs = 24 * 60 * 60 * 1000;
@@ -369,6 +385,9 @@ export async function runHourlyReviewReminderJob(): Promise<{
 
   for (const comp of companies) {
     try {
+      if (!comp.autopilot_enabled || isGlobalEmergencyStopActive() || !(await holidayAllowsDispatch(comp.id, getCompanyDataPayload))) {
+        continue;
+      }
       const reviews = await getCompanyReviews(comp.id);
 
       const unrepliedOlderThan24h = reviews.filter((r) => {
@@ -402,21 +421,26 @@ export async function runHourlyReviewReminderJob(): Promise<{
 
       if (unrepliedOlderThan24h.length > 0) {
         totalPendingReviews += unrepliedOlderThan24h.length;
-        const lowestRating = Math.min(...unrepliedOlderThan24h.map((r) => Number(r.rating) || 5));
+        const ratedPending = unrepliedOlderThan24h
+          .map((r) => (typeof r.rating === 'number' && !isNaN(r.rating) ? r.rating : null))
+          .filter((v): v is number => v !== null);
+        const lowestRatingLabel = ratedPending.length > 0 ? `${Math.min(...ratedPending)} ★` : 'Unrated';
         const sampleReview = unrepliedOlderThan24h[0];
+        const sampleRatingLabel = typeof sampleReview.rating === 'number' && !isNaN(sampleReview.rating)
+          ? `${sampleReview.rating} ★`
+          : 'unrated';
         const count = unrepliedOlderThan24h.length;
 
-        const reminderMsg = `⚠️ *ACTION REQUIRED: UNREPLIED REVIEWS (>24H) — ${comp.name}*
+        const reminderMsg = `ACTION REQUIRED: UNREPLIED REVIEWS (>24H) — ${comp.name}
 
-🔔 *${count}* customer review${count > 1 ? 's' : ''} older than 24 hours ${count > 1 ? 'are' : 'is'} awaiting your reply!
-⭐ *Lowest Pending Rating:* ${lowestRating} ★
-👤 *Sample Reviewer:* ${sampleReview.author} (${sampleReview.rating} ★)
-💬 *Excerpt:* "${sampleReview.content ? sampleReview.content.slice(0, 110) + (sampleReview.content.length > 110 ? '...' : '') : 'No review text provided'}"
+${count} customer review${count > 1 ? 's' : ''} older than 24 hours ${count > 1 ? 'are' : 'is'} awaiting your reply.
+Lowest Pending Rating: ${lowestRatingLabel}
+Sample Reviewer: ${sampleReview.author} (${sampleRatingLabel})
+Excerpt: "${sampleReview.content ? sampleReview.content.slice(0, 110) + (sampleReview.content.length > 110 ? '...' : '') : 'No review text provided'}"
 
-⚡ Prompt owner replies protect your Google Local 3-Pack rank and conversion rates.
-👉 Open https://bga.aaditechs.in/ to generate 1-click AI replies.`;
+Open ${getDashboardUrl()}/ to review and draft replies.`;
 
-        const sent = await sendTelegramPushAlert(reminderMsg);
+        const sent = await sendTenantScheduledAlert(comp.id, reminderMsg);
         if (sent) {
           remindersSent += 1;
           schedulerStatus.stats.totalHourlyRemindersSent += 1;
@@ -494,6 +518,47 @@ export function startScheduler(): void {
   });
   tasks.push(hourlyReminderTask);
 
+  let queueTickRunning = false;
+  let autonomousCycleRunning = false;
+
+  // JOB 4: Every 2 minutes (Process durable background job queue)
+  const queueTask = cron.schedule('*/2 * * * *', async () => {
+    if (queueTickRunning || isGlobalEmergencyStopActive()) return;
+    queueTickRunning = true;
+    try {
+      await tickJobQueue(`cron_${process.pid}`);
+    } catch (err: any) {
+      console.error('[Scheduler:Cron:JobQueue] Unhandled execution error:', err?.message);
+    } finally {
+      queueTickRunning = false;
+    }
+  });
+  tasks.push(queueTask);
+
+  // JOB 5: Every 30 minutes (Run autonomous cycle for active workspaces with autopilot ON and not holiday paused)
+  const autonomousTask = cron.schedule('*/30 * * * *', async () => {
+    if (autonomousCycleRunning || isGlobalEmergencyStopActive()) return;
+    autonomousCycleRunning = true;
+    try {
+      const companies = await getAllCompanies();
+      for (const comp of companies) {
+        if (!comp.autopilot_enabled || isGlobalEmergencyStopActive()) continue;
+        const holidayAllowed = await holidayAllowsDispatch(comp.id, getCompanyDataPayload);
+        if (!holidayAllowed) continue;
+        try {
+          await runAutonomousCycle(comp.id);
+        } catch (compErr: any) {
+          console.error(`[Scheduler:Cron:Autonomous] Error for company "${comp.id}":`, compErr?.message);
+        }
+      }
+    } catch (err: any) {
+      console.error('[Scheduler:Cron:Autonomous] Unhandled execution error:', err?.message);
+    } finally {
+      autonomousCycleRunning = false;
+    }
+  });
+  tasks.push(autonomousTask);
+
   // Mark as started in memory and global scope
   global.__abga_scheduler_started = true;
   global.__abga_cron_tasks = tasks;
@@ -502,9 +567,11 @@ export function startScheduler(): void {
 
   console.log(
     `[Scheduler] ABGA Background Engine initialized successfully with ${tasks.length} active cron jobs:
+   • Job Queue: Every 2 minutes (*/2 * * * *)
    • Auto-Publish: Every 5 minutes (*/5 * * * *)
-   • Daily Digest: Daily at 8:00 AM IST (0 8 * * * [Asia/Kolkata])
-   • Review Alerts: Hourly at :00 (0 * * * *)`
+   • Autonomous Cycle: Every 30 minutes (*/30 * * * *)
+   • Review Alerts: Hourly at :00 (0 * * * *)
+   • Daily Digest: Daily at 8:00 AM IST (0 8 * * * [Asia/Kolkata])`
   );
 }
 
@@ -526,7 +593,7 @@ export function stopScheduler(): void {
   console.log('[Scheduler] Background automation engine stopped.');
 }
 
-import { tickJobQueue, QueueTickSummary } from './jobQueueService';
+
 
 /**
  * Universal Scheduler & Queue Tick.
